@@ -31,9 +31,13 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 #include <immintrin.h>
 #if defined(_MSC_VER)
 #include <intrin.h>
+#endif
 #endif
 #include <memory>
 #include <cstdio>
@@ -1805,7 +1809,7 @@ struct TranslateJob {
                     while (!done.load(std::memory_order_acquire)) done.wait(0, std::memory_order_acquire);
                     break;
                 }
-                _mm_pause();
+                RBREW_SPIN_PAUSE();
             }
         }
         if (error) std::rethrow_exception(error);
@@ -1864,7 +1868,7 @@ private:
                 else if (n % 64 == 0 && std::chrono::steady_clock::now() >= until)
                     break;
                 else
-                    _mm_pause();
+                    RBREW_SPIN_PAUSE();
             }
             if (!posted) {
                 std::unique_lock lock(mutex_);
@@ -5627,6 +5631,7 @@ void gx2r_draw_report() {
 // renderer converts about 1.7 million indices per busy plaza frame). Same
 // bytes as the scalar conversion, which still handles the tail and CPUs
 // without SSSE3.
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 // MSVC compiles intrinsics regardless of the selected ISA; GCC and Clang
 // reject always_inline SSSE3 intrinsics unless the caller is tagged too.
 #if defined(_MSC_VER)
@@ -5647,16 +5652,28 @@ static bool has_ssse3() {
     }();
     return ssse3;
 }
-static void RBREW_TARGET_SSSE3 copy_swapped_indices(uint8_t* dst, const uint8_t* src, uint32_t count, bool is_u32) {
+static size_t RBREW_TARGET_SSSE3 copy_indices_ssse3(uint8_t* dst, const uint8_t* src, size_t bytes, bool is_u32) {
+    const __m128i order = is_u32 ? _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)
+                                 : _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    size_t i = 0;
+    for (; i + 16 <= bytes; i += 16)
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i),
+                         _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i)), order));
+    return i;
+}
+#endif
+
+static void copy_swapped_indices(uint8_t* dst, const uint8_t* src, uint32_t count, bool is_u32) {
     const size_t bytes = size_t(count) * (is_u32 ? 4 : 2);
     size_t i = 0;
-    if (has_ssse3()) {
-        const __m128i order = is_u32 ? _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)
-                                     : _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
-        for (; i + 16 <= bytes; i += 16)
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i),
-                             _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i)), order));
+#if defined(__ARM_NEON)
+    for (; i + 16 <= bytes; i += 16) {
+        const auto input = vld1q_u8(src + i);
+        vst1q_u8(dst + i, is_u32 ? vrev32q_u8(input) : vrev16q_u8(input));
     }
+#elif defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    if (has_ssse3()) i = copy_indices_ssse3(dst, src, bytes, is_u32);
+#endif
     if (is_u32)
         for (; i < bytes; i += 4) {
             dst[i] = src[i + 3];

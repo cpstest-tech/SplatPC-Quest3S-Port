@@ -14,7 +14,12 @@
 
 namespace rbrew_settings {
 
-enum Resolution : int { k720p, k1080p, k1440p, kNative, kResolutionCount };
+enum Resolution : int { k540p, k720p, k1080p, k1440p, kNative, kResolutionCount };
+#if defined(__ANDROID__)
+inline constexpr Resolution kDefaultResolution = k540p;
+#else
+inline constexpr Resolution kDefaultResolution = k720p;
+#endif
 enum ShaderQuality : int { kShadersOff, kShadersLow, kShadersBalanced, kShadersHigh, kShaderQualityCount };
 enum Weather : int { kClear, kCloudy, kRain, kStorm, kAfterRain, kLiveWeather, kWeatherCount };
 
@@ -58,11 +63,11 @@ struct PictureLook {
     std::array<int, 13> values{};
 };
 struct Values {
-    int resolution = k720p;  // takes effect at the next start
-    bool plaza_60fps = true; // RBREW_PLAZA_60FPS
-    bool fps120 = false;     // RBREW_FPS120=interp: in-between frames (frame_rate 120 or 180)
-    int frame_rate = 60;     // 60, 120, 180 (two in-between frames, not in the plaza), 30 (low-end)
-    bool gsync = false;      // frames go to the display at once (IMMEDIATE) for G-Sync/FreeSync
+    int resolution = kDefaultResolution; // takes effect at the next start
+    bool plaza_60fps = true;             // RBREW_PLAZA_60FPS
+    bool fps120 = false;                 // RBREW_FPS120=interp: in-between frames (frame_rate 120 or 180)
+    int frame_rate = 60;                 // 60, 120, 180 (two in-between frames, not in the plaza), 30 (low-end)
+    bool gsync = false;                  // frames go to the display at once (IMMEDIATE) for G-Sync/FreeSync
     bool fullscreen = true;
     bool borderless = false;        // windowed, no border, desktop size (used when fullscreen is off)
     bool rumble = false;            // GamePad rumble on the controller (vpad.cpp; RBREW_RUMBLE=0/1 wins)
@@ -114,8 +119,7 @@ struct Values {
     Values() { default_bindings(keys, pad); }
 };
 
-// Reads settings.ini once (main, before any subsystem reads the environment)
-// and exports the start-only values (resolution) to the environment.
+// Reads settings.ini and resolves startup overrides before initializing the renderer.
 void load();
 Values get();
 // Stores and writes settings.ini.

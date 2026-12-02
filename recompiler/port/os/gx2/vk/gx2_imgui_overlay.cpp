@@ -117,7 +117,7 @@ int s_capture_action = 0;
 MenuPage s_focused_page = MenuPage::Keyboard;
 int s_focused_action = -1; // binding row focused for keyboard/gamepad Clear
 
-const char* const kResolutionLabels[rs::kResolutionCount] = {"720p (console)", "1080p", "1440p", "Display"};
+const char* const kResolutionLabels[rs::kResolutionCount] = {"540p", "720p (console)", "1080p", "1440p", "Display"};
 // GamePad input, with what it does in Splatoon where it is fixed.
 const char* const kActionLabels[rs::kActionCount] = {"A  (Confirm)",
                                                      "B ",
@@ -194,6 +194,10 @@ bool backend_init(SDL_Window* window, VkInstance instance, VkPhysicalDevice phys
         ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_DockingEnable;
     io.IniFilename = nullptr; // no imgui.ini next to the game; layout lives for the session
     ImGui::StyleColorsDark();
+#if defined(__ANDROID__)
+    io.FontGlobalScale = 0.72f;
+    ImGui::GetStyle().ScaleAllSizes(0.75f);
+#endif
 
     if (!ImGui_ImplSDL2_InitForVulkan(window)) {
         RBREW_LOG_ERROR("imgui", "ImGui_ImplSDL2_InitForVulkan failed\n");
@@ -352,7 +356,7 @@ const char* present_mode_name(VkPresentModeKHR mode) {
 }
 
 void build_performance_window(const diag::OverlayMetrics& metrics, VkExtent2D extent) {
-    ImGui::SetNextWindowPos(ImVec2(12, 12), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(8, 8), ImGuiCond_FirstUseEver);
     bool open = true;
     if (!ImGui::Begin("Performance", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
@@ -501,7 +505,12 @@ void build_simple_overlay(const diag::OverlayMetrics& metrics) {
 }
 
 void build_debug_window() {
+#if defined(__ANDROID__)
+    ImGui::SetNextWindowPos(ImVec2(8, 220), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowCollapsed(true, ImGuiCond_FirstUseEver);
+#else
     ImGui::SetNextWindowPos(ImVec2(12, 320), ImGuiCond_FirstUseEver);
+#endif
     ImGui::Begin("Debug");
     // Whether the runtime is compiling shaders right now, and how much work it
     // has done overall: this explains first-visit hitches and loading time.
@@ -1448,7 +1457,9 @@ ImDrawData* begin_frame(VkExtent2D extent) {
     const bool show_login = startup_login_active();
     const bool show_menu = !show_login && menu_open();
     const bool show_simple = simple_overlay();
-    if (!visible() && !show_menu && !show_simple && !show_login) {
+    const bool show_performance = visible();
+    gx2_set_perf_live(show_performance);
+    if (!show_performance && !show_menu && !show_simple && !show_login) {
         s_capture_active.store(false, std::memory_order_relaxed);
         return nullptr;
     }
@@ -1513,12 +1524,9 @@ ImDrawData* begin_frame(VkExtent2D extent) {
     else if (show_menu && !s_quit_opened_from_gameplay.load(std::memory_order_relaxed))
         build_settings_window();
     build_quit_confirmation_popup();
-    // Phase scopes (gx2_perf.h) record while this window is visible; off they
-    // cost one relaxed load per scope. An RBREW_PERF file keeps them anyway.
-    gx2_set_perf_live(visible());
-    if (visible() || show_simple) {
+    if (show_performance || show_simple) {
         const auto metrics = diag::GetOverlayMetrics();
-        if (visible()) {
+        if (show_performance) {
             if (metrics.frame_time_ms > 0.0f) {
                 s_history.push_back(metrics.frame_time_ms);
                 if (s_history.size() > kHistory) s_history.erase(s_history.begin());

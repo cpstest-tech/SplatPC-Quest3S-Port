@@ -60,6 +60,9 @@ Supported game versions: [VersionDb.md](VersionDb.md) (base game v16 and update 
 
 ## Requirements
 
+For the Android ARM64 runtime build and Quest 3S smoke tests, see the
+[Android runtime guide](docs/android-runtime.md).
+
 - **OS:** Windows 10/11 (64-bit) or modern 64-bit Linux
 - **GPU:** Vulkan 1.3 compatible with updated drivers (modern NVIDIA recommended)
 - **CPU & RAM:** Modern 6–8 cores CPU or more · 16 GB RAM minimum (32 GB recommended)

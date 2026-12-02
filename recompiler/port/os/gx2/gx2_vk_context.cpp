@@ -25,7 +25,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
-#include <immintrin.h>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -96,7 +95,7 @@ template <class Ready> void await(const std::atomic<uint32_t>& value, Ready read
         now = value.load(std::memory_order_acquire);
         if (ready(now)) return;
         if (n % 64 == 0 && std::chrono::steady_clock::now() >= until) break;
-        _mm_pause();
+        RBREW_SPIN_PAUSE();
     }
     for (;;) {
         value.wait(now, std::memory_order_acquire);
@@ -149,20 +148,20 @@ void render_thread() {
                 else if (n % 64 == 0 && std::chrono::steady_clock::now() >= until)
                     break;
                 else
-                    _mm_pause();
+                    RBREW_SPIN_PAUSE();
             }
             // A guest read waits for a query: keep submitting and publishing.
             if (!queued && s_query_waiters.load(std::memory_order_acquire) > 0) {
                 gx2_render_query_service_waiter();
                 gx2interp::service();
-                _mm_pause();
+                RBREW_SPIN_PAUSE();
                 continue;
             }
             // A held 120 FPS frame is due at a fixed time: do not sleep past it.
             if (!queued && gx2interp::deadline_ns()) {
                 while (gx2interp::deadline_ns() && s_pushed.load(std::memory_order_acquire) == seen) {
                     gx2interp::service();
-                    _mm_pause(); // yield() here cost a sched_yield syscall per iteration
+                    RBREW_SPIN_PAUSE();
                 }
                 continue;
             }
@@ -179,9 +178,9 @@ void render_thread() {
         for (Item& item : batch) {
             // The caller's core selects its display list, as if it ran there.
             rbrew_thread_core_slot = item.core;
-            gx2interp::before_item(); // 120 FPS mode: a new frame's capture starts here
+            const bool capture = gx2interp::before_item();
             if (item.work) {
-                const auto work_start = std::chrono::steady_clock::now();
+                const uint64_t work_start = capture ? gx2_perf_now() : 0;
                 try {
                     item.work->run();
                 } catch (...) {
@@ -189,9 +188,7 @@ void render_thread() {
                     if (!s_async_error) s_async_error = std::current_exception();
                     s_has_async_error.store(true, std::memory_order_release);
                 }
-                gx2interp::add_busy(uint64_t(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - work_start)
-                        .count()));
+                if (capture) gx2interp::add_busy(gx2_perf_now() - work_start);
                 gx2interp::keep(item.work); // kept for the 120 FPS replay, else deleted
                 gx2interp::service();
             } else {

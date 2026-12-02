@@ -450,6 +450,21 @@ void gx2_render_vk_test_vertex_plans() {
     auto require = [](bool ok, const char* text) {
         if (!ok) throw std::runtime_error(text);
     };
+    constexpr uint32_t index_count = 9;
+    std::array<uint8_t, index_count * 4 + 2> index_source{}, index_output{};
+    for (size_t byte = 0; byte < index_source.size(); ++byte) index_source[byte] = uint8_t(byte);
+    for (const size_t index_width : {2, 4}) {
+        index_output.fill(0xFF);
+        copy_swapped_indices(index_output.data() + 1, index_source.data() + 1, index_count, index_width == 4);
+        for (size_t index = 0; index < index_count; ++index) {
+            const size_t start = 1 + index * index_width;
+            for (size_t byte = 0; byte < index_width; ++byte)
+                require(index_output[start + byte] == index_source[start + index_width - 1 - byte],
+                        "index byte conversion differs from scalar reference");
+        }
+        require(index_output.front() == 0xFF && index_output[1 + index_count * index_width] == 0xFF,
+                "index byte conversion wrote outside its destination");
+    }
 #ifdef _WIN32
     auto* mem = static_cast<uint8_t*>(
         VirtualAlloc(nullptr, 1u << 20, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE));

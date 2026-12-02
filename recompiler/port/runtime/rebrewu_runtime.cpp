@@ -397,19 +397,7 @@ void import_trace(CPUState* cpu, uint32_t guest_addr) {
         std::fclose(f);
     }
 }
-} // namespace
-
-void rbrew_dispatch_mem(CPUState* cpu, uint8_t* mem, uint32_t guest_addr) {
-    if (!dispatch_instrumented && !cpu->differential_validation) {
-        const uint32_t index = guest_addr >> 2;
-        if (index < cpu->dispatch_size) {
-            if (HostFunc fn = cpu->dispatch_table[index]) {
-                RBREW_COVERAGE_EVENT('D', cpu->lr, guest_addr);
-                fn(cpu);
-                return;
-            }
-        }
-    }
+RBREW_NOINLINE void dispatch_slow(CPUState* cpu, uint8_t* mem, uint32_t guest_addr) {
     if (cpu->differential_validation)
         throw std::runtime_error("dispatch/HLE is forbidden during detached differential replay");
     if (EntryTrace* trace = entry_trace(); trace && trace->watched.contains(guest_addr)) {
@@ -491,6 +479,20 @@ void rbrew_dispatch_mem(CPUState* cpu, uint8_t* mem, uint32_t guest_addr) {
             exit(2);
         }
     }
+}
+} // namespace
+
+void rbrew_dispatch_mem(CPUState* cpu, uint8_t* mem, uint32_t guest_addr) {
+    if (!dispatch_instrumented && !cpu->differential_validation) {
+        const uint32_t index = guest_addr >> 2;
+        if (index < cpu->dispatch_size) {
+            if (HostFunc fn = cpu->dispatch_table[index]) {
+                RBREW_COVERAGE_EVENT('D', cpu->lr, guest_addr);
+                return fn(cpu);
+            }
+        }
+    }
+    dispatch_slow(cpu, mem, guest_addr);
 }
 
 void rbrew_dispatch_linked_mem(CPUState* cpu, uint8_t* mem, uint32_t guest_addr) {

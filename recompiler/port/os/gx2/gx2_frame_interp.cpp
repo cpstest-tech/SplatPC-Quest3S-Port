@@ -544,8 +544,9 @@ void note_ubo(unsigned stage, unsigned bank, uint64_t buffer, uint64_t offset) {
         return; // bound before this frame's capture: no bytes to blend
     unit.refs[unit.ref_count++] = {buffer, offset, owner.unit, owner.stage, owner.bank};
 }
-void before_item() {
+bool before_item() {
     sync_capture();
+    return capturing();
 } // render thread, before each queue item
 void present_begin() { // gx2_render_present: the present's own commands are not the frame's
     if (gx2vk::capture::enabled()) gx2vk::capture::set_enabled(false);

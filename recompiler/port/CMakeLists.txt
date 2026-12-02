@@ -309,6 +309,9 @@ list(REMOVE_ITEM GAMBIT_RUNTIME_SOURCES
 list(APPEND GAMBIT_RUNTIME_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/gambit_plt_stubs.cpp")
 
 add_library(gambit_runtime STATIC ${GAMBIT_RUNTIME_SOURCES})
+if(ANDROID)
+    target_sources(gambit_runtime PRIVATE android/android_performance_hint.cpp)
+endif()
 
 target_include_directories(gambit_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -455,11 +458,25 @@ if(MSVC)
     if(EXISTS "${GAMBIT_GENERATED_DIR}/Gambit.h")
         target_precompile_headers(gambit_generated PRIVATE "${GAMBIT_GENERATED_DIR}/Gambit.h")
     endif()
+else()
+    target_compile_options(gambit_generated PRIVATE -O3 -fno-stack-protector -fno-exceptions -fno-rtti)
+    if(ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+        target_compile_options(gambit_generated PRIVATE -march=armv8-a+lse)
+        target_compile_options(gambit_runtime PRIVATE -march=armv8-a+lse -O3)
+        target_compile_options(gambit_online PRIVATE -march=armv8-a+lse -O3)
+        target_compile_options(cemu_shader PRIVATE -march=armv8-a+lse -O3)
+    endif()
 endif()
 
-add_executable(Gambit
-    main.cpp
-)
+if(ANDROID)
+    add_library(Gambit SHARED
+        main.cpp
+    )
+else()
+    add_executable(Gambit
+        main.cpp
+    )
+endif()
 
 target_include_directories(Gambit PRIVATE
     ${GAMBIT_GENERATED_DIR}
@@ -468,6 +485,10 @@ target_include_directories(Gambit PRIVATE
 )
 
 target_link_libraries(Gambit PRIVATE gambit_generated gambit_runtime)
+if(ANDROID)
+    target_link_libraries(Gambit PRIVATE log)
+    target_link_options(Gambit PRIVATE "LINKER:-Bsymbolic-functions")
+endif()
 if(TARGET gambit_online)
     target_link_libraries(Gambit PRIVATE gambit_online)
 endif()
@@ -528,7 +549,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         # MOVBE fuses each guest load/store + bswap into one instruction and
         # BMI2 replaces shift-by-register sequences; -march=native matches the
         # build machine (do not redistribute such a binary).
-        target_compile_options(gambit_generated PRIVATE -march=native)
+        if(NOT CMAKE_CROSSCOMPILING)
+            target_compile_options(gambit_generated PRIVATE -march=native)
+        endif()
         # GCC/Clang -flto on the generated corpus OOMs the linker (the parts
         # carry thousands of large functions); MSVC /GL+/LTCG is used there.
     endif()
@@ -663,6 +686,28 @@ if(RBREW_BUILD_TESTS)
     add_executable(gambit_render_bench ../tests/test_render_performance.cpp)
     target_link_libraries(gambit_render_bench PRIVATE gambit_runtime)
     target_include_directories(gambit_render_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set(RBREW_ANDROID_PROBE_RECOMPILER "" CACHE FILEPATH "Host RebrewU executable for the Android diagnostic APK")
+    if(ANDROID AND RBREW_ANDROID_PROBE_RECOMPILER)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        set(probe_fixture "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build_android_boot_fixture.py")
+        set(probe_generated "${CMAKE_CURRENT_BINARY_DIR}/android-probe-generated")
+        set(probe_sources "${probe_generated}/AndroidBootProbe.h" "${probe_generated}/AndroidBootProbe_part0000.cpp"
+            "${probe_generated}/AndroidBootProbe_register.cpp")
+        add_custom_command(OUTPUT ${probe_sources}
+            COMMAND "${Python3_EXECUTABLE}" "${probe_fixture}" "${RBREW_ANDROID_PROBE_RECOMPILER}" "${probe_generated}"
+            DEPENDS "${probe_fixture}" "${RBREW_ANDROID_PROBE_RECOMPILER}"
+            COMMENT "Recompiling the authored Android PowerPC boot fixture" VERBATIM)
+        add_library(gambit_android_boot_fixture STATIC ${probe_sources})
+        target_include_directories(gambit_android_boot_fixture PUBLIC "${probe_generated}")
+        target_compile_definitions(gambit_android_boot_fixture INTERFACE RBREW_ANDROID_BOOT_FIXTURE)
+        target_link_libraries(gambit_android_boot_fixture PUBLIC gambit_runtime)
+        target_link_libraries(gambit_render_bench PRIVATE gambit_android_boot_fixture)
+
+        add_library(gambit_android_probe SHARED ../tests/test_render_performance.cpp)
+        target_compile_definitions(gambit_android_probe PRIVATE RBREW_ANDROID_PRESENT_PROBE)
+        target_include_directories(gambit_android_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(gambit_android_probe PRIVATE gambit_android_boot_fixture log)
+    endif()
     if(WIN32)
         target_link_libraries(gambit_render_bench PRIVATE psapi)
     endif()

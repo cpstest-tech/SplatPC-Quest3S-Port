@@ -40,7 +40,7 @@ void record_bank(unsigned stage, unsigned bank, const void* data, size_t size);
 // (255: the register block), for the Vulkan replay's substitution.
 void note_ubo(unsigned stage, unsigned bank, uint64_t buffer, uint64_t offset);
 void present_begin(); // gx2_render_present starts (not part of the frame)
-void before_item();   // render thread: a queue item is about to run
+bool before_item();   // start capture if needed and return whether the queued work is being captured
 // Replay: blended bytes for this draw, or false/nullptr (use guest memory).
 bool replay_uf(unsigned stage, void* data, size_t size);
 const uint8_t* replay_bank(unsigned stage, unsigned bank, size_t size);

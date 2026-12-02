@@ -1,5 +1,6 @@
 #include <utility>
 #include "../../runtime/rbrew_diagnostics.h"
+#include "../../runtime/host_sleep.h"
 #include "../../runtime/texture_diagnostics.h"
 #include "gx2_display_list.h"
 #include "gx2_native_context.h"
@@ -780,9 +781,7 @@ void sweep_recordings(uint32_t limit) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
         for (unsigned n = 1; s_registry_waiters.load(std::memory_order_relaxed); ++n) {
             if (n % 64 == 0 && std::chrono::steady_clock::now() >= until) break;
-#if defined(_M_X64) || defined(__x86_64__)
-            _mm_pause();
-#endif
+            RBREW_SPIN_PAUSE();
         }
     };
     std::vector<std::pair<uint32_t, uint32_t>> latest; // s_lists when the pass starts

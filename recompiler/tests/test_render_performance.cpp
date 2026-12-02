@@ -17,6 +17,13 @@
 #include <stdexcept>
 #include <optional>
 #include <string_view>
+#ifdef RBREW_ANDROID_BOOT_FIXTURE
+#include "AndroidBootProbe.h"
+#include <array>
+#endif
+#ifdef RBREW_ANDROID_PRESENT_PROBE
+#include <android/log.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
@@ -462,8 +469,12 @@ static int present_capture_test() {
         if (!ok) throw std::runtime_error(text);
     };
     if (SDL_Init(SDL_INIT_VIDEO) != 0) return 77;
-    SDL_Window* window = SDL_CreateWindow("present capture", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 640, 360,
-                                          SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
+    uint32_t flags = SDL_WINDOW_VULKAN;
+#ifndef RBREW_ANDROID_PRESENT_PROBE
+    flags |= SDL_WINDOW_HIDDEN;
+#endif
+    SDL_Window* window =
+        SDL_CreateWindow("present capture", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 640, 360, flags);
     if (!window) {
         SDL_Quit();
         return 77;
@@ -516,7 +527,12 @@ static int present_capture_test() {
     require(disturbed == 0, "the interface leaked into a captured present");
     gx2vk::capture_presents(false);
     // Normal presents load the scene before drawing the overlay over it.
-    for (unsigned i = 0; i < 3; ++i) require(gx2vk::present(frame, 640, 360), "overlay present failed");
+    const auto generation = gx2vk::swapchain_generation();
+    for (unsigned i = 0; i < 32; ++i) {
+        SDL_PumpEvents();
+        require(gx2vk::present(frame, 640, 360), "overlay present failed");
+    }
+    require(gx2vk::swapchain_generation() == generation, "unchanged drawable recreated its swapchain");
     require(gx2vk::finish(), "overlay presents did not complete");
     require(gx2vk::validation_error_count() == 0, "Vulkan validation error");
     std::printf("{\"metric\":\"present_capture\",\"presents\":%u,\"width\":%u,\"height\":%u,\"passed\":true}\n",
@@ -564,12 +580,51 @@ static void guest_hook_test() {
     require(cpu.r[3] == 23 && cpu.r[4] == 0, "cleared hook still ran");
     std::printf("{\"metric\":\"guest_hooks\",\"passed\":true}\n");
 }
+#ifdef RBREW_ANDROID_BOOT_FIXTURE
+void AndroidBootProbe_game_register(CPUState* cpu);
+
+static void android_boot_probe() {
+    constexpr uint32_t entry = rebrewu_generated::AndroidBootProbe_entry_point;
+    constexpr uint32_t input = 8;
+    constexpr uint32_t output = input + 4;
+    constexpr uint32_t sentinel = 0x10203040;
+    std::array<uint8_t, 16> arena{};
+    std::vector<HostFunc> dispatch((entry >> 2) + 1);
+    CPUState cpu{};
+    cpu.mem = arena.data();
+    cpu.dispatch_table = dispatch.data();
+    cpu.dispatch_size = uint32_t(dispatch.size());
+    AndroidBootProbe_game_register(&cpu);
+    if (!dispatch.back()) throw std::runtime_error("generated PowerPC entry was not registered");
+
+    rbrew_write32(cpu.mem, input, 17);
+    cpu.r[4] = input;
+    cpu.r[3] = 25;
+    rbrew_dispatch(&cpu, entry);
+    if (cpu.r[3] != 42 || arena[output] || arena[output + 1] || arena[output + 2] || arena[output + 3] != 42)
+        throw std::runtime_error("generated PowerPC entry returned or stored the wrong result");
+
+    rbrew_write32(cpu.mem, output, sentinel);
+    cpu.r[3] = 24;
+    rbrew_dispatch(&cpu, entry);
+    if (cpu.r[3] != UINT32_MAX || rbrew_read32(cpu.mem, output) != sentinel)
+        throw std::runtime_error("generated PowerPC entry took the wrong branch");
+}
+#endif
+
 int main(int argc, char** argv) {
     try {
 #ifdef _WIN32
         SetUnhandledExceptionFilter(benchmark_exception);
 #endif
         std::setvbuf(stdout, nullptr, _IONBF, 0);
+#ifdef RBREW_ANDROID_BOOT_FIXTURE
+        if (argc == 2 && std::string_view(argv[1]) == "guest_boot") {
+            android_boot_probe();
+            RBREW_LOG_INFO("render", "Native PowerPC recompilation and dispatch passed\n");
+            return 0;
+        }
+#endif
         if (argc == 5 && std::string_view(argv[1]) == "idle_asset_lookup") {
             idle_asset_lookup_test(argv[2], uint32_t(std::stoul(argv[3])), uint32_t(std::stoul(argv[4])));
             return 0;
@@ -645,3 +700,23 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+
+#ifdef RBREW_ANDROID_PRESENT_PROBE
+extern "C" [[gnu::visibility("default")]] int SDL_main(int, char**) {
+    constexpr char tag[] = "RebrewURuntimeProbe";
+    try {
+        android_boot_probe();
+        __android_log_write(ANDROID_LOG_INFO, tag, "Native PowerPC recompilation and dispatch passed");
+        const int result = present_capture_test();
+        if (result != 0) {
+            __android_log_print(ANDROID_LOG_ERROR, tag, "Vulkan present test failed (%d): %s", result, SDL_GetError());
+            return result;
+        }
+        __android_log_write(ANDROID_LOG_INFO, tag, "Vulkan swapchain, presented pixel readback and overlay passed");
+        return 0;
+    } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_ERROR, tag, "Android probe failed: %s", error.what());
+        return 1;
+    }
+}
+#endif

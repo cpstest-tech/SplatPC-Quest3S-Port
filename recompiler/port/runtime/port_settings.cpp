@@ -74,8 +74,8 @@ const char* const kActionKeys[kActionCount] = {
     "up", "down", "left", "right", "stick_l", "stick_r", "move_up", "move_down", "move_left", "move_right"};
 std::mutex s_lock;
 Values s_values;
-int s_active_resolution = k720p;
-const char* const kResolutionNames[kResolutionCount] = {"720p", "1080p", "1440p", "native"};
+int s_active_resolution = kDefaultResolution;
+const char* const kResolutionNames[kResolutionCount] = {"540p", "720p", "1080p", "1440p", "native"};
 
 std::filesystem::path file_path() {
 #if defined(_WIN32)
@@ -354,6 +354,9 @@ void write(const Values& v) {
 void load() {
     std::lock_guard lock(s_lock);
     Values v;
+#if defined(__ANDROID__)
+    v.simple_overlay = true;
+#endif
     bool saw_frame_rate = false;
     int bindings_version = 1;
     std::ifstream in(file_path());
@@ -535,17 +538,13 @@ void load() {
         v.resolution = -1;
         for (int i = 0; i < kResolutionCount; ++i)
             if (!std::strcmp(r, kResolutionNames[i])) v.resolution = i;
+        if (!std::strcmp(r, "960x540")) v.resolution = k540p;
         if (!std::strcmp(r, "1280x720")) v.resolution = k720p;
         if (!std::strcmp(r, "1920x1080")) v.resolution = k1080p;
         if (!std::strcmp(r, "2560x1440")) v.resolution = k1440p;
-        s_active_resolution = v.resolution < 0 ? k720p : v.resolution;
-        if (v.resolution < 0) v.resolution = k720p; // custom WxH: the menu shows 720p
-    } else {
-        s_active_resolution = v.resolution;
-#if defined(_WIN32)
-        if (v.resolution != k720p) _putenv_s("RBREW_RENDER_RESOLUTION", kResolutionNames[v.resolution]);
-#endif
+        if (v.resolution < 0) v.resolution = kDefaultResolution;
     }
+    s_active_resolution = v.resolution;
     s_values = v;
     publish(v);
 }

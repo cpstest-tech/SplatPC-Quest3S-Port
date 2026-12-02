@@ -1,4 +1,5 @@
 #include "../../../runtime/rbrew_diagnostics.h"
+#include "../../../runtime/host_sleep.h"
 #include "../../../runtime/texture_diagnostics.h"
 #include "../../../runtime/port_settings.h"
 #include "../../../runtime/splatoon_diagnostics.h"
@@ -21,9 +22,15 @@
 #include <mutex>
 #include <unordered_map>
 #include <atomic>
-#include <immintrin.h>
 #include <thread>
 #include <type_traits>
+#if defined(__ANDROID__)
+#include <SDL_syswm.h>
+#include <android/log.h>
+#include <android/native_window.h>
+#include <dlfcn.h>
+#include <sys/system_properties.h>
+#endif
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -283,6 +290,14 @@ struct Swapchain {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkExtent2D extent{};
+    VkExtent2D drawable{};
+#if defined(__ANDROID__)
+    VkSurfaceTransformFlagBitsKHR surface_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    VkExtent2D surface_extent{};
+    std::chrono::steady_clock::time_point next_surface_check{};
+    bool compositor_rotates = false;
+    int frame_rate_hint = 0;
+#endif
     std::vector<VkImage> images;
     std::vector<VkImageView> views;        // imgui pass attachments, per image
     std::vector<VkSemaphore> rendered;     // per image
@@ -293,6 +308,7 @@ struct Swapchain {
     bool gsync = false; // the menu setting the swapchain was built for
 };
 Swapchain s_swapchain;
+uint64_t s_swapchain_generation = 0;
 uint64_t s_presents = 0;
 bool s_capture_presents = false;
 std::vector<uint8_t> s_last_present;
@@ -337,18 +353,21 @@ void destroy_swapchain_objects(bool keep_handle) {
     }
 }
 
-bool create_swapchain() {
-    if (!s_surface || !s_window) return false;
-    int w = 0, h = 0;
-    SDL_Vulkan_GetDrawableSize(s_window, &w, &h);
+VkExtent2D drawable_extent() {
+    int width = 0, height = 0;
+    SDL_Vulkan_GetDrawableSize(s_window, &width, &height);
+    return {uint32_t(std::max(width, 0)), uint32_t(std::max(height, 0))};
+}
+
+bool create_swapchain(VkExtent2D drawable) {
+    if (!s_surface || !drawable.width || !drawable.height) return false;
     VkSurfaceCapabilitiesKHR capabilities{};
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_physical, s_surface, &capabilities) != VK_SUCCESS) return false;
     VkExtent2D extent = capabilities.currentExtent;
     if (extent.width == UINT32_MAX) {
-        extent.width =
-            std::clamp(uint32_t(std::max(w, 0)), capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
-        extent.height = std::clamp(uint32_t(std::max(h, 0)), capabilities.minImageExtent.height,
-                                   capabilities.maxImageExtent.height);
+        extent.width = std::clamp(drawable.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
+        extent.height =
+            std::clamp(drawable.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
     }
     if (!extent.width || !extent.height) return false; // minimized
     uint32_t count = 0;
@@ -397,6 +416,18 @@ bool create_swapchain() {
     info.minImageCount = images;
     info.imageFormat = chosen.format;
     info.imageColorSpace = chosen.colorSpace;
+    const VkSurfaceTransformFlagBitsKHR pre_transform =
+        (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : capabilities.currentTransform;
+    if (pre_transform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
+        (capabilities.currentTransform &
+         (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR))) {
+        std::swap(extent.width, extent.height);
+        extent.width = std::clamp(extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
+        extent.height =
+            std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
+    }
     info.imageExtent = extent;
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -404,7 +435,7 @@ bool create_swapchain() {
     if (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
         info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    info.preTransform = capabilities.currentTransform;
+    info.preTransform = pre_transform;
     info.compositeAlpha =
         (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
             ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
@@ -413,11 +444,20 @@ bool create_swapchain() {
     info.clipped = VK_TRUE;
     info.oldSwapchain = s_swapchain.swapchain;
     VkSwapchainKHR created = VK_NULL_HANDLE;
-    if (vkCreateSwapchainKHR(s_device, &info, nullptr, &created) != VK_SUCCESS) return false;
+    const VkResult created_result = vkCreateSwapchainKHR(s_device, &info, nullptr, &created);
     destroy_swapchain_objects(false);
+    if (created_result != VK_SUCCESS) return false;
     s_swapchain.swapchain = created;
     s_swapchain.format = chosen.format;
     s_swapchain.extent = extent;
+    s_swapchain.drawable = drawable;
+#if defined(__ANDROID__)
+    s_swapchain.surface_transform = capabilities.currentTransform;
+    s_swapchain.surface_extent = capabilities.currentExtent;
+    s_swapchain.next_surface_check = {};
+    s_swapchain.compositor_rotates = pre_transform != capabilities.currentTransform;
+    s_swapchain.frame_rate_hint = 0;
+#endif
     s_swapchain.mode = mode;
     s_swapchain.gsync = gsync;
     vkGetSwapchainImagesKHR(s_device, created, &count, nullptr);
@@ -428,6 +468,7 @@ bool create_swapchain() {
     for (auto& s : s_swapchain.rendered) vkCreateSemaphore(s_device, &semaphore, nullptr, &s);
     for (auto& s : s_swapchain.acquired)
         if (!s) vkCreateSemaphore(s_device, &semaphore, nullptr, &s);
+    ++s_swapchain_generation;
     static VkPresentModeKHR reported = VK_PRESENT_MODE_MAX_ENUM_KHR;
     if (reported != mode) {
         reported = mode;
@@ -439,6 +480,83 @@ bool create_swapchain() {
     }
     return true;
 }
+
+bool recreate_swapchain(VkExtent2D drawable) {
+    return drawable.width && drawable.height && vkQueueWaitIdle(s_queue) == VK_SUCCESS && create_swapchain(drawable);
+}
+
+bool needs_swapchain_recreation(VkResult result) {
+#if defined(__ANDROID__)
+    if (result == VK_SUBOPTIMAL_KHR && s_swapchain.compositor_rotates) {
+        // Android can report this on every present with compositor rotation.
+        // SDL reports drawable resizes separately. Check for transform-only
+        // changes at intervals to keep surface queries out of most frames.
+        const auto now = std::chrono::steady_clock::now();
+        if (now < s_swapchain.next_surface_check) return false;
+        s_swapchain.next_surface_check = now + std::chrono::milliseconds(250);
+        VkSurfaceCapabilitiesKHR caps{};
+        return vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_physical, s_surface, &caps) != VK_SUCCESS ||
+               caps.currentTransform != s_swapchain.surface_transform ||
+               caps.currentExtent.width != s_swapchain.surface_extent.width ||
+               caps.currentExtent.height != s_swapchain.surface_extent.height;
+    }
+#endif
+    return result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR;
+}
+
+#if defined(__ANDROID__)
+void update_frame_rate_hint() {
+    const bool interpolate = rbrew_settings::g_fps120.load(std::memory_order_relaxed);
+    const bool half_rate = rbrew_settings::g_fps30.load(std::memory_order_relaxed);
+    const int fps = interpolate ? 120 : (half_rate ? 30 : 60);
+    if (s_swapchain.frame_rate_hint == fps) return;
+    s_swapchain.frame_rate_hint = fps;
+    // The APK targets API 29 and the frame-rate hint is available from API 30.
+    static const auto set_frame_rate = [] {
+        using SetFrameRate = int32_t (*)(ANativeWindow*, float, int8_t);
+        void* library = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
+        return library ? reinterpret_cast<SetFrameRate>(dlsym(library, "ANativeWindow_setFrameRate")) : nullptr;
+    }();
+    SDL_SysWMinfo info{};
+    SDL_VERSION(&info.version);
+    if (set_frame_rate && SDL_GetWindowWMInfo(s_window, &info) && info.subsystem == SDL_SYSWM_ANDROID &&
+        info.info.android.window)
+        set_frame_rate(info.info.android.window, float(fps), ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
+}
+
+void report_android_present_timing() {
+    constexpr char tag[] = "SplatPCPerf";
+    static const bool enabled = [] {
+        char level[PROP_VALUE_MAX]{};
+        __system_property_get("log.tag.SplatPCPerf", level);
+        return level[0] == 'D' || level[0] == 'V';
+    }();
+    if (!enabled) return;
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    static auto previous = now;
+    static auto start = now;
+    static uint64_t generation = s_swapchain_generation;
+    static std::array<float, 240> intervals;
+    static size_t count = 0;
+    if (now == previous) return;
+    intervals[count++] = std::chrono::duration<float, std::milli>(now - previous).count();
+    previous = now;
+    const double seconds = std::chrono::duration<double>(now - start).count();
+    if (seconds < 2.0 && count < intervals.size()) return;
+    std::sort(intervals.begin(), intervals.begin() + count);
+    const auto game = SplatoonDiagnostics::GetOverlayMetrics();
+    __android_log_print(ANDROID_LOG_DEBUG, tag,
+                        "submit %.1f FPS p95 %.2f ms p99 %.2f ms rebuilds %llu | game %.1f FPS p95 %.2f ms "
+                        "p99 %.2f ms present wait %.2f ms vsync wait %.2f ms",
+                        count / seconds, intervals[(count - 1) * 95 / 100], intervals[(count - 1) * 99 / 100],
+                        static_cast<unsigned long long>(s_swapchain_generation - generation), game.avg_fps,
+                        game.p95_frame_time_ms, game.p99_frame_time_ms, game.present_wait_ms, game.vsync_wait_ms);
+    generation = s_swapchain_generation;
+    start = now;
+    count = 0;
+}
+#endif
 
 bool has_extension(const std::vector<VkExtensionProperties>& list, const char* name) {
     for (const auto& e : list)
@@ -566,7 +684,7 @@ void recorder() {
             if (s_exit.load(std::memory_order_acquire)) return;
             // Commands arrive in bursts: spin briefly, then sleep on head.
             for (unsigned n = 0; n < 4096 && head == tail; ++n) {
-                _mm_pause();
+                RBREW_SPIN_PAUSE();
                 head = r.head.load(std::memory_order_acquire);
             }
             if (head == tail) {
@@ -622,7 +740,7 @@ uint8_t* reserve(size_t body, Replay fn) {
         // A large/nested batch can fill the ring before its scope ends.
         // Publish only fully constructed earlier packets before waiting.
         if (s_published_head != s_head) publish();
-        _mm_pause(); // ring full: the recording thread is catching up
+        RBREW_SPIN_PAUSE(); // ring full: the recording thread is catching up
     }
 }
 void publish() {
@@ -641,7 +759,7 @@ void drain() {
     if (r.tail.load(std::memory_order_acquire) == s_head) return;
     for (unsigned n = 0; n < 2048; ++n) {
         if (r.tail.load(std::memory_order_acquire) == s_head) return;
-        _mm_pause();
+        RBREW_SPIN_PAUSE();
     }
     r.drain_waiting.store(true, std::memory_order_seq_cst);
     for (uint64_t t; (t = r.tail.load(std::memory_order_acquire)) != s_head;) r.tail.wait(t, std::memory_order_acquire);
@@ -1567,7 +1685,7 @@ bool init(SDL_Window* window, bool native_depth) {
         s_caps.push_descriptor ? s_caps.max_push_descriptors : 0, int(s_caps.custom_border_color),
         int(s_caps.list_restart), int(s_caps.transform_feedback), int(s_caps.vertex_divisor),
         int(s_caps.provoking_vertex_last));
-    if (s_surface && !create_swapchain())
+    if (s_surface && !create_swapchain(drawable_extent()))
         RBREW_LOG_WARN("vk", "swapchain creation deferred (window not yet visible)\n");
     return true;
 }
@@ -2543,6 +2661,9 @@ bool has_surface() {
 uint64_t present_count() {
     return s_presents;
 }
+uint64_t swapchain_generation() {
+    return s_swapchain_generation;
+}
 VkPresentModeKHR present_mode() {
     return s_swapchain.mode;
 }
@@ -2580,14 +2701,12 @@ bool present(Image& source, uint32_t width, uint32_t height) {
     }
     leave_rendering();
     if (!s_surface) return false;
-    int w = 0, h = 0;
-    SDL_Vulkan_GetDrawableSize(s_window, &w, &h);
-    if (w <= 0 || h <= 0) return false;
-    if (!s_swapchain.swapchain || uint32_t(w) != s_swapchain.extent.width || uint32_t(h) != s_swapchain.extent.height ||
-        s_swapchain.gsync != rbrew_settings::g_gsync.load(std::memory_order_relaxed)) {
-        vkQueueWaitIdle(s_queue);
-        if (!create_swapchain()) return false;
-    }
+    const VkExtent2D drawable = drawable_extent();
+    if (!drawable.width || !drawable.height) return false;
+    const bool changed = !s_swapchain.swapchain || drawable.width != s_swapchain.drawable.width ||
+                         drawable.height != s_swapchain.drawable.height ||
+                         s_swapchain.gsync != rbrew_settings::g_gsync.load(std::memory_order_relaxed);
+    if (changed && !recreate_swapchain(drawable)) return false;
     auto& slot_serial = s_swapchain.slot_serial[s_swapchain.slot];
     // Bound the frames in flight like a GPU driver does at swap; this waits
     // for GPU work three presents back, never for a display refresh.
@@ -2597,11 +2716,13 @@ bool present(Image& source, uint32_t width, uint32_t height) {
     VkResult result =
         vkAcquireNextImageKHR(s_device, s_swapchain.swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-        vkQueueWaitIdle(s_queue);
-        if (!create_swapchain()) return false;
+        if (!recreate_swapchain(drawable_extent())) return false;
         result = vkAcquireNextImageKHR(s_device, s_swapchain.swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
     }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return false;
+#if defined(__ANDROID__)
+    update_frame_rate_hint();
+#endif
     VkCommandBuffer cb = cmd();
     barrier_if_dirty();
     VkImage target = s_swapchain.images[index];
@@ -2717,21 +2838,23 @@ bool present(Image& source, uint32_t width, uint32_t height) {
     present.pImageIndices = &index;
     result = vkQueuePresentKHR(s_queue, &present);
     ++s_presents;
+    const bool recreate = needs_swapchain_recreation(result);
     // Heartbeat in the diagnostics event log: shows whether the window still
     // gets pictures when the screen looks frozen.
-    if (s_presents % 600 == 0 || result != VK_SUCCESS) {
+    if (s_presents % 600 == 0 || recreate || (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)) {
         char message[48];
         std::snprintf(message, sizeof(message), "vk present %llu result %d", (unsigned long long)s_presents,
                       int(result));
         SplatoonDiagnostics::RecordEvent(SplatoonDiagnostics::EventCategory::Graphics,
                                          SplatoonDiagnostics::EventSeverity::Info, 0, message);
     }
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-        vkQueueWaitIdle(s_queue);
-        create_swapchain();
-    }
+    if (recreate) recreate_swapchain(drawable_extent());
     poll_completed();
-    return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+    const bool presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
+#if defined(__ANDROID__)
+    if (presented) report_android_present_timing();
+#endif
+    return presented;
 }
 
 // ---------------------------------------------------------------------------

@@ -82,6 +82,11 @@ server.json
 # and generated files (such as integrity-manifest.txt) stay untracked.
 /scripts/*
 !/scripts/hd_textures.py
+!/scripts/build-android-runtime.sh
+!/scripts/build-android-probe-apk.sh
+!/scripts/build-android-game-apk.sh
+!/scripts/test-android-probe-apk.sh
+!/scripts/test-android-runtime.sh
 !/scripts/install-hooks.sh
 !/scripts/git-hooks/
 !/scripts/git-hooks/*

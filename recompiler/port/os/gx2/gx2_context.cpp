@@ -28,6 +28,9 @@
 #include "../vpad/game_controllers.h"
 #include "../../runtime/splatoon_diagnostics.h"
 #include "../../runtime/benchmark_input.h"
+#ifdef __ANDROID__
+#include "../../android/android_performance_hint.h"
+#endif
 #if RBREW_GAME_REVISION == 288
 #include "../../hooks/plaza_frame_rate.h"
 #endif
@@ -237,6 +240,9 @@ static bool gx2_platform_open_window() {
     // Keep reading the controller while another window has focus.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+#if defined(__ANDROID__)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
     SplatoonDiagnostics::Init();
     init_game_controllers();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK | SDL_INIT_HAPTIC | SDL_INIT_SENSOR) !=
@@ -254,9 +260,17 @@ static bool gx2_platform_open_window() {
     if (SDL_GetDesktopDisplayMode(0, &desktop) != 0 || desktop.w <= 0 || desktop.h <= 0) return false;
     char initial_title[128];
     std::snprintf(initial_title, sizeof(initial_title), "Splatoon Native PC Port (%s)", build_version());
-    s_window = SDL_CreateWindow(initial_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, desktop.w, desktop.h,
-                                SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                                    SDL_WINDOW_FULLSCREEN_DESKTOP);
+#if defined(__ANDROID__)
+    const int win_w = desktop.w > desktop.h ? desktop.w : desktop.h;
+    const int win_h = desktop.w > desktop.h ? desktop.h : desktop.w;
+    const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_FULLSCREEN_DESKTOP;
+#else
+    const int win_w = desktop.w;
+    const int win_h = desktop.h;
+    const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
+                             SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
+    s_window = SDL_CreateWindow(initial_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, win_flags);
     if (!s_window) {
         RBREW_LOG_ERROR("gx2", "SDL_CreateWindow(SDL_WINDOW_VULKAN) failed: %s\n", SDL_GetError());
         return false;
@@ -1197,6 +1211,10 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
     const float vsync_wait_ms = s_last_vsync_wait_ms.exchange(0.0f, std::memory_order_relaxed);
     const float present_wait_ms = s_last_present_wait_ms.exchange(0.0f, std::memory_order_relaxed);
     const float guest_work_ms = std::max(0.0f, frame_delta_ms - (vsync_wait_ms + present_wait_ms));
+#ifdef __ANDROID__
+    rbrew_android::report_frame_work(guest_work_ms, frame_delta_ms,
+                                     rbrew_settings::g_fps30.load(std::memory_order_relaxed));
+#endif
 #if RBREW_GAME_REVISION == 288
     speed_keeper_update(MEM, frame_delta_ms, timing_flags, s_swap_interval.load(std::memory_order_relaxed));
     s_prev_guest_work_ms = guest_work_ms;

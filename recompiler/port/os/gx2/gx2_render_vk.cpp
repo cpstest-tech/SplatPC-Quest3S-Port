@@ -29,6 +29,7 @@
 #include "vk/gx2_render_vk_state.h"
 #include "vk/gx2_vk_shader.h"
 #include "gx2_host_memory.h"
+#include "../../runtime/port_settings.h"
 #include "../os_common.h"
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
@@ -612,9 +613,8 @@ void gx2_render_init() {
     S.raster.cull = true;
     S.raster.cull_face = wire::BACK;
     S.raster.front_face = wire::CCW;
-    // Select physical desktop pixels once, before creating any guest targets.
-    // Resizing a window must not silently change the scene's render resolution.
-    // RBREW_RENDER_RESOLUTION allows diagnostic comparison (720p / 1080p / 1440p / native).
+    // Choose the scene size before allocating any guest targets. The Vulkan
+    // swapchain can resize independently of those targets.
     if (auto* window = static_cast<SDL_Window*>(gx2_native_window())) {
         SDL_DisplayMode desktop{};
         const int display = SDL_GetWindowDisplayIndex(window);
@@ -622,37 +622,24 @@ void gx2_render_init() {
             RBREW_LOG_ERROR("gx2_render", "cannot query the desktop's display mode\n");
             std::exit(3);
         }
-        // Console-native scene workload; the window still fills the desktop.
-        // Higher internal resolutions remain available through the override.
-        uint32_t target_w = 1280;
-        uint32_t target_h = 720;
+        namespace settings = rbrew_settings;
+        constexpr VkExtent2D presets[] = {{960, 540}, {1280, 720}, {1920, 1080}, {2560, 1440}};
+        static_assert(std::size(presets) == settings::kNative);
+        const int resolution = settings::active_resolution();
+        VkExtent2D target = resolution == settings::kNative
+                                ? VkExtent2D{uint32_t(std::max(0, desktop.w)), uint32_t(std::max(0, desktop.h))}
+                                : presets[resolution];
         if (const char* res_override = std::getenv("RBREW_RENDER_RESOLUTION")) {
-            if (std::strcmp(res_override, "720p") == 0 || std::strcmp(res_override, "1280x720") == 0) {
-                target_w = 1280;
-                target_h = 720;
-            } else if (std::strcmp(res_override, "1080p") == 0 || std::strcmp(res_override, "1920x1080") == 0) {
-                target_w = 1920;
-                target_h = 1080;
-            } else if (std::strcmp(res_override, "1440p") == 0 || std::strcmp(res_override, "2560x1440") == 0) {
-                target_w = 2560;
-                target_h = 1440;
-            } else if (std::strcmp(res_override, "native") == 0) {
-                target_w = uint32_t(std::max(0, desktop.w));
-                target_h = uint32_t(std::max(0, desktop.h));
-            } else {
-                uint32_t parsed_w = 0, parsed_h = 0;
-                if (std::sscanf(res_override, "%ux%u", &parsed_w, &parsed_h) == 2 && parsed_w > 0 && parsed_h > 0) {
-                    target_w = parsed_w;
-                    target_h = parsed_h;
-                }
-            }
+            VkExtent2D custom{};
+            if (std::sscanf(res_override, "%ux%u", &custom.width, &custom.height) == 2 && custom.width && custom.height)
+                target = custom;
         }
-        if (!gx2_render_set_display_resolution(target_w, target_h)) {
-            RBREW_LOG_ERROR("gx2_render", "cannot select the render resolution (%ux%u)\n", target_w, target_h);
+        if (!gx2_render_set_display_resolution(target.width, target.height)) {
+            RBREW_LOG_ERROR("gx2_render", "cannot select the render resolution (%ux%u)\n", target.width, target.height);
             std::exit(3);
         }
-        RBREW_LOG_INFO("gx2_render", "Internal render resolution: %ux%u (desktop display: %dx%d)\n", target_w, target_h,
-                       desktop.w, desktop.h);
+        RBREW_LOG_INFO("gx2_render", "Internal render resolution: %ux%u (desktop display: %dx%d)\n", target.width,
+                       target.height, desktop.w, desktop.h);
         S.raster.viewport[2] = 1280;
         S.raster.viewport[3] = 720;
     }

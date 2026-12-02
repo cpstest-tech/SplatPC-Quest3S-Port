@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 1 ]]; then
+    echo "Usage: $0 <path-to-Gambit.rpx> [build-out-dir]" >&2
+    exit 1
+fi
+
+rpx=$(cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}
+ndk=${ANDROID_NDK_ROOT:-$sdk/ndk/28.2.13676358}
+cmake=${CMAKE:-$sdk/cmake/3.22.1/bin/cmake}
+out=${2:-$repo/build/quest}
+tools=$sdk/build-tools/35.0.0
+android_jar=$sdk/platforms/android-35/android.jar
+native_tools=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+android_source=$repo/recompiler/port/android/game
+jdk=${JAVA_HOME:+$JAVA_HOME/bin/}
+if [[ -n $jdk ]]; then
+    export PATH="$jdk:$PATH"
+fi
+
+if [[ ! -f $out/runtime/CMakeCache.txt ]]; then
+    "$repo/scripts/build-android-runtime.sh" "$out"
+fi
+out=$(cd -- "$out" && pwd)
+jobs=${JOBS:-$(nproc)}
+gen_dir=$out/generated-game
+if [[ ! -f $gen_dir/Gambit_data.cpp ]]; then
+    "$cmake" -S "$repo/recompiler" -B "$out/host-recompiler" -G Ninja -DCMAKE_BUILD_TYPE=Release
+    "$cmake" --build "$out/host-recompiler" --parallel "$jobs" --target rebrewu
+    "$out/host-recompiler/bin/rebrewu" recompile --rpx "$rpx" --output "$gen_dir"
+fi
+
+toolchain=$ndk/build/cmake/android.toolchain.cmake
+deps=$out/deps
+"$cmake" -S "$repo/recompiler/port" -B "$out/game-runtime" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    "-DCMAKE_TOOLCHAIN_FILE=$toolchain" \
+    -DANDROID_ABI=arm64-v8a \
+    -DANDROID_PLATFORM=android-29 \
+    -DANDROID_STL=c++_shared \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    "-DCMAKE_FIND_ROOT_PATH=$deps/target;$deps/sdl2-vulkan;$deps/glslang-vulkan" \
+    "-DCMAKE_PREFIX_PATH=$deps/target;$deps/sdl2-vulkan;$deps/glslang-vulkan" \
+    "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$out/source/imgui" \
+    -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON \
+    -DRBREW_BUILD_GAME=ON \
+    -DRBREW_BUILD_TESTS=OFF \
+    -DRBREW_DIAGNOSTIC_RUNTIME=OFF \
+    "-DGAMBIT_GENERATED_DIR=$gen_dir" \
+    "-DRBREW_RPX=$rpx"
+
+"$cmake" --build "$out/game-runtime" --parallel "$jobs" --target Gambit
+
+work=$(mktemp -d "$out/.game-apk.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/classes" "$work/dex" "$work/package/lib/arm64-v8a"
+sdl_java=$out/source/SDL2-2.32.10/android-project/app/src/main/java/org/libsdl/app
+"${jdk}javac" -source 8 -target 8 -bootclasspath "$android_jar:$tools/core-lambda-stubs.jar" -d "$work/classes" \
+    "$sdl_java"/*.java "$android_source/SplatoonActivity.java"
+"${jdk}jar" cf "$work/classes.jar" -C "$work/classes" .
+"$tools/d8" --min-api 29 --lib "$android_jar" --output "$work/dex" "$work/classes.jar"
+"$tools/aapt2" link -I "$android_jar" --manifest "$android_source/AndroidManifest.xml" \
+    --min-sdk-version 29 --target-sdk-version 34 --version-code 1 --version-name 1.0 -o "$work/unsigned.apk"
+
+cp "$work/dex/classes.dex" "$work/package/"
+lib_dir=$work/package/lib/arm64-v8a
+cp "$out/game-runtime/libSplatoon.so" "$lib_dir/"
+cp "$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$lib_dir/"
+"$native_tools/bin/llvm-strip" --strip-unneeded "$lib_dir"/*.so
+(cd "$work/package" && zip -q -0 "$work/unsigned.apk" classes.dex lib/arm64-v8a/*.so)
+"$tools/zipalign" -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
+
+key=$out/runtime-probe-debug.jks
+if [[ ! -f $key ]]; then
+    "${jdk}keytool" -genkeypair -keystore "$key" -storepass android -keypass android \
+        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=RebrewU Runtime Debug'
+fi
+"$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
+    --out "$work/splatoon.apk" "$work/aligned.apk"
+"$tools/apksigner" verify "$work/splatoon.apk"
+mv "$work/splatoon.apk" "$out/splatoon.apk"
+printf '%s\n' "$out/splatoon.apk"

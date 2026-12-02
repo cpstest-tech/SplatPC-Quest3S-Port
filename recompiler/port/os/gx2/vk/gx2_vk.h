@@ -228,6 +228,7 @@ bool has_surface();
 // (minimized window, lost surface).
 bool present(Image& source, uint32_t source_width, uint32_t source_height);
 uint64_t present_count();
+uint64_t swapchain_generation();
 VkPresentModeKHR present_mode();
 
 // ---- one-shot readback -------------------------------------------------------

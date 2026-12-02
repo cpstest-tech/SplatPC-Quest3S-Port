@@ -104,11 +104,21 @@ def main():
         help='CMake generator (Ninja, "Unix Makefiles", "Visual Studio 17 2022", ...)')
     parser.add_argument('--cmake', default='cmake', help='cmake executable')
     parser.add_argument('--jobs', type=int, default=0, help='total parallel build jobs across profiles (0 = auto)')
+    parser.add_argument('--android-ndk', type=Path, help='cross-compile the profiles for Android arm64-v8a')
+    parser.add_argument('--android-api', type=int, default=29, help='minimum Android API when cross-compiling')
     args = parser.parse_args()
+    if args.android_ndk:
+        toolchain = args.android_ndk.resolve() / 'build/cmake/android.toolchain.cmake'
+        if not toolchain.is_file():
+            parser.error(f'Android CMake toolchain not found: {toolchain}')
+        if 'Visual Studio' in args.generator:
+            parser.error('the Android NDK toolchain requires Ninja or Makefiles')
 
     # Check cache first
     if args.cache_dir:
         cache_root = args.cache_dir.resolve()
+        if args.android_ndk:
+            cache_root /= f'android-arm64-v8a-api{args.android_api}'
         sdl_cached = cache_root / 'sdl2-vulkan'
         glslang_cached = cache_root / 'glslang-vulkan'
         sdl_m = profile_marker('sdl2-vulkan', sdl_cached)
@@ -130,6 +140,10 @@ def main():
         common += ['-A', 'x64']  # MSBuild platform; Make/Ninja generators reject -A
     else:
         common += ['-DCMAKE_BUILD_TYPE=Release']
+    if args.android_ndk:
+        common += [f'-DCMAKE_TOOLCHAIN_FILE={toolchain}', '-DANDROID_ABI=arm64-v8a',
+                   f'-DANDROID_PLATFORM=android-{args.android_api}', '-DANDROID_STL=c++_shared',
+                   '-DCMAKE_POSITION_INDEPENDENT_CODE=ON']
     profiles = [
         (sdl, 'sdl2-vulkan', ['-DSDL_SHARED=OFF', '-DSDL_STATIC=ON', '-DSDL_TEST=OFF', '-DSDL_TESTS=OFF',
             '-DSDL_OPENGL=OFF', '-DSDL_OPENGLES=OFF', '-DSDL_VULKAN=ON', '-DSDL_RENDER_D3D=OFF',

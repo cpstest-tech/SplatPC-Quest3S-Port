@@ -5,6 +5,7 @@
 
 #include "../os_common.h"
 #include "../../runtime/benchmark_input.h"
+#include "../../runtime/host_sleep.h"
 #include "../../runtime/native_control_defaults.h"
 #include "../../hooks/staff_roll_pages.h"
 #include "gx2_frame_interp.h"
@@ -21,7 +22,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
-#include <immintrin.h>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -424,7 +424,7 @@ static void GX2QueryGetOcclusionResult(CPUState* cpu) {
                     // frames, and sched_yield before that burned the kernel.
                     // The 1 ms bound keeps the 10 ms deadline checked.
                     if (n < 4096) {
-                        _mm_pause();
+                        RBREW_SPIN_PAUSE();
                         continue;
                     }
                     std::unique_lock lock(s_query_seq_mutex);

@@ -86,6 +86,14 @@ static void update_controllers_locked() {
         SDL_JoystickGUID guid = SDL_JoystickGetDeviceGUID(i);
         SDL_JoystickGetGUIDString(guid, guid_str, sizeof(guid_str));
         const char* joy_name = SDL_JoystickNameForIndex(i);
+#if defined(__ANDROID__)
+        // HorizonOS exposes Meta Quest Touch controllers as inactive 2D joystick/sensor
+        // devices ("Device 0x...", vendor 0x2833). Skip them so real Bluetooth/USB
+        // gamepads are always assigned to Player 1.
+        if ((joy_name && std::strncmp(joy_name, "Device 0x", 9) == 0) || std::strstr(guid_str, "33280000") != nullptr) {
+            continue;
+        }
+#endif
         const bool is_gc = SDL_IsGameController(i) != SDL_FALSE;
 
         SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(i);

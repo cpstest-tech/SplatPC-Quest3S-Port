@@ -293,7 +293,11 @@ static void platform_sleep_us(unsigned us) {
 static uint8_t* alloc_arena(size_t sz) {
     // One flat aperture over the whole 32-bit guest address space, mapped
     // readable/writable at startup (pages stay demand-zero until touched).
-    void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef MAP_NORESERVE
+    flags |= MAP_NORESERVE;
+#endif
+    void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, flags, -1, 0);
     if (p == MAP_FAILED) return nullptr;
     return static_cast<uint8_t*>(p);
 }
@@ -311,8 +315,14 @@ static void free_arena(uint8_t* p, size_t sz) {
 }
 #endif
 
-// ---------------------------------------------------------------------------
-// OS module register prototypes
+#ifdef __ANDROID__
+#include <SDL.h>
+#include <android/log.h>
+#include <errno.h>
+#define ANDROID_ERR(fmt, ...) __android_log_print(ANDROID_LOG_ERROR, "SplatPC", fmt, ##__VA_ARGS__)
+#else
+#define ANDROID_ERR(fmt, ...) ((void)0)
+#endif
 // (implemented in os/ subdirectories)
 // ---------------------------------------------------------------------------
 void gambit_plt_auto_register(CPUState* cpu); // pre-registers STUB for all 610 PLT stubs
@@ -393,8 +403,11 @@ void Gambit_data_init(uint8_t* arena);
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
-#ifdef RBREW_DISTRIBUTABLE_RUNTIME
+#if defined(RBREW_DISTRIBUTABLE_RUNTIME) || defined(__ANDROID__)
 static int rbrew_game_main(int argc, char** argv) {
+#if defined(__ANDROID__)
+    prctl(PR_SET_TIMERSLACK, 1UL);
+#endif
 #else
 int main(int argc, char** argv) {
 #if defined(__linux__)
@@ -432,6 +445,7 @@ int main(int argc, char** argv) {
     const size_t arena_sz = size_t(RBREW_GUEST_APERTURE_SIZE);
     uint8_t* arena = alloc_arena(arena_sz);
     if (!arena) {
+        ANDROID_ERR("alloc_arena(%zu) failed errno=%d (%s)", arena_sz, errno, strerror(errno));
         RBREW_LOG_ERROR("gambit", "Failed to allocate %zu MB guest arena\n", arena_sz >> 20);
         return 1;
     }
@@ -468,6 +482,7 @@ int main(int argc, char** argv) {
     const uint32_t DISPATCH_LEN = DISPATCH_MAX >> 2;
     HostFunc* dispatch_table = (HostFunc*)calloc(DISPATCH_LEN, sizeof(HostFunc));
     if (!dispatch_table) {
+        ANDROID_ERR("calloc dispatch_table failed errno=%d", errno);
         RBREW_LOG_ERROR("gambit", "Failed to allocate dispatch table\n");
         free_arena(arena, arena_sz);
         return 1;
@@ -525,6 +540,7 @@ int main(int argc, char** argv) {
         RBREW_LOG_INFO("MCP", "Native profile: console=0x%X title_regions=0x%X metadata=%s\n", regions.console_region,
                        regions.title_regions, metadata.string().c_str());
     } catch (const std::exception& error) {
+        ANDROID_ERR("Native profile setup failed: %s", error.what());
         RBREW_LOG_ERROR("MCP", "Native profile setup failed: %s\n", error.what());
         delete overlay_mapping;
         free(dispatch_table);
@@ -745,6 +761,34 @@ int main(int argc, char** argv) {
     rbrew_native::online_shutdown();
     return result;
 }
+
+#ifdef __ANDROID__
+#include <SDL.h>
+#include <android/log.h>
+#include <filesystem>
+
+extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
+    const char* intl = SDL_AndroidGetInternalStoragePath();
+    const char* base = (intl && *intl) ? intl : SDL_AndroidGetExternalStoragePath();
+    if (base && *base) {
+        std::error_code ec;
+        std::filesystem::create_directories(base, ec);
+        std::filesystem::current_path(base, ec);
+        std::filesystem::create_directories("mlc01", ec);
+        std::filesystem::create_directories("vulkan_cache", ec);
+        const std::filesystem::path root(base);
+        setenv("RBREW_CONTENT_DIR", (root / "content").c_str(), 0);
+        setenv("RBREW_MLC_DIR", (root / "mlc01").c_str(), 0);
+        setenv("RBREW_SYSTEM_MLC_DIR", (root / "mlc01").c_str(), 0);
+        setenv("RBREW_TITLE_METADATA", (root / "meta" / "meta.xml").c_str(), 0);
+        setenv("RBREW_VK_CACHE_DIR", (root / "vulkan_cache").c_str(), 0);
+        __android_log_print(ANDROID_LOG_INFO, "SplatPC", "Using game root: %s", base);
+    }
+    const int rc = rbrew_game_main(argc, argv);
+    __android_log_print(ANDROID_LOG_INFO, "SplatPC", "rbrew_game_main returned %d", rc);
+    return rc;
+}
+#endif
 
 #ifdef RBREW_DISTRIBUTABLE_RUNTIME
 // Only boot crosses this boundary. Guest dispatch keeps the existing direct
