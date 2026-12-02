@@ -2213,18 +2213,14 @@ void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, c
             } else {
                 clear_image_color(entry.image, zero_color());
             }
-            // Texture packs (gx2_texture_pack.h): level 0 by content hash.
-            if (gx2texpack::dumping() && target == wire::TEXTURE_2D && layers == 1 && !vf.depth && level0 &&
-                (detiled || level0_bytes <= img_sz)) {
-                uint64_t pack_hash = 0;
-                if (texture_content_hash(mem, data, pack_hash))
-                    gx2texpack::dump(pack_hash, vf.format, w, h, level0, level0_bytes);
+            // Use the source-byte hash already computed for this upload.
+            if (entry.hash_valid && gx2texpack::dumping() && target == wire::TEXTURE_2D && layers == 1 && !vf.depth &&
+                level0 && (detiled || level0_bytes <= img_sz)) {
+                gx2texpack::dump(entry.content_hash, vf.format, w, h, level0, level0_bytes);
             }
-            if (gx2texpack::replacing() && target == wire::TEXTURE_2D && layers == 1 && !vf.depth) {
-                uint64_t pack_hash = 0;
+            if (entry.hash_valid && gx2texpack::replacing() && target == wire::TEXTURE_2D && layers == 1 && !vf.depth) {
                 std::vector<uint8_t> replaced;
-                if (texture_content_hash(mem, data, pack_hash) &&
-                    gx2texpack::replacement(pack_hash, vf.format, w, h, level0_bytes, replaced))
+                if (gx2texpack::replacement(entry.content_hash, vf.format, w, h, level0_bytes, replaced))
                     upload_image_level(entry.image, 0, 0, 1, w, h, 1, replaced.data(), replaced.size(), 0);
             }
             entry.tex.params.min_filter = entry.tex.params.mag_filter = vf.integer ? wire::NEAREST : wire::LINEAR;

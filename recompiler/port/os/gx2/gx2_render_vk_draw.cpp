@@ -762,11 +762,16 @@ template <class T> T await_compile(gx2vk::ResolvedCompileJob<T>& job) {
 // render target already drawn in an earlier frame qualify, so one-time renders
 // (environment cubemaps, captures) still wait; so do stream-out draws and
 // draws inside an occlusion query, whose results the game reads.
-// RBREW_ASYNC_SHADERS=0 restores waiting for every compile.
+// Android defaults to waiting for every compile. RBREW_ASYNC_SHADERS=1
+// opts into skipping eligible draws there; 0 forces waiting on desktop too.
 bool async_shaders_enabled() {
     static const bool enabled = [] {
         const char* v = std::getenv("RBREW_ASYNC_SHADERS");
+#if defined(__ANDROID__)
+        return v && v[0] == '1';
+#else
         return !(v && v[0] == '0');
+#endif
     }();
     return enabled;
 }
@@ -851,8 +856,17 @@ std::array<ProgMru, 128> s_prog_mru{};
 std::unordered_map<uint64_t, Program*> s_prog_cache;
 std::unordered_map<uint64_t, std::unique_ptr<Program>> s_prog_by_source;
 uint32_t s_next_program = 1;
+#ifndef RBREW_DISABLE_LOGGING
+bool draw_report_enabled() {
+    static const bool enabled = [] {
+        const char* value = rbrew_diagnostic_env("RBREW_DRAW_REPORT");
+        return value && value[0] == '1';
+    }();
+    return enabled && rbrew::log::level() == rbrew::log::Level::Debug;
+}
 unsigned s_draws_requested = 0, s_draws_no_program = 0, s_draws_no_shader_set = 0;
 std::map<uint32_t, unsigned> s_draws_per_fbo;
+#endif
 uint32_t s_frame_draw_index = 0;
 VkDescriptorPool s_descriptor_pool = VK_NULL_HANDLE; // fallback when a set exceeds the push limit
 uint64_t s_descriptor_pool_serial = 0;
@@ -2128,7 +2142,9 @@ Program* resolve_active_program(uint8_t* mem) {
     auto vs_program = active_shader_program(mem, false);
     auto ps_program = active_shader_program(mem, true);
     if (!vs_program || !ps_program) {
-        ++s_draws_no_shader_set;
+#ifndef RBREW_DISABLE_LOGGING
+        if (draw_report_enabled()) ++s_draws_no_shader_set;
+#endif
         return nullptr;
     }
     if (!S.vs_from_regs) trace_shader(S.cur_vs, false, mem);
@@ -2683,11 +2699,13 @@ Program* link_program(const char* vs_glsl, const char* ps_glsl, const std::array
         if (count) ++(reused ? C.programs_reused : C.programs_linked);
     }
 #ifndef RBREW_DISABLE_LOGGING
-    ++s_draws_requested;
-    if (!prog)
-        ++s_draws_no_program;
-    else
-        ++s_draws_per_fbo[S.current_fbo_id];
+    if (draw_report_enabled()) {
+        ++s_draws_requested;
+        if (!prog)
+            ++s_draws_no_program;
+        else
+            ++s_draws_per_fbo[S.current_fbo_id];
+    }
 #endif
     return prog;
 }
@@ -3770,21 +3788,29 @@ void setup_vertex_attribs(uint8_t* mem, Program& prog, VertexBindings& out) {
                  attr.per_instance});
         }
     }
+#if defined(_WIN32)
     std::array<Gx2WriteRange, 32> checks{};
     std::array<unsigned, 32> checked_slots{};
     unsigned check_count = 0;
+#endif
     for (uint32_t m = plan.used_slots; m; m &= m - 1) { // live streams, ascending
         const uint32_t slot = uint32_t(std::countr_zero(m));
         const auto& ab = S.attrib[slot];
         if (ab.guest_addr == 0 || ab.size == 0) continue;
         if (!rbrew_memory_accessible(mem, ab.guest_addr, ab.size)) continue;
+#if defined(_WIN32)
         checks[check_count] = {ab.guest_addr, ab.size};
         checked_slots[check_count++] = slot;
+#else
+        vbo[slot] = cached_vertex_buffer(mem, ab.guest_addr, ab.size, kGx2WriteUntracked, ab.stride);
+#endif
     }
+#if defined(_WIN32)
     gx2_write_generations(mem, checks.data(), check_count);
     for (unsigned i = 0; i < check_count; ++i)
         vbo[checked_slots[i]] = cached_vertex_buffer(mem, checks[i].address, checks[i].size, checks[i].generation,
                                                      S.attrib[checked_slots[i]].stride);
+#endif
     struct Bound {
         VkFormat format = VK_FORMAT_UNDEFINED;
         uint32_t buffer = 0, offset = 0, stride = 0, rate = 0, divisor = 0;
@@ -5616,6 +5642,8 @@ uint32_t gx2r_next_frame_draw() {
 }
 
 void gx2r_draw_report() {
+#ifndef RBREW_DISABLE_LOGGING
+    if (!draw_report_enabled()) return;
     static unsigned s_copies;
     if (++s_copies % 120 != 0) return;
     RBREW_LOG_DEBUG("draw", "last 120 scan copies: draws=%u no_program=%u (no_vs_or_ps=%u)\n", s_draws_requested,
@@ -5625,6 +5653,7 @@ void gx2r_draw_report() {
     for (auto& [fbo, n] : s_draws_per_fbo) RBREW_LOG_RAW(" %u:%u", fbo, n);
     RBREW_LOG_RAW("\n");
     s_draws_per_fbo.clear();
+#endif
 }
 
 // Big-endian guest indices -> native order, 16 bytes per SSSE3 shuffle (the

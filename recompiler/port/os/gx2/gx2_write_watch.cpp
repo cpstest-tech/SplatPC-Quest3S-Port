@@ -378,9 +378,6 @@ void gx2_write_watch_begin_batch() {
     if (!enabled) return;
     t_watch_batch_id = s_watch_batch_id.fetch_add(1, std::memory_order_relaxed) + 1;
 }
-uint64_t gx2_write_generation(const uint8_t*, uint32_t, uint32_t) {
-    return kGx2WriteUntracked;
-}
 bool gx2_write_watch_pending(const uint8_t*, uint32_t, uint32_t) {
     return false;
 }
@@ -389,10 +386,5 @@ uint64_t gx2_write_query_count() {
 }
 Gx2WriteWatchStats gx2_write_watch_stats() {
     return {};
-}
-void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count) {
-    if (!ranges) return;
-    for (uint32_t i = 0; i < count; ++i)
-        ranges[i].generation = gx2_write_generation(mem, ranges[i].address, ranges[i].size);
 }
 #endif

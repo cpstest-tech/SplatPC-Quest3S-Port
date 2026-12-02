@@ -1233,6 +1233,9 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
         uint32_t(s_swap_count.load()), frame_delta_ms, guest_work_ms, present_wait_ms, vsync_wait_ms, cpu_duration_ms,
         draws_this_frame, uint16_t(std::min<uint64_t>(frame_shader_compiles, UINT16_MAX)), 0, uint8_t(g_screen_mode));
 
+#ifdef __ANDROID__
+    static const bool quest_benchmark = std::getenv("RBREW_QUEST_BENCHMARK") != nullptr;
+#endif
     static FILE* benchmark_csv = [] {
         const char* path = std::getenv("RBREW_BENCHMARK_CSV");
         FILE* file = path && *path ? std::fopen(path, "w") : nullptr;
@@ -1240,7 +1243,7 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
             std::setvbuf(file, nullptr, _IOFBF, 65536);
             std::fprintf(
                 file, "Frame,Scene,FrameTime_ms,GuestWork_ms,VSyncWait_ms,PresentWait_ms,Capture,Profile,Draws,Submits,"
-                      "ShaderCompiles,ShaderWait_ms\n");
+                      "ShaderCompiles,ShaderWait_ms,Monotonic_ns\n");
         }
         return file;
     }();
@@ -1251,23 +1254,31 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
     }();
     if (camtrace_at && benchmark_frame == camtrace_at && !rbrew_camtrace::active())
         rbrew_camtrace::toggle(); // tests: start without F10
-    rbrew_camtrace::end_frame(benchmark_frame, rbrew_control_defaults::active_scene_type(MEM), frame_delta_ms,
-                              guest_work_ms, vsync_wait_ms, present_wait_ms,
-                              rbrew_benchmark::frame_draws.load(std::memory_order_relaxed));
+    if (rbrew_camtrace::active())
+        rbrew_camtrace::end_frame(benchmark_frame, rbrew_control_defaults::active_scene_type(MEM), frame_delta_ms,
+                                  guest_work_ms, vsync_wait_ms, present_wait_ms,
+                                  rbrew_benchmark::frame_draws.load(std::memory_order_relaxed));
     if (rbrew_camtrace::consume_change()) update_window_title();
     if (benchmark_csv) {
         // Vulkan queue submissions since the previous frame (read racily: statistics).
         static uint64_t s_last_submissions = 0;
         const uint64_t submissions = gx2_render_vk_submissions();
         const uint64_t frame_submissions = submissions - std::exchange(s_last_submissions, submissions);
+        const auto timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(swap_start_tp.time_since_epoch());
         std::fprintf(
-            benchmark_csv, "%u,%d,%.6f,%.6f,%.6f,%.6f,%u,%u,%u,%llu,%llu,%.3f\n", benchmark_frame,
+            benchmark_csv, "%u,%d,%.6f,%.6f,%.6f,%.6f,%u,%u,%u,%llu,%llu,%.3f,%lld\n", benchmark_frame,
             rbrew_control_defaults::active_scene_type(MEM), frame_delta_ms, guest_work_ms, vsync_wait_ms,
             present_wait_ms, rbrew_benchmark::captured_frame.load(std::memory_order_relaxed) == benchmark_frame,
             unsigned(rbrew_benchmark::profiling.load(std::memory_order_relaxed)),
             rbrew_benchmark::frame_draws.load(std::memory_order_relaxed), (unsigned long long)frame_submissions,
-            (unsigned long long)frame_shader_compiles, frame_shader_wait_ms);
+            (unsigned long long)frame_shader_compiles, frame_shader_wait_ms, static_cast<long long>(timestamp.count()));
         if (benchmark_frame % 60 == 0) std::fflush(benchmark_csv);
+#ifdef __ANDROID__
+        if (quest_benchmark && benchmark_frame >= 36000) {
+            std::fclose(benchmark_csv);
+            benchmark_csv = nullptr;
+        }
+#endif
     }
     static const bool frame_profile = std::getenv("RBREW_FRAME_PROFILE") != nullptr;
     static uint32_t s_frame_profile_counter = 0;

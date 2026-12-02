@@ -15,19 +15,25 @@
 // must compare contents instead.
 constexpr uint64_t kGx2WriteUntracked = ~0ull;
 
-// Generation of the newest CPU write to any page of [addr, addr + size),
-// after collecting writes made since the previous query of those pages.
-// Larger means written later. Query before reading the bytes: a write that
-// lands while they are read appears in the next query.
-uint64_t gx2_write_generation(const uint8_t* mem, uint32_t addr, uint32_t size);
-
 struct Gx2WriteRange {
     uint32_t address = 0, size = 0;
     uint64_t generation = 0;
 };
-// Collect a group of ranges at the same consumption point. Results retain
-// input order and the same per-page history as individual queries.
+
+#if defined(_WIN32)
+// Query before reading the bytes. A write that lands during the read appears
+// in the next query. Batched queries retain input order and page history.
+uint64_t gx2_write_generation(const uint8_t* mem, uint32_t addr, uint32_t size);
 void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count);
+#else
+constexpr uint64_t gx2_write_generation(const uint8_t*, uint32_t, uint32_t) {
+    return kGx2WriteUntracked;
+}
+inline void gx2_write_generations(const uint8_t*, Gx2WriteRange* ranges, uint32_t count) {
+    if (!ranges) return;
+    for (uint32_t i = 0; i < count; ++i) ranges[i].generation = kGx2WriteUntracked;
+}
+#endif
 uint64_t gx2_write_query_count(); // diagnostic: actual platform write-watch calls
 // Render thread, before running a batch it took from the queue: pages already
 // collected during this batch are answered from history, without asking the
