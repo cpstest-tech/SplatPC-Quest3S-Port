@@ -37,6 +37,8 @@ Run `scripts/build-android-game-apk.sh /path/to/Gambit.rpx` with the local game 
 
 New Android settings start at 960×540 with a 60 FPS target and adaptive plaza timing. Existing `settings.ini` choices apply on restart. The render resolution can be raised to 720p in Settings. The 120 FPS option uses the existing interpolation path and requests a matching Android surface refresh rate when available.
 
+On Android, draws wait for their shaders and pipelines by default so that a cold cache cannot drop a draw that populates a persistent texture. Background compilation and startup cache warm-up still run. Set `RBREW_ASYNC_SHADERS=1` for an A/B comparison with draw skipping on recurring targets. In diagnostic builds, `RBREW_DRAW_REPORT=1` enables per-framebuffer draw counts at debug log level.
+
 The Vulkan presenter tracks the SDL drawable size independently of the swapchain image extent. Android can return `VK_SUBOPTIMAL_KHR` repeatedly with compositor rotation. The renderer checks for changes to the surface transform before rebuilding and waiting for the queue. The presentation probe checks that consecutive frames on a stable drawable keep using the same swapchain. [Android Vulkan implementation](https://android.googlesource.com/platform/frameworks/native/+/20dd0bf9318a30489fda8c92e440077649bc7b6e/vulkan/libvulkan/swapchain.cpp#2302)
 
 To capture game FPS, p95 and p99 frame times, Vulkan presentation cadence and swapchain rebuilds, enable the tag before starting the game and sample during gameplay.
@@ -47,6 +49,24 @@ adb logcat -s SplatPCPerf:D
 ```
 
 The `submit` figures measure Vulkan presentations accepted by Android. The `game` figures measure guest frame timing. Check 60 FPS first in the plaza and an active level after shaders have warmed up, then repeat at 120 FPS with interpolation enabled. The frame budgets are 16.67 ms and 8.33 ms respectively.
+
+### Matched guest and compositor benchmark
+
+Restart the APK in benchmark mode, enter the plaza or an active level, and give the shaders time to warm up. Keep the same position, view, graphics preset and render resolution for every run. The two CSVs cover the same interval on Android's monotonic clock.
+
+```bash
+adb shell am force-stop org.rebrewu.splatoon
+adb shell am start -n org.rebrewu.splatoon/.SplatoonActivity --ez quest_benchmark true
+# After shaders warm up
+python3 recompiler/tools/measure_quest_surface.py build/quest/surface.csv --seconds 60 \
+  --guest-output build/quest/game.csv
+```
+
+For a second run with Vulkan command recording on one thread, add
+`--ez quest_serial_vulkan true` to the launch command and use separate CSV paths.
+Compare guest FPS and P95/P99 alongside actual presentations. Benchmark
+launches replace the private guest trace and stop recording after frame 36,000.
+The game does not need a `wrap.sh` script for this capture.
 
 ## Architecture and remaining work
 
