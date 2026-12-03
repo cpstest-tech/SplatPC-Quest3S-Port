@@ -311,6 +311,13 @@ list(APPEND GAMBIT_RUNTIME_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/gambit_plt_stubs
 add_library(gambit_runtime STATIC ${GAMBIT_RUNTIME_SOURCES})
 if(ANDROID)
     target_sources(gambit_runtime PRIVATE android/android_performance_hint.cpp)
+    # VR presentation (os/gx2/vk/gx2_xr.h): OpenXR headers from the Khronos
+    # Android loader package; the loader itself is loaded at run time.
+    set(RBREW_OPENXR_INCLUDE_DIR "" CACHE PATH "OpenXR headers (include/openxr/openxr.h) for the VR build")
+    if(RBREW_OPENXR_INCLUDE_DIR)
+        target_include_directories(gambit_runtime PRIVATE "${RBREW_OPENXR_INCLUDE_DIR}")
+        target_compile_definitions(gambit_runtime PRIVATE RBREW_OPENXR=1)
+    endif()
 endif()
 
 target_include_directories(gambit_runtime PUBLIC

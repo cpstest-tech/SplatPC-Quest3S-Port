@@ -21,7 +21,9 @@ if [[ -n $jdk ]]; then
     export PATH="$jdk:$PATH"
 fi
 
-if [[ ! -f $out/runtime/CMakeCache.txt ]]; then
+# VR=1 builds splatoon-vr.apk: same package, VR manifest, OpenXR loader.
+vr=${VR:-0}
+if [[ ! -f $out/runtime/CMakeCache.txt || ! -d $out/deps/openxr ]]; then
     "$repo/scripts/build-android-runtime.sh" "$out"
 fi
 out=$(cd -- "$out" && pwd)
@@ -57,6 +59,7 @@ deps=$out/deps
     -DRBREW_BUILD_TESTS=OFF \
     -DRBREW_DIAGNOSTIC_RUNTIME=OFF \
     "-DGAMBIT_GENERATED_DIR=$gen_dir" \
+    "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include" \
     "-DRBREW_RPX=$rpx"
 
 "$cmake" --build "$out/game-runtime" --parallel "$jobs" --target Gambit
@@ -69,13 +72,20 @@ sdl_java=$out/source/SDL2-2.32.10/android-project/app/src/main/java/org/libsdl/a
     "$sdl_java"/*.java "$android_source/SplatoonActivity.java"
 "${jdk}jar" cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 29 --lib "$android_jar" --output "$work/dex" "$work/classes.jar"
-"$tools/aapt2" link -I "$android_jar" --manifest "$android_source/AndroidManifest.xml" \
+manifest=$android_source/AndroidManifest.xml
+apk_name=splatoon.apk
+if [[ $vr == 1 ]]; then
+    manifest=$android_source/AndroidManifest.vr.xml
+    apk_name=splatoon-vr.apk
+fi
+"$tools/aapt2" link -I "$android_jar" --manifest "$manifest" \
     --min-sdk-version 29 --target-sdk-version 34 --version-code 1 --version-name 1.0 -o "$work/unsigned.apk"
 
 cp "$work/dex/classes.dex" "$work/package/"
 lib_dir=$work/package/lib/arm64-v8a
 cp "$out/game-runtime/libSplatoon.so" "$lib_dir/"
 cp "$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$lib_dir/"
+[[ $vr == 1 ]] && cp "$deps/openxr/lib/libopenxr_loader.so" "$lib_dir/"
 "$native_tools/bin/llvm-strip" --strip-unneeded "$lib_dir"/*.so
 (cd "$work/package" && zip -q -0 "$work/unsigned.apk" classes.dex lib/arm64-v8a/*.so)
 "$tools/zipalign" -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
@@ -86,7 +96,7 @@ if [[ ! -f $key ]]; then
         -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=RebrewU Runtime Debug'
 fi
 "$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
-    --out "$work/splatoon.apk" "$work/aligned.apk"
-"$tools/apksigner" verify "$work/splatoon.apk"
-mv "$work/splatoon.apk" "$out/splatoon.apk"
-printf '%s\n' "$out/splatoon.apk"
+    --out "$work/$apk_name" "$work/aligned.apk"
+"$tools/apksigner" verify "$work/$apk_name"
+mv "$work/$apk_name" "$out/$apk_name"
+printf '%s\n' "$out/$apk_name"

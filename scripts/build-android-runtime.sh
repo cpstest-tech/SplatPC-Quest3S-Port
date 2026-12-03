@@ -56,6 +56,9 @@ download curl-8.11.1.tar.gz https://github.com/curl/curl/releases/download/curl-
     a889ac9dbba3644271bd9d1302b5c22a088893719b72be3487bc3d401e5c4e80
 download imgui-5635ee0.tar.gz https://github.com/ocornut/imgui/archive/5635ee045a44345c42ab906d341018a3123568a6.tar.gz \
     9864066ec9f07d75e779a6f75ce4237ce27d4f4df195b553b3731bd07d36c1db
+download openxr_loader_for_android-1.1.65.aar \
+    https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/1.1.65/openxr_loader_for_android-1.1.65.aar \
+    a298c326085b09181c85235fb04d37510939bd30938ed4322c093c09780e8643
 
 if [[ ! -d $out/source/SDL2-2.32.10 ]]; then
     unzip -q "$downloads/SDL2-2.32.10.zip" -d "$scratch"
@@ -70,6 +73,15 @@ unpack volk volk.tar.gz
 unpack mbedtls mbedtls-3.6.4.tar.bz2
 unpack curl curl-8.11.1.tar.gz
 unpack imgui imgui-5635ee0.tar.gz
+# OpenXR (VR build): headers and the arm64 loader from the Khronos package.
+if [[ ! -d $deps/openxr ]]; then
+    mkdir "$scratch/openxr"
+    unzip -q "$downloads/openxr_loader_for_android-1.1.65.aar" 'prefab/modules/headers/include/*' \
+        'jni/arm64-v8a/libopenxr_loader.so' -d "$scratch/openxr"
+    mkdir -p "$deps/openxr/lib"
+    mv -- "$scratch/openxr/prefab/modules/headers/include" "$deps/openxr/include"
+    mv -- "$scratch/openxr/jni/arm64-v8a/libopenxr_loader.so" "$deps/openxr/lib/"
+fi
 
 common=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_TOOLCHAIN_FILE=$toolchain" -DANDROID_ABI=arm64-v8a
     -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
@@ -95,6 +107,6 @@ build_dependency curl -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTI
     "-DCMAKE_PREFIX_PATH=$deps/target;$deps/sdl2-vulkan;$deps/glslang-vulkan" \
     "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$out/source/imgui" \
     -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON -DRBREW_BUILD_GAME=OFF -DRBREW_BUILD_TESTS=ON \
-    -DRBREW_DIAGNOSTIC_RUNTIME=ON
+    -DRBREW_DIAGNOSTIC_RUNTIME=ON "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include"
 "$cmake" --build "$out/runtime" --parallel "$jobs" --target \
     gambit_runtime gambit_guest_bench gambit_memory_tests gambit_render_bench gambit_write_tracker_tests

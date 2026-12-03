@@ -57,5 +57,5 @@ jobs:
             "-DCMAKE_PREFIX_PATH=$deps/target;$deps/sdl2-vulkan;$deps/glslang-vulkan" \
             "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$PWD/build/quest/source/imgui" \
             -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON -DRBREW_BUILD_GAME=OFF -DRBREW_BUILD_TESTS=OFF \
-            -DRBREW_DIAGNOSTIC_RUNTIME=OFF
+            -DRBREW_DIAGNOSTIC_RUNTIME=OFF "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include"
           "$cmake" --build build/quest/runtime-release --parallel 4 --target gambit_runtime

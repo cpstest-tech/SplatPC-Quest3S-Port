@@ -28,6 +28,7 @@
 #include "../../runtime/screen_mode.h"
 #include "../../runtime/native_control_defaults.h"
 #include "../../runtime/benchmark_input.h"
+#include "../gx2/vk/gx2_xr.h"
 #include "game_controllers.h"
 #include "../gx2/vk/gx2_imgui_overlay.h"
 #include "../gx2/gx2_env_light.h"
@@ -563,6 +564,38 @@ static void VPADRead(CPUState* cpu) {
             } else {
                 buttons |= VPAD_BUTTON_R; // Throw sub-weapon
             }
+        }
+    }
+
+    // VR: the Touch controllers (OpenXR) act as one more controller.
+    {
+        gx2xr::Pad xr;
+        if (gx2xr::read_pad(xr)) {
+            const std::pair<bool, uint32_t> map[] = {
+                {xr.a, VPAD_BUTTON_A},
+                {xr.b, VPAD_BUTTON_B},
+                {xr.x, VPAD_BUTTON_X},
+                {xr.y, VPAD_BUTTON_Y},
+                {xr.zl, VPAD_BUTTON_ZL},
+                {xr.zr, VPAD_BUTTON_ZR},
+                {xr.l, VPAD_BUTTON_L},
+                {xr.r, VPAD_BUTTON_R},
+                {xr.plus, VPAD_BUTTON_PLUS},
+                {xr.minus, VPAD_BUTTON_MINUS},
+                {xr.stick_l, VPAD_BUTTON_STICK_L},
+                {xr.stick_r, VPAD_BUTTON_STICK_R},
+            };
+            for (const auto& [down, bit] : map)
+                if (down) buttons |= bit;
+            auto stronger = [](float& axis, float value) {
+                if (std::fabs(value) > std::fabs(axis)) axis = value;
+            };
+            stronger(lx, xr.lx);
+            stronger(ly, xr.ly);
+            stronger(rx, xr.rx);
+            stronger(ry, xr.ry);
+            player_input = player_input || buttons != 0 || std::fabs(xr.lx) > 0.5f || std::fabs(xr.ly) > 0.5f ||
+                           std::fabs(xr.rx) > 0.5f || std::fabs(xr.ry) > 0.5f;
         }
     }
 

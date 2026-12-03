@@ -2,6 +2,7 @@
 #include "../../../runtime/host_sleep.h"
 #include "../../../runtime/host_thread_role.h"
 #include "../../../runtime/guest_write_tracker.h"
+#include "gx2_xr.h"
 #include "../../../runtime/texture_diagnostics.h"
 #include "../../../runtime/port_settings.h"
 #include "../../../runtime/splatoon_diagnostics.h"
@@ -1377,7 +1378,11 @@ bool init(SDL_Window* window, bool native_depth) {
     features.enabledValidationFeatureCount = 1;
     features.pEnabledValidationFeatures = enables;
     if (!layers.empty() && sync_validation) info.pNext = &features;
-    VkResult result = vkCreateInstance(&info, nullptr, &s_instance);
+    // VR (gx2_xr.h): the OpenXR runtime creates the instance and device with
+    // the extensions it needs. Any failure before the session runs flat.
+    const bool xr = gx2xr::begin();
+    VkResult result =
+        xr ? gx2xr::create_vulkan_instance(info, &s_instance) : vkCreateInstance(&info, nullptr, &s_instance);
     if (result != VK_SUCCESS) {
         RBREW_LOG_FATAL("vk", "FATAL: vkCreateInstance failed (%d)\n", int(result));
         return false;
@@ -1399,7 +1404,8 @@ bool init(SDL_Window* window, bool native_depth) {
         messenger.pfnUserCallback = debug_callback;
         if (s_caps.validation) vkCreateDebugUtilsMessengerEXT(s_instance, &messenger, nullptr, &s_messenger);
     }
-    if (window && !SDL_Vulkan_CreateSurface(window, s_instance, &s_surface)) {
+    const VkPhysicalDevice xr_physical = xr ? gx2xr::vulkan_physical_device(s_instance) : VK_NULL_HANDLE;
+    if (window && !xr && !SDL_Vulkan_CreateSurface(window, s_instance, &s_surface)) {
         RBREW_LOG_FATAL("vk", "FATAL: SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
         return false;
     }
@@ -1413,6 +1419,7 @@ bool init(SDL_Window* window, bool native_depth) {
     int best_score = -1;
     for (uint32_t index = 0; index < devices.size(); ++index) {
         const auto candidate = devices[index];
+        if (xr_physical && candidate != xr_physical) continue; // the headset's GPU
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(candidate, &props);
         RBREW_LOG_INFO("vk", "GPU %u: %s (vendor 0x%04x)\n", index, props.deviceName, props.vendorID);
@@ -1640,7 +1647,8 @@ bool init(SDL_Window* window, bool native_depth) {
     device_info.pQueueCreateInfos = &queue_info;
     device_info.enabledExtensionCount = uint32_t(enable.size());
     device_info.ppEnabledExtensionNames = enable.data();
-    result = vkCreateDevice(s_physical, &device_info, nullptr, &s_device);
+    result = xr ? gx2xr::create_vulkan_device(s_physical, device_info, &s_device)
+                : vkCreateDevice(s_physical, &device_info, nullptr, &s_device);
     if (result != VK_SUCCESS) {
         RBREW_LOG_FATAL("vk", "FATAL: vkCreateDevice failed (%d)\n", int(result));
         return false;
@@ -1648,6 +1656,8 @@ bool init(SDL_Window* window, bool native_depth) {
     volkLoadDevice(s_device);
     record::install(); // split render thread: per-draw command recording on a second thread
     vkGetDeviceQueue(s_device, s_queue_family, 0, &s_queue);
+    if (xr && !gx2xr::create_session(s_instance, s_physical, s_device, s_queue_family))
+        RBREW_LOG_ERROR("vk", "OpenXR session unavailable: nothing will be shown\n");
 
     s_caps.push_descriptor = push_ext;
     s_caps.negative_one_to_one = e_depth_clip.depthClipControl != 0;
@@ -1722,6 +1732,7 @@ void shutdown() {
 #else
     vkDeviceWaitIdle(s_device);
 #endif
+    gx2xr::shutdown(); // the session goes before the device it uses
     gx2_imgui::shutdown();
     poll_completed();
     while (!s_deferred.empty()) {
@@ -2805,7 +2816,7 @@ VkSampler sampler(const VkSamplerCreateInfo& info, const VkClearColorValue* cust
 // Presentation
 // ---------------------------------------------------------------------------
 bool has_surface() {
-    return s_surface != VK_NULL_HANDLE;
+    return s_surface != VK_NULL_HANDLE || gx2xr::active(); // the headset is the surface in VR
 }
 uint64_t present_count() {
     return s_presents;
@@ -2849,6 +2860,12 @@ bool present(Image& source, uint32_t width, uint32_t height) {
         s_last_present_w = s_last_present_h = 0;
     }
     leave_rendering();
+    if (gx2xr::active()) {
+        const bool shown = gx2xr::present(source.image, source.desc.format, std::min(width, source.desc.width),
+                                          std::min(height, source.desc.height));
+        ++s_presents;
+        return shown;
+    }
     if (!s_surface) return false;
     const VkExtent2D drawable = drawable_extent();
     if (!drawable.width || !drawable.height) return false;
