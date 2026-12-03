@@ -79,6 +79,10 @@ These defaults target the Quest's Adreno GPU and its few large CPU cores. Each h
 | Thread roles | The game, render, Vulkan recorder and shader translator threads run at `THREAD_PRIORITY_URGENT_DISPLAY` and share one ADPF session. Before, only the game thread was in the session. Background shader compilers run at nice 10. | `RBREW_THREAD_ROLES=0`, `RBREW_ANDROID_PERFORMANCE_HINT=0` |
 | Build flags | The runtime is built at `-O3` with `-march=armv8.2-a+rcpc+dotprod`. A later `-O2` used to override it. | — |
 
+| Command pools | Each command buffer has its own transient pool, reset as a whole instead of resetting single command buffers. Single resets are the slow path on mobile drivers. | `RBREW_COMMAND_POOL_RESET=0` |
+
+`scripts/quest-ab.sh` measures these switches on the headset. For each configuration it restarts the app with the switches passed as the `rbrew_env` intent extra, waits for Enter once you stand at the measuring spot, samples the log for 60 seconds and prints FPS, p95, p99 and the per-frame counters.
+
 With `log.tag.SplatPCPerf` at `DEBUG`, every two seconds the log also prints per presented frame the barriers, the clears folded into load ops or recorded separately, the write-tracking faults, and the total of pages that fell back to comparison. Under a native debugger the write-tracking faults appear as `SIGSEGV`: tell the debugger to pass them (`handle SIGSEGV nostop noprint pass` in GDB, `process handle -s false -p true SIGSEGV` in LLDB) or set `RBREW_WRITE_TRACK=0`.
 
 The Android CI workflow cross-compiles the runtime and native tests for `arm64-v8a` with the pinned NDK. It also builds the runtime with logging compiled out, as in the APK. `build-android-game-apk.sh` regenerates the game's C++ whenever the recompiler binary, the manifests or the RPX change.
