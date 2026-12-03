@@ -1,6 +1,7 @@
 #include "../../../runtime/rbrew_diagnostics.h"
 #include "../../../runtime/host_sleep.h"
 #include "../../../runtime/host_thread_role.h"
+#include "../../../runtime/guest_write_tracker.h"
 #include "../../../runtime/texture_diagnostics.h"
 #include "../../../runtime/port_settings.h"
 #include "../../../runtime/splatoon_diagnostics.h"
@@ -231,6 +232,7 @@ struct Deferred {
 std::deque<Deferred> s_deferred;
 bool s_dirty = false;
 uint64_t s_barriers = 0;
+uint64_t s_clears_folded = 0, s_clears_flushed = 0; // deferred clears (statistics)
 
 void poll_completed() {
     if (!s_timeline) return;
@@ -547,12 +549,25 @@ void report_android_present_timing() {
     if (seconds < 2.0 && count < intervals.size()) return;
     std::sort(intervals.begin(), intervals.begin() + count);
     const auto game = SplatoonDiagnostics::GetOverlayMetrics();
+    // Per presented frame: barriers, clears folded into load ops / recorded
+    // separately, write-tracking faults; and pages that fell back to hashing.
+    static uint64_t last_barriers = 0, last_folded = 0, last_flushed = 0, last_faults = 0;
+    const auto tracker = rbrew_write_tracker_stats();
+    const double frames = double(std::max<size_t>(count, 1));
     __android_log_print(ANDROID_LOG_DEBUG, tag,
                         "submit %.1f FPS p95 %.2f ms p99 %.2f ms rebuilds %llu | game %.1f FPS p95 %.2f ms "
-                        "p99 %.2f ms present wait %.2f ms vsync wait %.2f ms",
+                        "p99 %.2f ms present wait %.2f ms vsync wait %.2f ms | per frame: barriers %.1f "
+                        "clears folded %.1f flushed %.1f write faults %.1f | hot pages %llu",
                         count / seconds, intervals[(count - 1) * 95 / 100], intervals[(count - 1) * 99 / 100],
                         static_cast<unsigned long long>(s_swapchain_generation - generation), game.avg_fps,
-                        game.p95_frame_time_ms, game.p99_frame_time_ms, game.present_wait_ms, game.vsync_wait_ms);
+                        game.p95_frame_time_ms, game.p99_frame_time_ms, game.present_wait_ms, game.vsync_wait_ms,
+                        (s_barriers - last_barriers) / frames, (s_clears_folded - last_folded) / frames,
+                        (s_clears_flushed - last_flushed) / frames, (tracker.faults - last_faults) / frames,
+                        static_cast<unsigned long long>(tracker.hot_pages));
+    last_barriers = s_barriers;
+    last_folded = s_clears_folded;
+    last_flushed = s_clears_flushed;
+    last_faults = tracker.faults;
     generation = s_swapchain_generation;
     start = now;
     count = 0;
@@ -2178,7 +2193,39 @@ void note_gpu_write(Image& image) {
 bool gpu_dirty() {
     return s_dirty;
 }
+// Deferred clears (see clear_image_deferred in gx2_vk.h); used by the barriers.
+namespace {
+struct DeferredClear {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageAspectFlags aspect = 0;
+    VkClearValue value{};
+    ImageDesc desc;
+};
+std::vector<DeferredClear> s_deferred_clears;
+bool deferred_clears_enabled() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("RBREW_DEFERRED_CLEARS");
+        return !(v && v[0] == '0');
+    }();
+    return enabled;
+}
+void record_clear(VkImage image, VkImageAspectFlags aspect, const VkClearValue& value) {
+    const VkImageSubresourceRange range{aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    if (aspect & VK_IMAGE_ASPECT_COLOR_BIT)
+        vkCmdClearColorImage(cmd(), image, VK_IMAGE_LAYOUT_GENERAL, &value.color, 1, &range);
+    else
+        vkCmdClearDepthStencilImage(cmd(), image, VK_IMAGE_LAYOUT_GENERAL, &value.depthStencil, 1, &range);
+}
+void forget_deferred_clear(VkImage image) {
+    std::erase_if(s_deferred_clears, [image](const DeferredClear& c) { return c.image == image; });
+}
+} // namespace
+
 void full_barrier() {
+    if (!s_deferred_clears.empty()) {
+        flush_deferred_clears(); // records its own barrier first
+        if (!s_dirty) return;
+    }
     TXDIAG(txdiag::count(txdiag::Barriers); if (txdiag::sample("barrier", 0))
                txdiag::event("barrier", "\"src_stage\":%llu,\"dst_stage\":%llu,\"src_access\":%llu,\"dst_access\":%llu",
                              uint64_t(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT),
@@ -2198,7 +2245,68 @@ void full_barrier() {
     ++s_barriers;
 }
 void barrier_if_dirty() {
+    flush_deferred_clears();
     if (s_dirty) full_barrier();
+}
+
+// ---------------------------------------------------------------------------
+// Deferred clears (see clear_image_deferred in gx2_vk.h)
+// ---------------------------------------------------------------------------
+
+void clear_image_deferred(Image& image, VkImageAspectFlags aspect, const VkClearValue& value) {
+    if (!image.image || !aspect) return;
+    leave_rendering();
+    if (!deferred_clears_enabled()) {
+        barrier_if_dirty();
+        record_clear(image.image, aspect, value);
+        note_gpu_write(image);
+        return;
+    }
+    auto it = std::find_if(s_deferred_clears.begin(), s_deferred_clears.end(),
+                           [&](const DeferredClear& c) { return c.image == image.image; });
+    if (it == s_deferred_clears.end()) {
+        s_deferred_clears.push_back({image.image, aspect, value, image.desc});
+    } else if (aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
+        it->value = value; // a later clear of the whole image replaces the earlier one
+    } else {
+        // Depth and stencil may be cleared separately: merge the aspects.
+        if (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) it->value.depthStencil.depth = value.depthStencil.depth;
+        if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT) it->value.depthStencil.stencil = value.depthStencil.stencil;
+        it->aspect |= aspect;
+    }
+    note_gpu_write(image);
+}
+
+bool take_deferred_clear(const Image& image, uint32_t width, uint32_t height, VkImageAspectFlags attached,
+                         VkFormat view_format, VkImageAspectFlags& aspect, VkClearValue& value) {
+    if (s_deferred_clears.empty() || !image.image) return false;
+    auto it = std::find_if(s_deferred_clears.begin(), s_deferred_clears.end(),
+                           [&](const DeferredClear& c) { return c.image == image.image; });
+    if (it == s_deferred_clears.end()) return false;
+    const ImageDesc& d = it->desc;
+    // The load op covers one level and layer over the render area only, and
+    // clears in the view's format (sRGB views would encode the value).
+    if (d.type != VK_IMAGE_TYPE_2D || d.levels != 1 || d.layers != 1 || d.depth != 1 || d.width != width ||
+        d.height != height || (it->aspect & ~attached) ||
+        (view_format != VK_FORMAT_UNDEFINED && view_format != d.format))
+        return false;
+    aspect = it->aspect;
+    value = it->value;
+    s_deferred_clears.erase(it);
+    ++s_clears_folded;
+    return true;
+}
+
+void flush_deferred_clears() {
+    if (s_deferred_clears.empty()) return;
+    leave_rendering();
+    // Taken first: leaving rendering or recording may re-enter the renderer.
+    std::vector<DeferredClear> clears;
+    clears.swap(s_deferred_clears);
+    if (s_dirty) full_barrier();
+    for (const auto& c : clears) record_clear(c.image, c.aspect, c.value);
+    s_clears_flushed += clears.size();
+    note_gpu_write();
 }
 uint64_t barrier_count() {
     return s_barriers;
@@ -2525,6 +2633,7 @@ bool create_image(Image& image, const ImageDesc& desc) {
 void destroy_image(Image& image) {
     if (!image.image) return;
     VkImage handle = image.image;
+    forget_deferred_clear(handle); // the handle may be reused by a new image
     Allocation memory = image.memory;
     std::vector<VkImageView> views;
     for (auto& v : image.views) views.push_back(v.view);

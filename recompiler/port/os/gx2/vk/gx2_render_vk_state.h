@@ -421,6 +421,7 @@ VkFilter gl_filter(uint32_t filter);
 void end_rendering();                               // closes the active rendering instance (if any)
 bool ensure_rendering(bool streamout_only = false); // GPU-only updates need no raster attachments
 bool rendering_active();
+bool rendering_current_framebuffer(); // the open instance renders to S.framebuffer
 // One-shot TV swapchain readback, after the normal frame has been drawn.
 void capture_next_present(const std::string& path);
 VkRect2D render_area();

@@ -288,6 +288,9 @@ gx2r::QuerySegment::~QuerySegment() {
 bool gx2r::rendering_active() {
     return s_rendering;
 }
+bool gx2r::rendering_current_framebuffer() {
+    return s_rendering && !s_streamout_only && s_active_fb == S.framebuffer;
+}
 VkRect2D gx2r::render_area() {
     return s_area;
 }
@@ -354,29 +357,51 @@ bool gx2r::ensure_rendering(bool streamout_only) {
     if (w == UINT32_MAX || !w || !h) return false;
     VkCommandBuffer cb = gx2vk::cmd();
     if (s_dynamic_serial != gx2vk::recording_serial()) reset_command_tracking();
-    gx2vk::barrier_if_dirty();
+    // Pending whole-image clears of these attachments become their load ops
+    // (taken before the barrier below flushes the remaining ones).
     VkRenderingAttachmentInfo colors[8]{};
+    uint32_t color_count = 0;
     for (unsigned i = 0; i < 8; ++i) {
         auto& a = colors[i];
         a.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        if (!fb.colors[i]) continue;
-        a.imageView = attachment_view(*fb.colors[i]);
-        a.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        if (!fb.colors[i] || streamout_only) continue;
+        color_count = i + 1;
         a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkImageAspectFlags cleared = 0;
+        if (gx2vk::take_deferred_clear(fb.colors[i]->image, w, h, VK_IMAGE_ASPECT_COLOR_BIT,
+                                       fb.colors[i]->fmt.attachment, cleared, a.clearValue))
+            a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     }
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO},
         stencil{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    VkImageAspectFlags depth_cleared = 0;
+    VkClearValue depth_clear{};
+    if (fb.depth && !streamout_only) {
+        const VkImageAspectFlags attached =
+            VK_IMAGE_ASPECT_DEPTH_BIT | (fb.depth->stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+        gx2vk::take_deferred_clear(fb.depth->image, w, h, attached, VK_FORMAT_UNDEFINED, depth_cleared, depth_clear);
+    }
+    gx2vk::barrier_if_dirty();
+    for (unsigned i = 0; i < color_count; ++i)
+        if (fb.colors[i]) {
+            colors[i].imageView = attachment_view(*fb.colors[i]);
+            colors[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
     if (fb.depth) {
         depth.imageView = depth_attachment_view(*fb.depth);
         depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.clearValue = depth_clear;
         if (fb.depth->stencil) stencil = depth;
+        if (depth_cleared & VK_IMAGE_ASPECT_DEPTH_BIT) depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        if (depth_cleared & VK_IMAGE_ASPECT_STENCIL_BIT) stencil.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     }
     VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
     info.renderArea = {{0, 0}, {w, h}};
     info.layerCount = 1;
+    // Pipelines are built for eight color slots; unused ones have null views.
     info.colorAttachmentCount = streamout_only ? 0 : 8;
     info.pColorAttachments = streamout_only ? nullptr : colors;
     info.pDepthAttachment = fb.depth && !streamout_only ? &depth : nullptr;

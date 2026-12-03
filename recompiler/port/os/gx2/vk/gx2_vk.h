@@ -146,6 +146,20 @@ void note_gpu_write(); // a draw/clear/copy wrote device memory
 bool gpu_dirty();
 void barrier_if_dirty(); // must be outside a rendering instance
 void full_barrier();
+// Whole-image clears, deferred. A tile-based GPU (Adreno, Mali) pays a full
+// store and reload of the attachment when a transfer clear sits between two
+// rendering instances; folded into the next instance that attaches the image
+// as VK_ATTACHMENT_LOAD_OP_CLEAR, the clear costs nothing. Every other command
+// that may touch the image runs the pending clears first: barrier_if_dirty()
+// and full_barrier() flush them, and every image command is preceded by one.
+// RBREW_DEFERRED_CLEARS=0 records each clear at once.
+void clear_image_deferred(Image& image, VkImageAspectFlags aspect, const VkClearValue& value);
+// Removes the pending clear of `image` when it can become the load op of an
+// attachment of `width` x `height` whose aspects are `attached` and whose
+// view uses `view_format` (UNDEFINED = the image's). False leaves it pending.
+bool take_deferred_clear(const Image& image, uint32_t width, uint32_t height, VkImageAspectFlags attached,
+                         VkFormat view_format, VkImageAspectFlags& aspect, VkClearValue& value);
+void flush_deferred_clears();
 uint64_t barrier_count();
 
 // ---- upload ring (host-visible, per-submission lifetime) ------------------

@@ -551,25 +551,21 @@ bool gx2r::shadow_log() {
     return on;
 }
 
+// Whole-image clears are deferred: the next rendering instance that attaches
+// the image clears it as its load op (gx2vk::clear_image_deferred).
 void gx2r::clear_image_color(gx2vk::Image& image, const VkClearColorValue& value) {
     if (!image.image) return;
     end_rendering();
-    VkCommandBuffer cb = gx2vk::cmd();
-    gx2vk::barrier_if_dirty();
-    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0,
-                                        VK_REMAINING_ARRAY_LAYERS};
-    vkCmdClearColorImage(cb, image.image, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
-    gx2vk::note_gpu_write(image);
+    VkClearValue clear{};
+    clear.color = value;
+    gx2vk::clear_image_deferred(image, VK_IMAGE_ASPECT_COLOR_BIT, clear);
 }
 void gx2r::clear_image_depth(gx2vk::Image& image, float depth, uint32_t stencil) {
     if (!image.image) return;
     end_rendering();
-    VkCommandBuffer cb = gx2vk::cmd();
-    gx2vk::barrier_if_dirty();
-    const VkClearDepthStencilValue value{depth, stencil};
-    const VkImageSubresourceRange range{image.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-    vkCmdClearDepthStencilImage(cb, image.image, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
-    gx2vk::note_gpu_write(image);
+    VkClearValue clear{};
+    clear.depthStencil = {depth, stencil};
+    gx2vk::clear_image_deferred(image, image.aspect, clear);
 }
 
 // ---------------------------------------------------------------------------
@@ -1005,6 +1001,69 @@ static float quantize_unorm(float v, uint32_t bits) {
     return float(std::floor(std::clamp(double(v), 0.0, 1.0) * max + 0.5) / max);
 }
 
+static VkClearColorValue target_clear_color(const ColorTarget& target) {
+    VkClearColorValue value{};
+    if (target.fmt.integer) {
+        for (unsigned c = 0; c < 4; ++c) {
+            if (target.gx2_format == 0x322u)
+                value.int32[c] = int32_t(S.raster.clear_color[c]);
+            else
+                value.uint32[c] = uint32_t(std::max(0.0f, S.raster.clear_color[c]));
+        }
+    } else {
+        uint32_t bits[4];
+        unorm_bits(target.fmt.attachment, bits);
+        for (unsigned c = 0; c < 4; ++c) value.float32[c] = quantize_unorm(S.raster.clear_color[c], bits[c]);
+    }
+    return value;
+}
+
+// A clear of the bound targets before anything was drawn to them is a
+// whole-image clear when no scissor applies and every attachment is one
+// level and layer of the same size: defer it, so the rendering instance that
+// follows starts with LOAD_OP_CLEAR instead of loading and clearing tiles.
+static bool defer_bound_clear(bool color, bool depth, bool stencil) {
+    if (S.raster.scissor_test || rendering_current_framebuffer()) return false;
+    const auto& fb = S.framebuffer;
+    uint32_t w = 0, h = 0;
+    auto whole = [&](const gx2vk::Image& image) {
+        const auto& d = image.desc;
+        if (!image.image || d.type != VK_IMAGE_TYPE_2D || d.levels != 1 || d.layers != 1 || d.depth != 1) return false;
+        if (!w) {
+            w = d.width;
+            h = d.height;
+        }
+        return d.width == w && d.height == h;
+    };
+    bool any = false;
+    for (auto* t : fb.colors) {
+        if (!t) continue;
+        if (!(t->image.desc.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || !whole(t->image)) return false;
+        if (t->fmt.attachment != t->image.desc.format) return false;
+        any |= color;
+    }
+    VkImageAspectFlags aspect = 0;
+    if (fb.depth) {
+        if (!whole(fb.depth->image)) return false;
+        if (depth) aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (stencil && fb.depth->stencil) aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
+    if (!any && !aspect) return false;
+    if (color)
+        for (auto* t : fb.colors) {
+            if (!t) continue;
+            VkClearValue value{};
+            value.color = target_clear_color(*t);
+            gx2vk::clear_image_deferred(t->image, VK_IMAGE_ASPECT_COLOR_BIT, value);
+        }
+    if (aspect) {
+        VkClearValue value{};
+        value.depthStencil = {float(std::clamp(S.raster.clear_depth, 0.0, 1.0)), S.raster.clear_stencil & 255u};
+        gx2vk::clear_image_deferred(fb.depth->image, aspect, value);
+    }
+    return true;
+}
+
 static void clear_bound(bool color, bool depth, bool stencil) {
     if (g_trace_active)
         RBREW_LOG_DEBUG_BEGIN("ftrace",
@@ -1014,7 +1073,9 @@ static void clear_bound(bool color, bool depth, bool stencil) {
                               S.raster.clear_color[0], S.raster.clear_color[1], S.raster.clear_color[2],
                               S.raster.clear_color[3], S.raster.clear_depth, S.target_masks, S.raster.scissor[0],
                               S.raster.scissor[1], S.raster.scissor[2], S.raster.scissor[3]);
-    if (!S.framebuffer.valid || !ensure_rendering()) return;
+    if (!S.framebuffer.valid) return;
+    if (defer_bound_clear(color, depth, stencil)) return;
+    if (!ensure_rendering()) return;
     const VkRect2D area = render_area();
     VkClearRect rect{};
     rect.layerCount = 1;
@@ -1124,8 +1185,6 @@ void gx2_render_clear_depth_buffer(uint32_t db_addr, uint8_t* mem, float depth, 
     S.current_fbo_id = fbo;
     note_framebuffer_changed();
     end_rendering();
-    VkCommandBuffer cb = gx2vk::cmd();
-    gx2vk::barrier_if_dirty();
     const VkClearDepthStencilValue value{float(std::clamp(double(depth), 0.0, 1.0)), stencil};
     ColorImageKey first_key{};
     first_key[0] = named_key[0];
@@ -1140,9 +1199,9 @@ void gx2_render_clear_depth_buffer(uint32_t db_addr, uint8_t* mem, float depth, 
         if (clear_mode & GX2_CLEAR_FLAGS_DEPTH) aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;
         if ((clear_mode & GX2_CLEAR_FLAGS_STENCIL) && target.stencil) aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
         if (!aspect) continue;
-        const VkImageSubresourceRange range{aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-        vkCmdClearDepthStencilImage(cb, target.image.image, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
-        gx2vk::note_gpu_write(target.image);
+        VkClearValue clear{};
+        clear.depthStencil = value;
+        gx2vk::clear_image_deferred(target.image, aspect, clear);
     }
     if (shadow_log())
         RBREW_LOG_DEBUG("shadow",
