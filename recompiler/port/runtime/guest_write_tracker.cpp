@@ -20,12 +20,14 @@ RbrewWriteTrackerStats rbrew_write_tracker_stats() {
 }
 #else
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <csignal>
 #include <cstdlib>
 #include <memory>
 #include <sched.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace {
@@ -50,6 +52,12 @@ struct sigaction s_previous{};
 uint8_t s_hot_streak = 6;
 
 std::atomic<uint64_t> s_faults{0}, s_runs{0}, s_hot{0}, s_failed{0};
+struct FaultHistory {
+    long tid = 0;
+    uintptr_t address = 0;
+    unsigned repeats = 0;
+};
+std::array<FaultHistory, 64> s_fault_history{};
 
 // The fault handler takes this lock too, so it must stay a plain spin lock
 // (async-signal-safe). Holders never touch guest memory while holding it.
@@ -90,11 +98,25 @@ void on_fault(int sig, siginfo_t* info, void* context) {
         const uint64_t page = (address - s_base) / kPage;
         lock();
         const uint8_t state = s_state[page].load(std::memory_order_relaxed);
+        // Only armed pages are protected. Another thread may have opened the
+        // page between this fault and the lock (kWritten): it is writable
+        // already and the instruction runs again. A fault that repeats on a
+        // writable page is not ours (an instruction fetch, a real bug).
+        // Per-thread history without TLS (not async-signal-safe in a
+        // dlopen'ed library); s_lock guards it.
+        const long tid = syscall(SYS_gettid);
+        FaultHistory& history = s_fault_history[size_t(tid) % s_fault_history.size()];
+        if (history.tid != tid || history.address != address) history = {tid, address, 0};
+        const unsigned repeats = history.repeats++;
         bool handled = false;
-        if (state == kArmed && mprotect(page_address(page), kPage, PROT_READ | PROT_WRITE) == 0) {
-            s_state[page].store(kWritten, std::memory_order_relaxed);
-            s_faults.fetch_add(1, std::memory_order_relaxed);
+        if ((state == kArmed || (state == kWritten && repeats < 8)) &&
+            mprotect(page_address(page), kPage, PROT_READ | PROT_WRITE) == 0) {
             handled = true;
+            if (state == kArmed) {
+                s_state[page].store(kWritten, std::memory_order_relaxed);
+                s_faults.fetch_add(1, std::memory_order_relaxed);
+                history.repeats = 0; // only repeated faults on writable pages count
+            }
         }
         unlock();
         if (handled) return;
