@@ -49,7 +49,7 @@ FovSearch find_fov(const uint8_t* mem) {
         float near_, far_, fovy;
     };
     std::vector<Proj> projections;
-    for_each_heap_region(mem, [&](uint32_t lo, uint32_t hi) {
+    for_each_resident_heap_region(mem, [&](uint32_t lo, uint32_t hi) {
         for (uint32_t a = lo; a + 28 <= hi; a += 4) {
             const float n = rf(mem, a), f = rf(mem, a + 4), y = rf(mem, a + 8);
             if (!(n > 0.05f && n < 100.f && f > n * 100.f && f < 1e6f && y > 0.4f && y < 2.0f)) continue;
@@ -61,7 +61,7 @@ FovSearch find_fov(const uint8_t* mem) {
     });
     FovSearch best;
     if (projections.empty()) return best;
-    for_each_heap_region(mem, [&](uint32_t lo, uint32_t hi) {
+    for_each_resident_heap_region(mem, [&](uint32_t lo, uint32_t hi) {
         for (uint32_t a = lo; a + 12 <= hi && !best.field; a += 4) {
             const float d = rf(mem, a);
             if (!(d >= 30.f && d <= 100.f)) continue;
@@ -93,7 +93,7 @@ Spawn s_spawn;
 std::atomic<bool> s_spawn_wanted{false}; // the hacks page was opened: find the camera
 uint32_t find_player_copy(const uint8_t* mem, std::array<float, 3> p, uint32_t camera_eye) {
     std::vector<uint32_t> hits;
-    for_each_heap_region(mem, [&](uint32_t lo, uint32_t hi) {
+    for_each_resident_heap_region(mem, [&](uint32_t lo, uint32_t hi) {
         for (uint32_t a = lo; a + 12 <= hi; a += 4)
             if (rf(mem, a) == p[0] && rf(mem, a + 4) == p[1] && rf(mem, a + 8) == p[2] &&
                 (a + 0x200 < camera_eye || a > camera_eye + 0x300))
@@ -534,11 +534,15 @@ void camera_frame(const CameraFrameContext& context) {
             s_main_cameras = {};
         } else {
             if (c.ready && !c.valid(mem)) c.reset();
-            const bool need = want || settings.camera_distance != 100 || settings.camera_height != 0 || s_fly.load() ||
-                              s_spawn_wanted.load() || settings.camera_motion || context.shaders_on ||
-                              rbrew_camtrace::active() || // F10 trace: needs the main camera
-                              rbrew_vr::enabled();        // first person replaces the main camera's view
-            static uint64_t retry_at = 0;                 // a failed search waits 5 s before the next one
+            bool need = want || settings.camera_distance != 100 || settings.camera_height != 0 || s_fly.load() ||
+                        s_spawn_wanted.load() || settings.camera_motion || context.shaders_on ||
+                        rbrew_camtrace::active() || // F10 trace: needs the main camera
+                        rbrew_vr::enabled();        // first person replaces the main camera's view
+#if !defined(_WIN32)
+            // Elsewhere the search reads every resident heap page: only first-person VR needs it.
+            need = need && rbrew_vr::enabled();
+#endif
+            static uint64_t retry_at = 0; // a failed search waits 5 s before the next one
             if (context.world_frames < 2) retry_at = 0;
             if (need && !c.ready && !c.job.valid() && context.world_frames > 15 && context.world_frames >= retry_at)
                 c.job = std::async(std::launch::async, find_fov, static_cast<const uint8_t*>(mem));
@@ -926,10 +930,18 @@ void player_update(CPUState* cpu, uint32_t, HostFunc original) {
     static bool reported_player[2] = {}, reported_frame[2] = {};
     static uint32_t repaired_updates = 0;
     const uint32_t player = cpu->r[3];
-    if (!player_guard_on() || rbrew_read32(cpu->mem, player + 4) != png::kPlayerVtable) return original(cpu);
+    const bool is_player = rbrew_read32(cpu->mem, player + 4) == png::kPlayerVtable;
+    // First-person VR learns the local player's ink tank and special gauge (vr_first_person.h).
+    const bool local = is_player && rbrew_read32(cpu->mem, player + png::kControl) == 0;
+    if (!player_guard_on() || !is_player) {
+        original(cpu);
+        if (local) rbrew_vr::player_update(cpu->mem, player);
+        return;
+    }
     const UpdateEntry entry = UpdateEntry::of(*cpu);
     const uint32_t frames_before = s_frame_repairs.count;
     original(cpu);
+    if (local) rbrew_vr::player_update(cpu->mem, player);
     const uint32_t frame_repairs = s_frame_repairs.count - frames_before;
     const int copy = rbrew_read32(cpu->mem, player + png::kControl) != 0;
     GuestWords words{cpu->mem};

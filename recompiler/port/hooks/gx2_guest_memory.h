@@ -9,6 +9,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#include <vector>
 #endif
 
 namespace gx2env {
@@ -52,6 +56,37 @@ template <class F> inline void for_each_heap_region(const uint8_t* mem, F&& f) {
 #else
     (void)mem;
     (void)f;
+#endif
+}
+// Like for_each_heap_region, and also on POSIX: the heap is one big reservation there, so only its resident
+// pages (mincore) are visited, in runs that may span the 1 MB chunks the residency is read in.
+template <class F> inline void for_each_resident_heap_region(const uint8_t* mem, F&& f) {
+#if defined(_WIN32)
+    for_each_heap_region(mem, f);
+#else
+    const uint32_t page = uint32_t(sysconf(_SC_PAGESIZE));
+    constexpr uint32_t kChunk = 1u << 20;
+    std::vector<unsigned char> resident(kChunk / page);
+    uint32_t run = 0;
+    bool open = false;
+    for (uint32_t chunk = kHeapBase; chunk < kHeapEnd; chunk += kChunk) {
+        if (mincore(const_cast<uint8_t*>(mem + chunk), kChunk, resident.data()) != 0) {
+            if (open) f(run, chunk);
+            open = false;
+            continue;
+        }
+        for (uint32_t i = 0; i < resident.size(); ++i) {
+            const uint32_t at = chunk + i * page;
+            if (resident[i] & 1) {
+                if (!open) run = at;
+                open = true;
+            } else if (open) {
+                f(run, at);
+                open = false;
+            }
+        }
+    }
+    if (open) f(run, kHeapEnd);
 #endif
 }
 } // namespace gx2env

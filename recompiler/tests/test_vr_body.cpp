@@ -1,5 +1,6 @@
 // First-person VR body logic (hooks/vr_body.h): squid form, swings, bomb throws, wrist map, turning.
 #include "hooks/vr_body.h"
+#include "hooks/vr_game_probe.h"
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -175,6 +176,46 @@ static void body() {
     check(in.sub, "without gestures the left grip is the sub weapon button");
 }
 
+static void gauge_probe() {
+    // Field 0: the ink tank. Field 1: a timer that only falls. Field 2: a position. Field 3: the special gauge.
+    GaugeProbe ink({10, 5, true}), special({8, 10, false});
+    ink.resize(4);
+    special.resize(4);
+    float v[4] = {100, 50, 3, 0};
+    using E = GaugeProbe::Expect;
+    for (int round = 0; round < 6 && ink.found() < 0; ++round) {
+        for (int i = 0; i < 5; ++i) { // firing: ink falls, the timer falls, the gauge rises
+            v[0] -= 4;
+            v[1] -= 1;
+            v[2] += 0.5f;
+            v[3] = std::fmin(v[3] + 3, 100);
+            ink.sample(v, E::Falls);
+            special.exclude(ink.found());
+            special.sample(v, E::Rises);
+        }
+        for (int i = 0; i < 5; ++i) { // squid: ink refills, the timer still falls, the position moves
+            v[0] += 4;
+            v[1] -= 1;
+            v[2] -= 0.7f;
+            ink.sample(v, E::Rises);
+            special.sample(v, E::Holds);
+        }
+    }
+    check(ink.found() == 0, "the ink tank is the field that falls firing and refills as a squid");
+    check(ink.scale(0) == 100.0f, "a 0..100 tank");
+    for (int i = 0; i < 10 && special.found() < 0; ++i) {
+        v[3] = std::fmin(v[3] + 3, 100);
+        special.sample(v, E::Rises);
+    }
+    check(special.found() == 3, "the special gauge rises while firing and holds otherwise");
+
+    GaugeProbe out_of_range;
+    out_of_range.resize(1);
+    float big = 500;
+    for (int i = 0; i < 100; ++i, big -= 1) out_of_range.sample(&big, E::Falls);
+    check(out_of_range.found() < 0, "values beyond 100 are no gauge");
+}
+
 int main() {
     try {
         math();
@@ -183,6 +224,7 @@ int main() {
         bomb();
         wrist_map();
         body();
+        gauge_probe();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "vr body: %s\n", e.what());
         return 1;

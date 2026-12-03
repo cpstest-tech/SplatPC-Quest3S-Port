@@ -92,6 +92,9 @@ struct Swapchain {
     uint32_t width = 0, height = 0;
 };
 Swapchain s_screen, s_gamepad;
+// Ink gauge: a dark back and a coloured fill, each a small solid swapchain cleared only when its colour changes.
+Swapchain s_gauge_back, s_gauge_fill;
+int s_gauge_back_color = -1, s_gauge_fill_color = -1;
 struct SourceImage {
     VkImage image = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
@@ -489,6 +492,74 @@ bool copy_to_swapchain(Swapchain& chain, VkImage source) {
     return waited;
 }
 
+// Clears the next image of `chain` to one colour (linear RGB; the sRGB image encodes it).
+bool fill_swapchain(Swapchain& chain, float r, float g, float b) {
+    uint32_t index = 0;
+    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    if (!ok(x.xrAcquireSwapchainImage(chain.handle, &acquire, &index), "xrAcquireSwapchainImage")) return false;
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = XR_INFINITE_DURATION;
+    const bool waited = ok(x.xrWaitSwapchainImage(chain.handle, &wait), "xrWaitSwapchainImage");
+    if (waited) {
+        VkCommandBuffer cb = gx2vk::cmd();
+        const VkImage target = chain.images[index].image;
+        image_barrier(cb, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        const VkClearColorValue color{{r, g, b, 1.0f}};
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
+        image_barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        gx2vk::submit(false);
+    }
+    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    ok(x.xrReleaseSwapchainImage(chain.handle, &release), "xrReleaseSwapchainImage");
+    return waited;
+}
+
+// The gauge's colour band: white above 30 %, amber above 10 %, red below.
+int gauge_color(float level) {
+    return level > 0.3f ? 0 : level > 0.1f ? 1 : 2;
+}
+
+// Adds the two gauge quads (back, then fill from the left edge) to `layers`.
+void add_gauge(XrCompositionLayerQuad (&quads)[2], const XrCompositionLayerBaseHeader** layers, uint32_t& count) {
+    rbrew_vr::Pose pose;
+    float level = 0;
+    if (!rbrew_vr::ink_gauge(pose, level)) return;
+    constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM; // shown through its sRGB format
+    if (!ensure_swapchain(s_gauge_back, kFormat, 4, 4) || !ensure_swapchain(s_gauge_fill, kFormat, 4, 4)) return;
+    if (s_gauge_back_color != 0 && fill_swapchain(s_gauge_back, 0.02f, 0.02f, 0.03f)) s_gauge_back_color = 0;
+    const int band = gauge_color(level);
+    static const float kColors[3][3] = {{0.9f, 0.9f, 0.9f}, {1.0f, 0.55f, 0.05f}, {1.0f, 0.05f, 0.05f}};
+    if (band != s_gauge_fill_color &&
+        fill_swapchain(s_gauge_fill, kColors[band][0], kColors[band][1], kColors[band][2]))
+        s_gauge_fill_color = band;
+    if (s_gauge_back_color < 0 || s_gauge_fill_color < 0) return;
+    const rbrew_vr::Vec3 right = rbrew_vr::rotate(pose.orientation, {1, 0, 0});
+    const rbrew_vr::Vec3 out = rbrew_vr::rotate(pose.orientation, {0, 0, 1});
+    for (int i = 0; i < 2; ++i) {
+        XrCompositionLayerQuad& quad = quads[i];
+        quad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+        quad.space = s_space;
+        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quad.subImage.swapchain = (i ? s_gauge_fill : s_gauge_back).handle;
+        quad.subImage.imageRect = {{0, 0}, {4, 4}};
+        rbrew_vr::Pose at = pose;
+        float width = rbrew_vr::kGaugeWidth;
+        if (i) {
+            width = std::max(rbrew_vr::kGaugeWidth * level, 0.001f);
+            at.position = pose.position + right * (-(rbrew_vr::kGaugeWidth - width) * 0.5f) + out * 0.001f;
+        }
+        quad.pose = to_xr(at);
+        quad.size = {width, rbrew_vr::kGaugeHeight};
+        layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+    }
+}
+
 } // namespace
 
 bool requested() {
@@ -654,7 +725,8 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
     XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerProjectionView views[2]{};
     XrCompositionLayerQuad wrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    const XrCompositionLayerBaseHeader* layers[2] = {};
+    XrCompositionLayerQuad gauge[2]{};
+    const XrCompositionLayerBaseHeader* layers[4] = {};
     uint32_t layer_count = 0;
     rbrew_vr::Pose head;
     const bool first_person = rbrew_vr::enabled() && rbrew_vr::rendered_head(head);
@@ -704,6 +776,7 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
         wrist.size = {rbrew_vr::WristMap::kWidth, rbrew_vr::WristMap::kHeight};
         layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&wrist);
     }
+    if (frame.shouldRender && first_person && layer_count) add_gauge(gauge, layers, layer_count);
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime = frame.predictedDisplayTime;
     end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -738,6 +811,9 @@ bool read_pad(Pad& pad) {
 void shutdown() {
     destroy_swapchain(s_screen);
     destroy_swapchain(s_gamepad);
+    destroy_swapchain(s_gauge_back);
+    destroy_swapchain(s_gauge_fill);
+    s_gauge_back_color = s_gauge_fill_color = -1;
     for (XrSpace* space : {&s_view_space, &s_grip_space[0], &s_grip_space[1], &s_aim_space[0], &s_aim_space[1]}) {
         if (*space) x.xrDestroySpace(*space);
         *space = XR_NULL_HANDLE;

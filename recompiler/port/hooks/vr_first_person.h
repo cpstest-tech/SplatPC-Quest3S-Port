@@ -8,6 +8,7 @@
 // On with an OpenXR session unless RBREW_VR_VIEW=theater. Settings: docs/android-runtime.md.
 #pragma once
 #include "vr_body.h"
+#include <cstdint>
 
 namespace rbrew_vr {
 
@@ -29,6 +30,13 @@ float fovy();
 bool rendered_head(Pose& head);
 // Render thread: the wrist map's pose while it is shown.
 bool wrist_map(Pose& pose);
+// Render thread: the ink gauge on the weapon-hand wrist, once the ink tank was found (level 0..1).
+inline constexpr float kGaugeWidth = 0.06f, kGaugeHeight = 0.008f;
+bool ink_gauge(Pose& pose, float& level);
+
+// Game thread, after the local player's update (guest 0264FF04): learns the ink tank and the special gauge
+// (vr_game_probe.h) and drives their haptics and the gauge.
+void player_update(uint8_t* mem, uint32_t player);
 
 // A game event for the haptics (vr_body.h GameEvent); any thread.
 void notify(GameEvent event);

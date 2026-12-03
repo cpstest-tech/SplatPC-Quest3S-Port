@@ -34,6 +34,7 @@
 #endif
 #if RBREW_GAME_REVISION == 288
 #include "../../hooks/plaza_frame_rate.h"
+#include "../../hooks/vr_first_person.h"
 #endif
 #include "../../runtime/native_control_defaults.h"
 #include "../../runtime/discord_rpc.h"
@@ -268,8 +269,8 @@ static bool gx2_platform_open_window() {
 #else
     const int win_w = desktop.w;
     const int win_h = desktop.h;
-    const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                             SDL_WINDOW_FULLSCREEN_DESKTOP;
+    const Uint32 win_flags =
+        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_FULLSCREEN_DESKTOP;
 #endif
     s_window = SDL_CreateWindow(initial_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, win_flags);
     if (!s_window) {
@@ -960,7 +961,9 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
     }();
     if (cpu) {
         const bool plaza = rbrew_control_defaults::active_scene_type(cpu->mem) == 2;
-        gx2interp::set_wanted(interp_plaza || !plaza);
+        // First-person VR: the compositor reprojects each frame to the display rate, and in-between frames
+        // would not match the head pose they are shown at.
+        gx2interp::set_wanted((interp_plaza || !plaza) && !rbrew_vr::enabled());
         gx2vk::capture::set_plaza(plaza);
         gx2env::frame(cpu->mem, s_swap_count.load());
     }
