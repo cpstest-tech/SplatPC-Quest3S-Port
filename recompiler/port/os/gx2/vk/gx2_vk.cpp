@@ -204,7 +204,10 @@ void block_release(Block& block, VkDeviceSize offset, VkDeviceSize size) {
 VkSemaphore s_timeline = VK_NULL_HANDLE;
 uint64_t s_next_serial = 1; // serial of the command buffer being recorded
 uint64_t s_completed = 0;
-VkCommandPool s_command_pool = VK_NULL_HANDLE;
+VkCommandPool s_command_pool = VK_NULL_HANDLE; // legacy single pool (RBREW_COMMAND_POOL_RESET=0)
+// One transient pool per command buffer: resetting a whole pool is the cheap
+// path on mobile drivers, resetting single command buffers the slow one.
+std::unordered_map<VkCommandBuffer, VkCommandPool> s_command_pools;
 struct PooledCommand {
     VkCommandBuffer cb;
     uint64_t serial;
@@ -1747,6 +1750,8 @@ void shutdown() {
             vkDestroySemaphore(s_device, s, nullptr);
             s = VK_NULL_HANDLE;
         }
+    for (const auto& [cb, pool] : s_command_pools) vkDestroyCommandPool(s_device, pool, nullptr);
+    s_command_pools.clear();
     if (s_command_pool) vkDestroyCommandPool(s_device, s_command_pool, nullptr);
     s_command_pool = VK_NULL_HANDLE;
     s_free_commands.clear();
@@ -2044,16 +2049,32 @@ namespace {
 VkCommandBuffer begin_command_buffer() {
     poll_completed();
     VkCommandBuffer cb = VK_NULL_HANDLE;
+    static const bool pool_reset = [] {
+        const char* v = std::getenv("RBREW_COMMAND_POOL_RESET");
+        return !(v && v[0] == '0');
+    }();
     if (!s_free_commands.empty()) {
         cb = s_free_commands.front().cb;
         s_free_commands.pop_front();
-        vkResetCommandBuffer(cb, 0);
+        const auto pool = s_command_pools.find(cb);
+        if (pool != s_command_pools.end())
+            vkResetCommandPool(s_device, pool->second, 0);
+        else
+            vkResetCommandBuffer(cb, 0);
     } else {
+        VkCommandPool pool = s_command_pool;
+        if (pool_reset) {
+            VkCommandPoolCreateInfo create{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+            create.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+            create.queueFamilyIndex = s_queue_family;
+            if (vkCreateCommandPool(s_device, &create, nullptr, &pool) != VK_SUCCESS) pool = s_command_pool;
+        }
         VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        info.commandPool = s_command_pool;
+        info.commandPool = pool;
         info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         info.commandBufferCount = 1;
         vkAllocateCommandBuffers(s_device, &info, &cb);
+        if (pool != s_command_pool) s_command_pools.emplace(cb, pool);
     }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;

@@ -117,6 +117,25 @@ void tracker_threads(uint8_t* mem) {
     check(rbrew_write_tracker_stats().faults > 0, "faults were handled");
 }
 
+void tracker_run_budget(uint8_t* mem) {
+    // Isolated protected pages each cost kernel mappings: past the budget,
+    // new isolated pages stay untracked instead of exhausting the process.
+    constexpr uint64_t kBase = 20000;
+    bool tracked = true;
+    uint64_t refused = 0;
+    for (uint64_t i = 0; i < 9000; ++i) {
+        collect(mem, kBase + i * 2, kBase + i * 2, &tracked);
+        if (!tracked) ++refused;
+    }
+    check(refused > 0 && refused < 9000, "isolated pages beyond the run budget are refused");
+    // Extending an existing run costs nothing and stays tracked.
+    collect(mem, kBase + 1, kBase + 1, &tracked);
+    check(tracked, "a page joining existing runs is tracked");
+    mem[(kBase + 2) * kPage] = 1; // still faults and is handled
+    auto written = collect(mem, kBase + 2, kBase + 2, &tracked);
+    check(written.size() == 1, "pages inside the budget keep working");
+}
+
 void generations(uint8_t* mem) {
     const uint32_t addr = uint32_t(200 * kPage), size = uint32_t(8 * kPage);
     const uint64_t first = gx2_write_generation(mem, addr, size);
@@ -170,6 +189,7 @@ int main() {
     tracker_hot_pages(mem);
     tracker_threads(mem);
     generations(mem);
+    tracker_run_budget(mem); // last: fills the run budget
     rbrew_write_tracker_uninstall();
     mem[11 * kPage] = 1; // writable again without a handler
     munmap(p, size);

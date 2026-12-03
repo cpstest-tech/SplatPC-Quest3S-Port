@@ -103,7 +103,7 @@ bool platform_tracked(const uint8_t* mem, uint64_t size) {
 #else
     static const uint64_t min_bytes = [] {
         const char* v = std::getenv("RBREW_WRITE_TRACK_MIN");
-        return v && *v ? std::strtoull(v, nullptr, 10) : uint64_t(16384);
+        return v && *v ? std::strtoull(v, nullptr, 10) : uint64_t(4096);
     }();
     return size >= min_bytes && rbrew_write_tracker_active(mem);
 #endif

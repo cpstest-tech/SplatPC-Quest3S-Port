@@ -73,6 +73,29 @@ void* page_address(uint64_t page) {
     return reinterpret_cast<void*>(s_base + page * kPage);
 }
 
+// Each run of protected pages splits the arena mapping into separate kernel
+// mappings, and a process has a limited number (vm.max_map_count, 65530 by
+// default) shared with the Vulkan driver and every library. Runs are counted
+// and capped well below that; beyond the cap, new pages stay untracked.
+constexpr uint64_t kMaxRuns = 8192;
+uint64_t s_armed_runs = 0;
+bool armed(uint64_t page) {
+    return page < s_pages && s_state[page].load(std::memory_order_relaxed) == kArmed;
+}
+// Caller holds s_lock. Changes the state and keeps s_armed_runs exact.
+void set_state(uint64_t page, uint8_t state) {
+    const bool was = armed(page), now = state == kArmed;
+    if (was != now) {
+        const unsigned neighbours = unsigned(page > 0 && armed(page - 1)) + unsigned(armed(page + 1));
+        // Arming joins its armed neighbours into one run; disarming splits.
+        if (now)
+            s_armed_runs = s_armed_runs + 1 - neighbours;
+        else
+            s_armed_runs = s_armed_runs + neighbours - 1;
+    }
+    s_state[page].store(state, std::memory_order_relaxed);
+}
+
 void forward(int sig, siginfo_t* info, void* context) {
     if (s_previous.sa_flags & SA_SIGINFO) {
         if (s_previous.sa_sigaction) {
@@ -113,7 +136,7 @@ void on_fault(int sig, siginfo_t* info, void* context) {
             mprotect(page_address(page), kPage, PROT_READ | PROT_WRITE) == 0) {
             handled = true;
             if (state == kArmed) {
-                s_state[page].store(kWritten, std::memory_order_relaxed);
+                set_state(page, kWritten);
                 s_faults.fetch_add(1, std::memory_order_relaxed);
                 history.repeats = 0; // only repeated faults on writable pages count
             }
@@ -143,7 +166,7 @@ void protect_run(uint64_t first, uint64_t count, bool& tracked) {
     // ENOMEM (too many mappings) or anything else: leave the run writable
     // and stop tracking it. mprotect may have changed part of the run.
     mprotect(page_address(first), count * kPage, PROT_READ | PROT_WRITE);
-    for (uint64_t page = first; page < first + count; ++page) s_state[page].store(kUntrackable);
+    for (uint64_t page = first; page < first + count; ++page) set_state(page, kUntrackable);
     s_failed.fetch_add(count, std::memory_order_relaxed);
     tracked = false;
 }
@@ -186,6 +209,7 @@ void rbrew_write_tracker_uninstall() {
         mprotect(page_address(page), (end - page) * kPage, PROT_READ | PROT_WRITE);
         page = end;
     }
+    s_armed_runs = 0;
     unlock();
     sigaction(SIGSEGV, &s_previous, nullptr);
     s_state.reset();
@@ -213,11 +237,16 @@ bool rbrew_write_tracker_collect(const uint8_t* mem, uint64_t first, uint64_t la
         } else {
             written.push_back(uint32_t(page));
             if (state == kWritten && ++s_streak[page] >= s_hot_streak) {
-                s_state[page].store(kUntrackable, std::memory_order_relaxed);
+                set_state(page, kUntrackable);
                 s_hot.fetch_add(1, std::memory_order_relaxed);
                 tracked = false;
+            } else if (s_armed_runs >= kMaxRuns && !armed(page - 1) && !armed(page + 1)) {
+                // A new run would pass the mapping budget.
+                set_state(page, kUntrackable);
+                s_failed.fetch_add(1, std::memory_order_relaxed);
+                tracked = false;
             } else {
-                s_state[page].store(kArmed, std::memory_order_relaxed);
+                set_state(page, kArmed);
                 arm = true;
             }
         }
@@ -251,7 +280,7 @@ void rbrew_guest_kernel_write(const uint8_t* mem, uint32_t address, uint64_t siz
         if (s_state[page].load(std::memory_order_relaxed) != kArmed) continue;
         uint64_t end = page;
         while (end <= last && s_state[end].load(std::memory_order_relaxed) == kArmed) {
-            s_state[end].store(kWritten, std::memory_order_relaxed);
+            set_state(end, kWritten);
             ++end;
         }
         mprotect(page_address(page), (end - page) * kPage, PROT_READ | PROT_WRITE);
