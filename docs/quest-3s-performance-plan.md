@@ -10,6 +10,8 @@ L'obiettivo è raggiungere 60 FPS di gioco stabili su Meta Quest 3S con Splatoon
 
 I file `build/quest/profiles/baseline-warm-plaza.csv` e `build/quest/profiles/active-baseline.data` sono disponibili nella copia locale originale. La procedura per compilare il runtime e l'APK è in [Android ARM64 runtime](android-runtime.md).
 
+- **Iterazione 2 (branch `quest3s-perf-overhaul`).** Tracciamento delle scritture guest tramite protezione delle pagine, al posto dell'hashing e dei confronti per texture, vertex e uniform. Clear differiti come `LOAD_OP_CLEAR`, per non scaricare e ricaricare i tile di Adreno. Priorità dei thread e sessione ADPF unica per game, render, recorder e traduttore shader. `-O3` effettivo sul runtime. Rigenerazione automatica del C++ del gioco. Ogni modifica ha un interruttore: `RBREW_WRITE_TRACK=0`, `RBREW_DEFERRED_CLEARS=0`, `RBREW_THREAD_ROLES=0`. I dettagli sono in [Android ARM64 runtime](android-runtime.md#tile-gpu-and-android-specific-paths). Va ancora misurata sul visore: confrontare la piazza con e senza ciascun interruttore.
+
 ## Iterazioni da completare
 
 1. **Rendere ripetibile il test.** Usare lo stesso punto e la stessa inquadratura della piazza, con preset e overlay identici. `python3 recompiler/tools/measure_quest_surface.py build/quest/profiles/run.csv --seconds 60` legge le presentazioni da SurfaceFlinger. Affiancare il CSV guest tramite `RBREW_BENCHMARK_CSV`. L'APK diagnostico con `wrap.sh`, installato in modalità incrementale, non ha prodotto il CSV. Riprovare con `adb install --no-incremental -r` e verificare che lo script venga eseguito. Usare l'input script di `benchmark_input.h` se serve automatizzare il passaggio dalla schermata iniziale.

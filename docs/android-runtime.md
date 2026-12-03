@@ -68,6 +68,21 @@ Compare guest FPS and P95/P99 alongside actual presentations. Benchmark
 launches replace the private guest trace and stop recording after frame 36,000.
 The game does not need a `wrap.sh` script for this capture.
 
+## Tile-GPU and Android-specific paths
+
+These defaults target the Quest's Adreno GPU and its few large CPU cores. Each has a switch for A/B measurements.
+
+| Path | What it does | Switch |
+|---|---|---|
+| Guest write tracking | Linux and Android have no `MEM_WRITE_WATCH`, so the renderer used to hash textures, vertex and index buffers and compare uniform blocks on every reuse. `runtime/guest_write_tracker` write-protects only the pages of ranges of 16 KiB or more that the renderer asks about. The first CPU write to such a page faults once; the next query reports it and protects it again. Pages written at every query (uniforms, dynamic meshes) stop being protected after six rounds and fall back to content comparison. File reads and socket receives open their destination pages before the system call. | `RBREW_WRITE_TRACK=0`, `RBREW_WRITE_TRACK_MIN=<bytes>`, `RBREW_WRITE_TRACK_HOT=<rounds>` |
+| Deferred clears | Whole-image clears become `VK_ATTACHMENT_LOAD_OP_CLEAR` of the next rendering instance that attaches the image instead of a transfer clear between two instances. That transfer clear forces a full attachment store and reload on a tiler. Any other command that may use the image runs pending clears first. | `RBREW_DEFERRED_CLEARS=0` |
+| Thread roles | The game, render, Vulkan recorder and shader translator threads run at `THREAD_PRIORITY_URGENT_DISPLAY` and share one ADPF session. Before, only the game thread was in the session. Background shader compilers run at nice 10. | `RBREW_THREAD_ROLES=0`, `RBREW_ANDROID_PERFORMANCE_HINT=0` |
+| Build flags | The runtime is built at `-O3` with `-march=armv8.2-a+rcpc+dotprod`. A later `-O2` used to override it. | — |
+
+With `log.tag.SplatPCPerf` at `DEBUG`, every two seconds the log also prints per presented frame the barriers, the clears folded into load ops or recorded separately, the write-tracking faults, and the total of pages that fell back to comparison. Under a native debugger the write-tracking faults appear as `SIGSEGV`: tell the debugger to pass them (`handle SIGSEGV nostop noprint pass` in GDB, `process handle -s false -p true SIGSEGV` in LLDB) or set `RBREW_WRITE_TRACK=0`.
+
+The Android CI workflow cross-compiles the runtime and native tests for `arm64-v8a` with the pinned NDK. It also builds the runtime with logging compiled out, as in the APK. `build-android-game-apk.sh` regenerates the game's C++ whenever the recompiler binary, the manifests or the RPX change.
+
 ## Architecture and remaining work
 
 - The Linux host recompiler loads and relocates Wii U RPX/RPL images and emits C++. The Android test build links `gambit_runtime`, the library implementing memory, threads, files, audio, input, and GX2 services. The generated-C++ game target is disabled in this build.
