@@ -37,7 +37,6 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 #include "../../runtime/benchmark_input.h"
 
@@ -373,7 +372,9 @@ void release_paced(std::vector<Retired>& retired) {
     }
     retired.clear();
 }
-void evict_old_recordings();
+void evict_old_recordings(bool allow_sweep = true);
+void maybe_sweep();
+bool defer_eviction_for_sweep();
 #ifdef RBREW_GX2_QUEUE_TESTS
 std::function<void()> s_test_archive_gate;
 std::function<void()> s_test_end_list_gate; // GX2EndDisplayList, between reuse lookup and publication
@@ -459,7 +460,10 @@ bool use_recording(uint32_t id, Commands& out, std::shared_ptr<const BakedList>&
     recording->flags |= kUsed;
     out = recording->commands;
     baked_out = recording->baked;
-    if (s_resident_recordings > kMaxRecordings || s_resident_bytes > kMaxResidentBytes) evict_old_recordings();
+    if (s_resident_recordings > kMaxRecordings || s_resident_bytes > kMaxResidentBytes) {
+        maybe_sweep();
+        evict_old_recordings();
+    }
     return true;
 }
 bool use_recording(uint32_t id, Commands& out) {
@@ -467,9 +471,11 @@ bool use_recording(uint32_t id, Commands& out) {
     return use_recording(id, out, dummy);
 }
 
-void evict_old_recordings() {
+void evict_old_recordings(bool allow_sweep) {
     if ((s_resident_recordings <= kMaxRecordings && s_resident_bytes <= kMaxResidentBytes) || s_eviction_inflight)
         return;
+    // Reclaim unreachable lists before archiving cold ones to disk.
+    if (allow_sweep && defer_eviction_for_sweep()) return;
     struct Timed {
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         ~Timed() {
@@ -583,7 +589,6 @@ void evict_old_recordings() {
 // (valid command data the GPU would skip) carrying a magic and the id, so a
 // list the game copies elsewhere (memcpy of the bytes) can still be replayed.
 constexpr uint32_t kTagNop = 0xC0011000u, kTagMagic = 0x5242444Cu; // NOP, 2 words; "RBDL"
-std::unordered_set<uint32_t> s_logged;
 
 // Sweeps: freeing lists nothing can call any more.
 //
@@ -607,6 +612,7 @@ std::unordered_set<uint32_t> s_logged;
 constexpr uint32_t kSweepLists = 65536;               // new lists between sweeps
 constexpr uint64_t kSweepBytes = uint64_t(256) << 20; // or growth of resident bytes
 bool s_sweep_inflight = false;                        // guarded by s_mutex
+bool s_last_sweep_inconclusive = false;               // guarded by s_mutex
 uint32_t s_sweep_last_id = 0;
 uint64_t s_sweep_last_bytes = 0;
 const uint8_t* s_guest_mem = nullptr; // arena of the recorded lists
@@ -748,17 +754,33 @@ bool scan_live_tags(const uint8_t* mem, uint64_t size, uint32_t limit, std::vect
     }
     return true;
 }
+// Query begins per recording: the addresses its query-begin commands use and
+// the lists it calls. Posting a call to such a list counts those begins as
+// issued, so GX2QueryGetOcclusionResult knows a begin is still queued.
+struct ListQueries {
+    std::vector<uint32_t> begins;
+    std::vector<std::pair<uint32_t, uint32_t>> calls; // list, size
+};
+std::mutex s_list_queries_mutex;
+std::unordered_map<uint32_t, std::shared_ptr<const ListQueries>> s_list_queries;
+std::atomic<bool> s_any_list_queries{false};
+
 void sweep_recordings(uint32_t limit) {
     TXDIAG(txdiag::event("display_list_sweep_begin", "\"limit\":%u", limit));
     SWEEP_PHASE("start");
     const auto start = std::chrono::steady_clock::now();
+    bool inconclusive = false;
     struct Completion {
+        bool& inconclusive;
         ~Completion() {
             std::lock_guard lock(s_mutex);
             s_sweep_inflight = false;
             s_sweep_last_bytes = s_resident_bytes;
+            s_last_sweep_inconclusive = inconclusive;
+            if (s_resident_recordings > kMaxRecordings || s_resident_bytes > kMaxResidentBytes)
+                evict_old_recordings(false);
         }
-    } completion;
+    } completion{inconclusive};
     const uint8_t* mem;
     uint64_t size;
     {
@@ -768,6 +790,7 @@ void sweep_recordings(uint32_t limit) {
     }
     std::vector<uint64_t> live;
     if (!mem || !scan_live_tags(mem, size, limit, live)) {
+        inconclusive = true;
         s_sweep_inconclusive.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -830,6 +853,8 @@ void sweep_recordings(uint32_t limit) {
     std::vector<uint32_t> kept;
     kept.reserve(scanned);
     retired.reserve(scanned); // no reallocation of moved commands under the lock
+    std::vector<uint32_t> dead_ids;
+    const bool prune_queries = s_any_list_queries.load(std::memory_order_relaxed);
     constexpr size_t kChunkIds = 2048;
     for (size_t next = 0; next < scanned;) {
         yield_to_waiters();
@@ -862,8 +887,13 @@ void sweep_recordings(uint32_t limit) {
             r->flags = kDead;
             r->archive_offset = kNotArchived;
             s_recordings.note_dead(id);
+            if (prune_queries) dead_ids.push_back(id);
             s_swept_lists.fetch_add(1, std::memory_order_relaxed);
         }
+    }
+    if (!dead_ids.empty()) {
+        std::lock_guard queries_lock(s_list_queries_mutex);
+        for (const uint32_t id : dead_ids) s_list_queries.erase(id);
     }
     {
         std::lock_guard lock(s_mutex);
@@ -882,9 +912,12 @@ void sweep_recordings(uint32_t limit) {
         std::memory_order_relaxed);
 }
 // Caller holds s_mutex.
-void maybe_sweep() {
-    if (!s_sweeps_enabled || s_sweep_inflight || !s_guest_mem) return;
-    if (s_next_id - s_sweep_last_id < kSweepLists && s_resident_bytes < s_sweep_last_bytes + kSweepBytes) return;
+bool start_sweep() {
+    if (!s_sweeps_enabled || s_sweep_inflight || !s_guest_mem) return false;
+    if (s_last_sweep_inconclusive && s_next_id - s_sweep_last_id < kSweepLists &&
+        s_resident_bytes < s_sweep_last_bytes + kSweepBytes)
+        return false;
+    if (s_next_id == s_sweep_last_id && s_resident_bytes <= s_sweep_last_bytes) return false;
     s_sweep_inflight = true;
     s_sweep_last_id = s_next_id;
     const uint32_t limit = s_next_id;
@@ -892,6 +925,16 @@ void maybe_sweep() {
         sweep_recordings(limit);
         return 0;
     });
+    return true;
+}
+void maybe_sweep() {
+    if (!s_sweeps_enabled || s_sweep_inflight || !s_guest_mem) return;
+    if (s_next_id - s_sweep_last_id < kSweepLists && s_resident_bytes < s_sweep_last_bytes + kSweepBytes) return;
+    start_sweep();
+}
+bool defer_eviction_for_sweep() {
+    if (s_sweep_inflight) return true;
+    return start_sweep();
 }
 
 // Mirrors the core's builder state so the per-call recording check needs no lock.
@@ -1399,11 +1442,13 @@ void call_display_list(CPUState* cpu, const char* api) {
             Commands commands;
             std::shared_ptr<const BakedList> baked;
         };
-        thread_local DlMru t_call_mru[16]{};
-        const size_t slot = id & 15;
-        if (t_call_mru[slot].id == id && (t_call_mru[slot].commands || t_call_mru[slot].baked)) {
-            recorded = t_call_mru[slot].commands;
+        thread_local DlMru t_call_mru[64]{};
+        const size_t slot = id & 63;
+        if (t_call_mru[slot].id == id && t_call_mru[slot].baked) {
             baked = t_call_mru[slot].baked;
+            found = true;
+        } else if (t_call_mru[slot].id == id && t_call_mru[slot].commands) {
+            recorded = t_call_mru[slot].commands;
             found = true;
         } else {
             RegistryLock lock;
@@ -1448,16 +1493,20 @@ void call_display_list(CPUState* cpu, const char* api) {
         "unrecorded_display_list",
         "\"address\":%u,\"size\":%u,\"decoded\":%s,\"register_writes\":%zu,\"other_packets\":%zu,\"lr\":%u", list, size,
         state.ok ? "true" : "false", state.writes.size(), state.other_opcodes.size(), cpu->lr));
+#ifndef RBREW_DISABLE_LOGGING
     {
-        std::lock_guard lock(s_mutex);
-        if (s_logged.insert(list).second)
+        static thread_local unsigned reports = 0;
+        if (reports < 32 && size >= 16) {
+            ++reports;
             RBREW_LOG_INFO_BEGIN("gx2",
                                  "%s unrecorded list=%08X size=%u decoded=%d writes=%zu other_packets=%zu "
                                  "words=%08X %08X %08X %08X lr=%08X\n",
                                  api, list, size, int(state.ok), state.writes.size(), state.other_opcodes.size(),
                                  rbrew_read32(MEM, list), rbrew_read32(MEM, list + 4), rbrew_read32(MEM, list + 8),
                                  rbrew_read32(MEM, list + 12), cpu->lr);
+        }
     }
+#endif
     if (state.ok) {
         t_static_mru[slot] = {list, size, w0, w1, state.writes, true};
         gx2_render_apply_registers(state.writes.data(), state.writes.size());
@@ -1512,17 +1561,6 @@ bool gx2_dl_test_recording_alive(uint32_t id) {
 }
 #endif
 
-// Query begins per recording: the addresses its query-begin commands use and
-// the lists it calls. Posting a call to such a list counts those begins as
-// issued, so GX2QueryGetOcclusionResult knows a begin is still queued.
-// Ids are never reused, so entries of freed recordings are just unused.
-struct ListQueries {
-    std::vector<uint32_t> begins;
-    std::vector<std::pair<uint32_t, uint32_t>> calls; // list, size
-};
-std::mutex s_list_queries_mutex;
-std::unordered_map<uint32_t, std::shared_ptr<const ListQueries>> s_list_queries;
-std::atomic<bool> s_any_list_queries{false};
 static bool is_list_call(Gx2CommandFn fn) {
     return fn == s_list_call_fns[0] || fn == s_list_call_fns[1];
 }

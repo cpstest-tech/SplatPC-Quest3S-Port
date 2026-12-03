@@ -49,15 +49,17 @@ inline VkViewport resolution_viewport(const int32_t* viewport, bool upper_left, 
     const float width = float(viewport[2]) * scale[0], height = float(viewport[3]) * scale[1];
     return {x, upper_left ? y + height : y, width, upper_left ? -height : height, float(depth[0]), float(depth[1])};
 }
-inline VkRect2D resolution_scissor(const int32_t* rect, VkExtent2D extent, const std::array<float, 2>& scale) {
-    const auto edge = [](int64_t value, float factor, uint32_t limit, bool end) {
-        const double position = double(value) * factor;
+inline VkRect2D resolution_scissor(const int32_t* rect, VkExtent2D extent, const std::array<float, 2>& scale,
+                                   const std::array<float, 2>& offset = {}) {
+    const auto edge = [](int64_t value, float factor, float offset, uint32_t limit, bool end) {
+        const double position = double(value) * factor + offset;
         return int32_t(std::clamp(end ? std::ceil(position) : std::floor(position), 0.0, double(limit)));
     };
     if (rect[2] <= 0 || rect[3] <= 0) return {};
-    const int32_t x0 = edge(rect[0], scale[0], extent.width, false), y0 = edge(rect[1], scale[1], extent.height, false);
-    const int32_t x1 = edge(int64_t(rect[0]) + rect[2], scale[0], extent.width, true);
-    const int32_t y1 = edge(int64_t(rect[1]) + rect[3], scale[1], extent.height, true);
+    const int32_t x0 = edge(rect[0], scale[0], offset[0], extent.width, false);
+    const int32_t y0 = edge(rect[1], scale[1], offset[1], extent.height, false);
+    const int32_t x1 = edge(int64_t(rect[0]) + rect[2], scale[0], offset[0], extent.width, true);
+    const int32_t y1 = edge(int64_t(rect[1]) + rect[3], scale[1], offset[1], extent.height, true);
     return {{x0, y0}, {uint32_t(std::max(0, x1 - x0)), uint32_t(std::max(0, y1 - y0))}};
 }
 } // namespace gx2r

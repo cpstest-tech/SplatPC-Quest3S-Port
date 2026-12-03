@@ -44,7 +44,6 @@ namespace {
 struct FovSearch {
     uint32_t field = 0;
     float original = 0;
-    uint32_t projection = 0; // its sead::PerspectiveProjection (near at +0, aspect at +24), 0 = none
 };
 // The projection's aspect (width over height) is believable.
 bool plausible_aspect(float aspect) {
@@ -61,7 +60,6 @@ FovSearch find_fov(const uint8_t* mem, uint32_t generation) {
     rbrew_set_thread_role(RbrewThreadRole::Background);
     struct Proj {
         float near_, far_, fovy;
-        uint32_t address;
     };
     std::vector<Proj> projections;
     bool cancelled = false;
@@ -73,7 +71,7 @@ FovSearch find_fov(const uint8_t* mem, uint32_t generation) {
             if (std::abs(rf(mem, a + 12) - std::sin(y * 0.5f)) > 1e-3f &&
                 std::abs(rf(mem, a + 12) - std::sin(y)) > 1e-3f)
                 continue;
-            projections.push_back({n, f, y, plausible_aspect(rf(mem, a + 24)) ? a : 0});
+            projections.push_back({n, f, y});
         }
     });
     FovSearch best;
@@ -86,7 +84,7 @@ FovSearch find_fov(const uint8_t* mem, uint32_t generation) {
             const float n = rf(mem, a + 4), f = rf(mem, a + 8);
             for (const auto& pr : projections)
                 if (n == pr.near_ && f == pr.far_ && std::abs(d * 0.0174533f - pr.fovy) < 1e-3f) {
-                    best = {a, d, pr.address};
+                    best = {a, d};
                     break;
                 }
         }
@@ -171,36 +169,36 @@ FovDriver s_fov;
 // own field. The game's smoothing and run-widening stay untouched.
 std::atomic<float> s_fov_scale{1.0f};
 std::atomic<uint32_t> s_fov_field{0};
-std::atomic<uint32_t> s_fov_projection{0};
-// First person: the square view's aspect into the game's projection before it builds its matrix. Returns the
-// aspect the projection now holds (0 = no projection known).
-float apply_vr_aspect(uint8_t* mem) {
-    const uint32_t projection = s_fov_projection.load(std::memory_order_relaxed);
-    if (!projection || !rbrew_memory_accessible(mem, projection, 28)) return 0.0f;
-    const float aspect = rf(mem, projection + 24);
-    if (!plausible_aspect(aspect)) return 0.0f;
-    // The game's own aspect is kept apart: it is what the square view goes back to.
-    static float game_aspect = 0;
-    if (std::abs(aspect - 1.0f) > 1e-4f) game_aspect = aspect;
-    const float wanted = rbrew_vr::render_aspect(game_aspect > 0 ? game_aspect : aspect);
-    if (wanted != aspect) wf(mem, projection + 24, wanted);
-    return wanted;
+uint32_t s_vr_camera = 0; // the local GamePlayerBehindCamera, set by its update hook
+uint32_t s_vr_projection = 0;
+uint64_t s_vr_camera_frame = 0;
+std::atomic<uint64_t> s_view_clock{0}; // swap count, for the view's age
+float s_native_aspect = 0;
+thread_local uint32_t t_vr_aim_camera = 0;
+
+constexpr uint32_t kPlayerFov = 0x124;
+constexpr float kRadiansPerDegree = 0.01745329252f;
+
+// agl embeds a LookAtCamera at +0xC and a PerspectiveProjection at +0x64.
+// Validate the projection fields before touching them: other cameras can use a standalone LookAtCamera.
+uint32_t camera_projection(const uint8_t* mem, uint32_t look_at) {
+    const uint32_t p = look_at + 0xEC; // near, far, fovy, sin, cos, tan, aspect
+    if (!rbrew_memory_accessible(mem, p, 28)) return 0;
+    const float near = rf(mem, p), far = rf(mem, p + 4), fovy = rf(mem, p + 8);
+    if (!(near > 0.05f && far > near && fovy > 0.2f && fovy < 2.2f && plausible_aspect(rf(mem, p + 24)))) return 0;
+    return std::abs(rf(mem, p + 20) - std::tan(fovy * 0.5f)) < 0.01f ? p : 0;
 }
-// The aspect of the matrix the projection last built (sead keeps it near its fields): m11 / m00 of the
-// perspective matrix, with m11 = 1 / tan(fovy / 2). `fallback` when no matrix is found.
-float built_aspect(const uint8_t* mem, float fallback) {
-    const uint32_t projection = s_fov_projection.load(std::memory_order_relaxed);
-    if (!projection || !rbrew_memory_accessible(mem, projection - 0x100, 0x200)) return fallback;
-    const float tan_half = rf(mem, projection + 20);
-    if (!(tan_half > 0.05f && tan_half < 20.0f)) return fallback;
-    const float cot = 1.0f / tan_half;
-    for (uint32_t m11 = projection - 0x100 + 20; m11 < projection + 0x100; m11 += 4) {
-        if (m11 >= projection && m11 < projection + 28) continue; // the fields themselves
-        if (std::abs(rf(mem, m11) - cot) > cot * 1e-3f) continue;
-        const float m00 = rf(mem, m11 - 20);
-        if (m00 > 0 && plausible_aspect(cot / m00)) return cot / m00;
-    }
-    return fallback;
+
+void set_vr_projection(uint8_t* mem, uint32_t p, float fovy, float aspect) {
+    const float radians = fovy * kRadiansPerDegree;
+    if (rf(mem, p + 8) == radians && rf(mem, p + 24) == aspect) return;
+    wf(mem, p + 8, radians);
+    wf(mem, p + 12, std::sin(radians * 0.5f));
+    wf(mem, p + 16, std::cos(radians * 0.5f));
+    wf(mem, p + 20, std::tan(radians * 0.5f));
+    wf(mem, p + 24, aspect);
+    // The projection rebuilds its matrix from the fields on the next access.
+    rbrew_write8(mem, p - 0x94, 1);
 }
 std::atomic<bool> s_fly{false};
 std::atomic<float> s_fly_fov{55.0f}; // fly camera zoom (degrees)
@@ -208,12 +206,14 @@ void fov_hook(CPUState* cpu, uint32_t, HostFunc original) {
     const uint32_t field = s_fov_field.load(std::memory_order_relaxed);
     const float scale = s_fly.load(std::memory_order_relaxed) ? s_fly_fov.load(std::memory_order_relaxed) / 55.f
                                                               : s_fov_scale.load(std::memory_order_relaxed);
-    if (field && rbrew_vr::enabled()) {
-        // First person: the headset's field of view, whatever the game asks (no scope zoom either).
-        apply_vr_aspect(cpu->mem);
-        const float deg = float(cpu->f[1]);
-        if (deg >= 20.f && deg <= 120.f && std::abs(deg - rf(cpu->mem, field)) < 0.01f) cpu->f[1] = rbrew_vr::fovy();
-    } else if (field && scale != 1.0f) {
+    if (s_vr_projection && s_vr_projection == cpu->r[3] + 0xF8 && rbrew_vr::view_active() &&
+        s_view_clock.load(std::memory_order_relaxed) - s_vr_camera_frame <= 1) {
+        cpu->f[1] = rbrew_vr::fovy();
+        const float aspect = rf(cpu->mem, s_vr_projection + 24);
+        if (plausible_aspect(aspect) && aspect != 1.0f) s_native_aspect = aspect;
+        if (plausible_aspect(s_native_aspect))
+            wf(cpu->mem, s_vr_projection + 24, rbrew_vr::render_aspect(s_native_aspect));
+    } else if (field && scale != 1.0f && !rbrew_vr::enabled()) {
         const float deg = float(cpu->f[1]);
         if (deg >= 20.f && deg <= 120.f && std::abs(deg - rf(cpu->mem, field)) < 0.01f) {
             cpu->f[1] = std::min(double(deg * scale), 120.0);
@@ -242,7 +242,6 @@ std::atomic<float> s_cam_distance{1.0f}, s_cam_height{0.0f};
 std::mutex s_view_mutex;
 MainView s_view{}; // the main camera's final view (camera hook)
 MainCameraIdentity s_main_cameras;
-std::atomic<uint64_t> s_view_clock{0}; // swap count, for the view's age
 std::atomic<float> s_wiggle{0.0f};     // camera wiggle strength (radians scale), 0 = off
 std::atomic<double> s_wiggle_time{0.0};
 struct Fly {
@@ -258,12 +257,18 @@ FlyInput s_fly_input; // from VPADRead, used by camera_frame() (both game thread
 Fly s_fly_spots[3];   // saved views (started = saved)
 Fly s_last_view;      // the main camera's view of the last frame
 void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
-    const uint32_t field = s_fov_field.load(std::memory_order_relaxed);
+    const bool vr = rbrew_vr::enabled();
+    uint32_t field = s_fov_field.load(std::memory_order_relaxed);
+    if (vr) {
+        const bool current = s_vr_camera && s_view_clock.load(std::memory_order_relaxed) - s_vr_camera_frame <= 1;
+        field = current ? s_vr_camera + kPlayerFov : 0;
+    }
     const uint32_t cam = cpu->r[3];
     uint8_t* mem = cpu->mem;
     float saved[9];
     bool moved = false;
     bool main_camera = false;
+    float vr_fovy = 0;
     if (!field) s_main_cameras = {};
     if (field && cam >= kHeapBase && cam < kHeapEnd - 0x60) {
         const uint32_t eye = field - 0xCC;
@@ -272,11 +277,13 @@ void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
             pos[i] = rf(mem, cam + 0x34 + 4 * i);
             at[i] = rf(mem, cam + 0x40 + 4 * i);
         }
-        const bool at_player_eye = std::abs(pos[0] - rf(mem, eye)) < 0.01f &&
-                                   std::abs(pos[1] - rf(mem, eye + 4)) < 0.01f &&
-                                   std::abs(pos[2] - rf(mem, eye + 8)) < 0.01f;
+        const float tolerance = vr ? 0.25f : 0.01f;
+        const bool at_player_eye = std::abs(pos[0] - rf(mem, eye)) < tolerance &&
+                                   std::abs(pos[1] - rf(mem, eye + 4)) < tolerance &&
+                                   std::abs(pos[2] - rf(mem, eye + 8)) < tolerance;
         main_camera = s_main_cameras.matches(field, cam, at_player_eye);
-        if (std::getenv("RBREW_WEATHER_LOG")) {
+        static const bool trace_camera = std::getenv("RBREW_WEATHER_LOG") != nullptr;
+        if (trace_camera) {
             static uint64_t logged = ~0ull;
             static unsigned calls = 0;
             const auto now = s_view_clock.load();
@@ -304,8 +311,24 @@ void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
                 player[i] = rf(mem, eye - 0x1C + 4 * i);
                 focus[i] = rf(mem, eye + 0x0C + 4 * i);
             }
-            if (rbrew_vr::enabled()) rbrew_vr::note_render_aspect(built_aspect(mem, apply_vr_aspect(mem)));
-            if (rbrew_vr::view(player, focus, pos, at, vr_pos, vr_at, vr_up)) {
+            const uint32_t projection = vr ? camera_projection(mem, cam) : 0;
+            float aspect = 16.0f / 9.0f, fovy = rf(mem, field);
+            if (projection) {
+                const float game_aspect = rf(mem, projection + 24);
+                if (game_aspect != 1.0f || projection != s_vr_projection) s_native_aspect = game_aspect;
+                aspect = rbrew_vr::render_aspect(s_native_aspect);
+                fovy = rbrew_vr::fovy();
+            }
+            if (vr && rbrew_vr::view(player, focus, pos, at, vr_pos, vr_at, vr_up, aspect, fovy)) {
+                vr_fovy = fovy;
+                s_fov_field.store(field, std::memory_order_relaxed);
+                if (projection) {
+                    if (projection != s_vr_projection)
+                        RBREW_LOG_DEBUG("vr", "player camera %08X, view %08X, projection %.1f degrees %.3f aspect",
+                                        s_vr_camera, cam, fovy, aspect);
+                    s_vr_projection = projection;
+                    set_vr_projection(mem, projection, fovy, aspect);
+                }
                 // First person: the head's view; the game's camera keeps aiming (vr_first_person.h).
                 for (int i = 0; i < 3; ++i) {
                     wf(mem, cam + 0x34 + 4 * i, vr_pos[i]);
@@ -434,7 +457,7 @@ void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
             const float deg = rf(mem, field);
             const float scale = s_fly.load(std::memory_order_relaxed) ? s_fly_fov.load() / 55.f
                                                                       : s_fov_scale.load(std::memory_order_relaxed);
-            s_view.fovy_deg = rbrew_vr::enabled() ? rbrew_vr::fovy() : std::min(deg * scale, 120.f);
+            s_view.fovy_deg = vr_fovy > 0 ? vr_fovy : std::min(deg * scale, 120.f);
             s_view.near_z = rf(mem, field + 4);
             s_view.far_z = rf(mem, field + 8);
             s_view.frame = s_view_clock.load(std::memory_order_relaxed);
@@ -583,8 +606,19 @@ void camera_frame(const CameraFrameContext& context) {
     uint8_t* mem = context.mem;
     const auto& settings = *context.settings;
     run_requests();
+    const bool vr = rbrew_vr::enabled();
+    if (vr) {
+        static int scene = -1;
+        if (context.scene_id >= 0 && context.scene_id != scene) {
+            scene = context.scene_id;
+            s_vr_camera = s_vr_projection = 0;
+            s_fov_field.store(0, std::memory_order_relaxed);
+            s_main_cameras = {};
+            rbrew_vr::begin_scene();
+        }
+    }
     // Camera field of view (menu / RBREW_CAMERA_FOV; 55 is the game's own).
-    {
+    if (!vr) {
         FovDriver& c = s_fov;
         const bool want = context.camera_scene && settings.camera_fov != 55;
         std::erase_if(s_fov_abandoned,
@@ -603,11 +637,9 @@ void camera_frame(const CameraFrameContext& context) {
             if (c.ready && !c.valid(mem)) c.reset();
             bool need = want || settings.camera_distance != 100 || settings.camera_height != 0 || s_fly.load() ||
                         s_spawn_wanted.load() || settings.camera_motion || context.shaders_on ||
-                        rbrew_camtrace::active() || // F10 trace: needs the main camera
-                        rbrew_vr::enabled();        // first person replaces the main camera's view
+                        rbrew_camtrace::active();
 #if !defined(_WIN32)
-            // Elsewhere the search reads every resident heap page: only first-person VR needs it.
-            need = need && rbrew_vr::enabled();
+            need = false;
 #endif
             if (need && !c.ready && !c.job.valid() && context.world_frames > 15 && now >= retry_at)
                 c.job = std::async(std::launch::async, find_fov, static_cast<const uint8_t*>(mem),
@@ -623,7 +655,6 @@ void camera_frame(const CameraFrameContext& context) {
             }
         }
         s_fov_field.store(c.ready ? c.found.field : 0, std::memory_order_relaxed);
-        s_fov_projection.store(c.ready ? c.found.projection : 0, std::memory_order_relaxed);
         rbrew_camtrace::set_search(!context.camera_scene ? 0 : c.ready ? 3 : c.job.valid() ? 2 : 1);
         // Spawn hack: track the character, move it on request.
         // RBREW_SPAWN_TEST=<frame> (diagnostics): save the spot there, spawn
@@ -797,19 +828,38 @@ PitchAim& pitch_aim() {
     return aim;
 }
 
-#if RBREW_GAME_REVISION == 288
 namespace {
+#if RBREW_GAME_REVISION == 288
 constexpr uint32_t kGyroYawFilter = 0x02661878u;
 constexpr uint32_t kGyroPitchRate = 0x02662044u;
+constexpr uint32_t kCameraUpdate = 0x02668434u;
+constexpr uint32_t kPlayerCamera = 0x8D0u;
+constexpr int kPitchTargetRegister = 16;
+#else
+constexpr uint32_t kGyroYawFilter = 0x025D40BCu;
+constexpr uint32_t kGyroPitchRate = 0x025D4888u;
+constexpr uint32_t kCameraUpdate = 0x025DAAF8u;
+constexpr uint32_t kPlayerCamera = 0x7F0u;
+constexpr int kPitchTargetRegister = 19;
+#endif
 constexpr uint32_t kCameraAim = 0xFCu; // vertical aim of the camera, -1..1
 constexpr double kCameraTurn = kCameraPerMouse * 3.14159265358979 / 180.0;
 // Camera pitch = -7.5 + 67.5 * aim degrees (measured: +60 at the top stop, -75 at the bottom).
 constexpr float kAimPerMouseDegree = float(kCameraPerMouse / 67.5);
 
-// 02668434 is the per-frame update of the behind-the-player camera (r3 = camera, from player+0x8D0),
-// whatever drives it (stick, gyro, mouse). The guard checks the camera right after it, before the
-// view and the projection read it (camera_nan_guard.h).
-constexpr uint32_t kCameraUpdate = 0x02668434u;
+uint32_t local_vr_player(const CPUState& cpu, uint32_t camera) {
+    if (!rbrew_vr::enabled()) return 0;
+    const uint32_t player = rbrew_read32(cpu.mem, camera);
+    if (player < gx2env::kHeapBase || player >= gx2env::kHeapEnd - kPlayerCamera - 4 ||
+        !rbrew_memory_accessible(cpu.mem, player, kPlayerCamera + 4))
+        return 0;
+    return rbrew_read32(cpu.mem, player + kPlayerCamera) == camera &&
+                   rbrew_read32(cpu.mem, player + rbrew_player_nan_guard::kControl) == 0
+               ? player
+               : 0;
+}
+
+#if RBREW_GAME_REVISION == 288
 constexpr uint32_t kCameraBytes = 0x300;
 constexpr uint32_t kPlayerBytes = 0x1000;
 
@@ -878,7 +928,7 @@ void report_bad_update(const UpdateEntry& entry, uint32_t camera, const std::vec
     RBREW_LOG_WARN("camera", "non-finite camera update recorded in %s\n", name);
 }
 
-void camera_update(CPUState* cpu, uint32_t, HostFunc original) {
+void guarded_camera_update(CPUState* cpu, HostFunc original) {
     static rbrew_camera_nan_guard::Guard guard;
     static const bool enabled = switch_on("RBREW_CAMERA_NAN_GUARD", true);
     static bool reported = false; // one report per session
@@ -901,7 +951,27 @@ void camera_update(CPUState* cpu, uint32_t, HostFunc original) {
         RBREW_LOG_WARN("camera", "camera %08x: %u non-finite fields repaired\n", camera, repaired);
     }
 }
+#endif
 
+void camera_update(CPUState* cpu, uint32_t, HostFunc original) {
+    const uint32_t camera = cpu->r[3];
+    const uint32_t player = local_vr_player(*cpu, camera);
+    const uint32_t previous = gx2env::t_vr_aim_camera;
+    if (player) {
+        gx2env::s_vr_camera = camera;
+        gx2env::s_vr_camera_frame = gx2env::s_view_clock.load(std::memory_order_relaxed);
+        gx2env::t_vr_aim_camera = camera;
+    }
+#if RBREW_GAME_REVISION == 288
+    guarded_camera_update(cpu, original);
+#else
+    original(cpu);
+    if (player) rbrew_vr::player_update(cpu->mem, player);
+#endif
+    gx2env::t_vr_aim_camera = previous;
+}
+
+#if RBREW_GAME_REVISION == 288
 // 0264FF04 updates one player (r3); 0265BE4C, called from inside it, steps one animation frame
 // controller (r3). See player_nan_guard.h.
 namespace png = rbrew_player_nan_guard;
@@ -1030,14 +1100,29 @@ void player_update(CPUState* cpu, uint32_t, HostFunc original) {
     }
 }
 
+#endif
+
 void gyro_yaw_filter(CPUState* cpu, uint32_t, HostFunc original) {
+    const bool vr = cpu->r[3] && cpu->r[3] == gx2env::t_vr_aim_camera && rbrew_vr::aim_active();
     original(cpu);
-    cpu->f[1] += double(yaw_queue().take()) * kCameraTurn;
+    if (vr) cpu->f[1] = rbrew_vr::take_yaw();
+#if RBREW_GAME_REVISION == 288
+    else
+        cpu->f[1] += double(yaw_queue().take()) * kCameraTurn;
+#endif
 }
 
 void gyro_pitch_rate(CPUState* cpu, uint32_t, HostFunc original) {
     const uint32_t camera = cpu->r[3];
     const float target = float(cpu->f[1]);
+    if (camera && camera == gx2env::t_vr_aim_camera && rbrew_vr::aim_active()) {
+        const float aim = float(rbrew_read_f32(cpu->mem, camera + kCameraAim));
+        const float next = std::clamp(aim + rbrew_vr::take_pitch() / (67.5f * gx2env::kRadiansPerDegree), -1.0f, 1.0f);
+        rbrew_write_f32(cpu->mem, camera + kCameraAim, next);
+        cpu->f[1] = cpu->f[kPitchTargetRegister] = next;
+        return original(cpu);
+    }
+#if RBREW_GAME_REVISION == 288
     // Negative pitch looks up; a higher aim looks up.
     const float moved = pitch_aim().move(target, -pitch_queue().take() * kAimPerMouseDegree);
     if (moved != 0.0f) {
@@ -1045,6 +1130,7 @@ void gyro_pitch_rate(CPUState* cpu, uint32_t, HostFunc original) {
         rbrew_write_f32(cpu->mem, camera + kCameraAim, std::clamp(aim + moved, -1.0f, 1.0f));
     }
     cpu->f[1] = cpu->f[16] = target + pitch_aim().share();
+#endif
     original(cpu);
 }
 } // namespace
@@ -1054,12 +1140,11 @@ void install() {
         !rbrew_set_guest_hook(kGyroPitchRate, gyro_pitch_rate))
         RBREW_LOG_ERROR("mouse", "could not register the camera hooks\n");
     if (!rbrew_set_guest_hook(kCameraUpdate, camera_update))
-        RBREW_LOG_ERROR("camera", "could not register the camera NaN guard\n");
+        RBREW_LOG_ERROR("camera", "could not register the player camera update");
+#if RBREW_GAME_REVISION == 288
     if (!rbrew_set_guest_hook(kPlayerUpdate, player_update) || !rbrew_set_guest_hook(kFrameStep, frame_step))
         RBREW_LOG_ERROR("player", "could not register the player NaN guard\n");
-}
-#else
-void install() {}
 #endif
+}
 
 } // namespace rbrew_mouse_camera

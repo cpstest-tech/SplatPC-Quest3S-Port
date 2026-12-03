@@ -137,11 +137,12 @@ inline int active_scene_type(uint8_t* mem, int* id = nullptr) {
     return int(type);
 }
 
-inline void apply_live(uint8_t* mem) {
+inline void apply_live(uint8_t* mem, bool motion_aim = false) {
 #if RBREW_GAME_REVISION == 288
     // The save and control manager addresses below are base ones: on 288 they
     // point at other data, and patch_image would write into it every 100 ms.
     (void)mem;
+    (void)motion_aim;
     return;
 #endif
     if (!mem) return;
@@ -177,6 +178,9 @@ inline void apply_live(uint8_t* mem) {
     if (tutorial) {
         // The tutorial requires motion aiming to progress.
         sensitivity = kTutorialSensitivityBits;
+        motion = 1;
+    } else if (motion_aim) {
+        sensitivity = kSensitivityBits;
         motion = 1;
     } else if (saved) {
         // Outside the tutorial use the player's saved options. Without this

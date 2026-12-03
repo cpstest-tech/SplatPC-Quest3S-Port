@@ -231,7 +231,8 @@ void gx2_render_store_fetch_attributes(uint32_t program, const std::vector<R700F
                                        const uint8_t* bytes, uint32_t size);
 // True when program has a layout recorded for exactly these bytes (or for
 // unknown bytes). Freed scene memory is reused for other fetch programs.
-bool gx2_render_fetch_program_current(uint32_t program, const uint8_t* bytes, uint32_t size);
+bool gx2_render_fetch_program_current(uint32_t program, const uint8_t* bytes, uint32_t size,
+                                      const uint8_t* mem = nullptr);
 
 // Draw capture / offline replay. RBREW_CAPTURE_DRAW=<tv frame>:<draw|*>
 // (frame numbering as RBREW_FRAME_TRACE) writes the draw's guest regions

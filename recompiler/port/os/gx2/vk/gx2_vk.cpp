@@ -28,6 +28,7 @@
 #include <thread>
 #include <type_traits>
 #if defined(__ANDROID__)
+#include "../gx2_display_list.h"
 #include <SDL_syswm.h>
 #include <android/log.h>
 #include <android/native_window.h>
@@ -563,17 +564,22 @@ void report_android_present_timing() {
     // separately, write-tracking faults; and pages that fell back to hashing.
     static uint64_t last_barriers = 0, last_folded = 0, last_flushed = 0, last_faults = 0;
     const auto tracker = rbrew_write_tracker_stats();
+    const auto dl = gx2_dl_maintenance_counts();
     const double frames = double(std::max<size_t>(count, 1));
     __android_log_print(ANDROID_LOG_DEBUG, tag,
                         "submit %.1f FPS p95 %.2f ms p99 %.2f ms rebuilds %llu | game %.1f FPS p95 %.2f ms "
                         "p99 %.2f ms present wait %.2f ms vsync wait %.2f ms | per frame: barriers %.1f "
-                        "clears folded %.1f flushed %.1f write faults %.1f | hot pages %llu",
+                        "clears folded %.1f flushed %.1f write faults %.1f | hot pages %llu | "
+                        "dl res %llu MB sweeps %llu inc %llu freed %llu evict %llu restores %llu",
                         count / seconds, intervals[(count - 1) * 95 / 100], intervals[(count - 1) * 99 / 100],
                         static_cast<unsigned long long>(s_swapchain_generation - generation), game.avg_fps,
                         game.p95_frame_time_ms, game.p99_frame_time_ms, game.present_wait_ms, game.vsync_wait_ms,
                         (s_barriers - last_barriers) / frames, (s_clears_folded - last_folded) / frames,
                         (s_clears_flushed - last_flushed) / frames, (tracker.faults - last_faults) / frames,
-                        static_cast<unsigned long long>(tracker.hot_pages));
+                        static_cast<unsigned long long>(tracker.hot_pages),
+                        static_cast<unsigned long long>(dl[8] >> 20), static_cast<unsigned long long>(dl[4]),
+                        static_cast<unsigned long long>(dl[7]), static_cast<unsigned long long>(dl[5]),
+                        static_cast<unsigned long long>(dl[0]), static_cast<unsigned long long>(dl[1]));
     last_barriers = s_barriers;
     last_folded = s_clears_folded;
     last_flushed = s_clears_flushed;
@@ -2946,8 +2952,12 @@ bool present(Image& source, uint32_t width, uint32_t height) {
     leave_rendering();
     if (gx2xr::active()) {
         render_vr_menu();
-        const bool shown = gx2xr::present(source.image, source.desc.format, std::min(width, source.desc.width),
-                                          std::min(height, source.desc.height));
+        const bool shown =
+            gx2xr::present(source, std::min(width, source.desc.width), std::min(height, source.desc.height));
+        if (!shown) submit(false);
+#if defined(__ANDROID__)
+        if (shown) report_android_present_timing();
+#endif
         ++s_presents;
         return shown;
     }

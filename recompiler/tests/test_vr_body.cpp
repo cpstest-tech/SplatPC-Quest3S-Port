@@ -2,6 +2,7 @@
 #include "hooks/vr_body.h"
 #include "hooks/vr_game_probe.h"
 #include "hooks/vr_options.h"
+#include "hooks/vr_presentation.h"
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -103,24 +104,37 @@ static void bomb() {
 static void wrist_map() {
     Settings s;
     WristMap m;
-    // Left grip with the back of the hand (-X) turned up to a head 40 cm above it.
-    const Quat palm_down = from_basis({0, -1, 0}, {1, 0, 0}, {0, 0, 1});
-    const Pose wrist = at({0, 1.2f, -0.3f}, palm_down);
-    const Pose head = at({0, 1.6f, -0.3f});
-    Pose pointer = at({0, 1.4f, -0.23f}, from_basis({1, 0, 0}, {0, 0, -1}, {0, 1, 0})); // pointing down
+    // Left watch pose across the chest: back (-X) towards the eyes (+Z), pinky (-Y) up (+Y), fingers (-Z) right (+X).
+    const Quat left_watch = from_basis({0, 0, -1}, {0, -1, 0}, {-1, 0, 0});
+    const Pose wrist = at({0, 1.4f, -0.35f}, left_watch);
+    const Pose head = at({0, 1.55f, 0.0f});
+    Pose pointer = at({-0.07f, 1.4f, -0.1f}); // pointing forward (-Z) at the screen's middle (shifted -0.07 along +X)
     auto out = m.update(wrist, head, pointer, false, true, s);
     check(out.visible, "the watch face turned to the eyes shows the map");
     check(out.pointed && !out.touched, "the other hand points at it");
     check(near(out.u, 0.5f, 0.05f), "pointing at the middle");
     out = m.update(wrist, head, pointer, true, true, s);
     check(out.touched, "the trigger touches");
-    const Pose turned_away = at({0, 1.2f, -0.3f}, from_basis({0, 1, 0}, {-1, 0, 0}, {0, 0, 1}));
+    const Pose turned_away = at({0, 1.4f, -0.35f}, from_basis({0, 0, 1}, {0, -1, 0}, {1, 0, 0}));
     out = m.update(turned_away, head, pointer, false, true, s);
     check(!out.visible, "lowered or turned away: hidden");
 
     const Pose screen = WristMap::screen_pose(wrist, true);
+    const Vec3 right = rotate(screen.orientation, {1, 0, 0});
+    const Vec3 up = rotate(screen.orientation, {0, 1, 0});
     const Vec3 face = rotate(screen.orientation, {0, 0, 1});
-    check(screen.valid && face.y > 0.99f, "the screen pose faces out of the back of the wrist");
+    check(screen.valid && face.z > 0.99f && up.y > 0.99f && right.x > 0.99f,
+          "left watch screen sits upright with fingers on the right");
+
+    // Right watch pose across the chest: back (+X) towards the eyes (+Z), pinky (-Y) up (+Y), fingers (-Z) left (-X).
+    const Quat right_watch = from_basis({0, 0, 1}, {0, -1, 0}, {1, 0, 0});
+    const Pose rscreen = WristMap::screen_pose(at({0, 1.4f, -0.35f}, right_watch), false);
+    const Vec3 rright = rotate(rscreen.orientation, {1, 0, 0});
+    const Vec3 rup = rotate(rscreen.orientation, {0, 1, 0});
+    const Vec3 rface = rotate(rscreen.orientation, {0, 0, 1});
+    check(rscreen.valid && rface.z > 0.99f && rup.y > 0.99f && rright.x > 0.99f,
+          "right watch screen sits upright across the forearm");
+
     const Pose gauge = gauge_pose(at({0, 1.2f, -0.3f}, from_basis({0, 1, 0}, {-1, 0, 0}, {0, 0, 1})), true);
     check(gauge.valid && rotate(gauge.orientation, {0, 0, 1}).y > 0.99f, "the gauge lies on the back of the hand");
 }
@@ -177,6 +191,45 @@ static void sticks_and_triggers() {
     f.time += 0.011;
     in = b.update(f, s);
     check(in.move_x == 0, "a drifting move stick stands still");
+}
+
+static void wrist_trigger() {
+    Settings s;
+    Body b;
+    Frame f;
+    f.head = at({0, 1.6f, -0.3f});
+    f.grip[kLeft] = at({0, 1.2f, -0.3f}, from_basis({0, -1, 0}, {1, 0, 0}, {0, 0, 1}));
+    const Pose at_map = at({0, 1.4f, -0.23f}, from_basis({1, 0, 0}, {0, 0, -1}, {0, 1, 0}));
+    const Pose ahead = at({0, 1.4f, -0.23f});
+    f.aim[kRight] = at_map;
+    f.trigger[kRight] = 1.0f;
+    auto intent = b.update(f, s);
+    check(intent.map.touched && !intent.fire, "a press on the map touches the GamePad");
+    f.aim[kRight] = ahead;
+    intent = b.update(f, s);
+    check(!intent.fire && !intent.map.touched, "leaving the map with the trigger held cannot fire");
+    f.trigger[kRight] = 0.0f;
+    b.update(f, s);
+    f.trigger[kRight] = 1.0f;
+    check(b.update(f, s).fire, "a fresh press aims the weapon");
+    f.aim[kRight] = at_map;
+    intent = b.update(f, s);
+    check(intent.fire && !intent.map.touched, "firing continues across the wrist");
+}
+
+static void presentation() {
+    check(square_render_size(960, 540) == 720, "540p and a 720-square image cost the same pixels");
+    check(square_render_size(1280, 720) == 960, "720p and a 960-square image cost the same pixels");
+    check(upscaled_size(720, 720, 4096, 4096) == std::array{1080u, 1080u}, "Quest profile upscales to 1080 square");
+    check(upscaled_size(960, 540, 1024, 1024) == std::array{1024u, 576u}, "runtime limits preserve aspect");
+    check(upscaled_size(1920, 1080, 4096, 4096) == std::array{1920u, 1080u}, "native high resolutions pass through");
+    for (float aspect : {1.0f, kTvAspect})
+        for (float fovy : {60.0f, 95.0f, 110.0f}) {
+            const auto scale = hud_scale(aspect, fovy);
+            check(near(scale[0] * aspect / scale[1], kTvAspect), "HUD keeps its TV proportions");
+            check(scale[0] * std::tan(fovy * kDegreesToRadians * 0.5f) * aspect <= 0.782f,
+                  "HUD fits in the central horizontal field of view");
+        }
 }
 
 static void body() {
@@ -281,6 +334,8 @@ static void options() {
     Options o;
     o.fovy = 100;
     o.square_view = true;
+    o.upscale = false;
+    o.antialias = false;
     o.body.weapon = WeaponClass::Charger;
     o.body.left_handed = true;
     o.refresh = 90;
@@ -289,6 +344,8 @@ static void options() {
     Options back;
     decode(encode(o), back);
     check(back.fovy == 100 && back.square_view && back.body.weapon == WeaponClass::Charger, "vr.ini round trip");
+    check(!back.upscale, "spatial upscaling preference round trips");
+    check(!back.antialias, "edge smoothing preference round trips");
     check(back.body.left_handed && back.refresh == 90 && !back.boost && back.theater, "vr.ini round trip (flags)");
 
     Options odd;
@@ -315,6 +372,8 @@ int main() {
         bomb();
         wrist_map();
         sticks_and_triggers();
+        wrist_trigger();
+        presentation();
         body();
         gauge_probe();
         options();

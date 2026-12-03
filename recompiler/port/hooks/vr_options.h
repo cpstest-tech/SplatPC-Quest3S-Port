@@ -16,10 +16,11 @@ namespace rbrew_vr {
 
 struct Options {
     Settings body;
-    bool theater = false;      // a virtual screen instead of first person (at the next start)
-    float fovy = 95.0f;        // vertical degrees the game renders; the layer is shown with the same
-    bool square_view = false;  // the game renders a square field of view into its 16:9 image: no pixel is
-                               // spent outside the lenses (the image is stretched back by the compositor)
+    bool theater = false;    // a virtual screen instead of first person (at the next start)
+    float fovy = 95.0f;      // vertical degrees the game renders; the layer is shown with the same
+    bool square_view = true; // use the render budget for the field of view covered by the headset
+    bool upscale = true;
+    bool antialias = true;
     float user_eye = 1.6f;     // the player's standing eye height (metres): sets the world scale
     float eye_units = 0.0f;    // the character's eye height in game units, 0 = from the game camera's focus
     float squid_ratio = 0.35f; // squid eye height, as a share of the character's
@@ -53,6 +54,8 @@ template <class Visit> void each_option(Options& o, Visit&& visit) {
     visit("aim_beta", "RBREW_VR_AIM_BETA", b.aim_beta);
     visit("fovy", "RBREW_VR_FOVY", o.fovy);
     visit("square_view", "RBREW_VR_SQUARE_VIEW", o.square_view);
+    visit("upscale", "RBREW_VR_UPSCALE", o.upscale);
+    visit("antialias", "RBREW_VR_ANTIALIAS", o.antialias);
     visit("user_eye", "RBREW_VR_USER_EYE", o.user_eye);
     visit("eye_units", "RBREW_VR_EYE_UNITS", o.eye_units);
     visit("squid_eye", "RBREW_VR_SQUID_EYE", o.squid_ratio);

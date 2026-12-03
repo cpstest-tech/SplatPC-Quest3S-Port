@@ -1,7 +1,6 @@
 // vr_first_person.cpp - first-person VR: tracking in, game aim and view out (vr_first_person.h).
 #include "vr_first_person.h"
 #include "gx2_guest_memory.h"
-#include "mouse_camera.h"
 #include "vr_game_probe.h"
 #include "../os/gx2/vk/gx2_xr.h"
 #include "rebrewu/logger.hpp"
@@ -12,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <utility>
 
 namespace rbrew_vr {
 namespace {
@@ -35,12 +35,9 @@ struct State {
     Vec3 centre;           // the play area centre (LOCAL), at the last re-centre
     float eye_units = 12.0f, eye_now = 12.0f;
     double last_view_time = -1;
-    float aspect = 0; // the game's projection aspect this frame (0 = not known)
-    // The game's aim at the last view, and whether the next pad read may correct it.
     float game_yaw = 0, game_pitch = 0;
-    bool aim_fresh = false;
-    Vec3 aim_direction;
-    bool aim_valid = false;
+    float yaw_delta = 0, pitch_delta = 0;
+    bool aim_valid = false, tracking = false;
 
     // The last pad read, for the probes.
     bool firing = false, squid = false, special = false;
@@ -49,11 +46,9 @@ struct State {
     // Render thread reads these.
     std::mutex shared;
     float ink_level = -1; // -1: the ink tank is not known yet
-    Pose rendered_head;
-    double rendered_sampled = 0;
-    float rendered_aspect = 0;
-    bool rendered = false;
+    RenderedView rendered;
     bool map_visible = false;
+    std::atomic<bool> in_first_person{false};
 };
 
 constexpr const char* kOptionsFile = "vr.ini"; // next to settings.ini
@@ -127,62 +122,104 @@ float render_aspect(float game_aspect) {
     return options().square_view ? 1.0f : game_aspect;
 }
 
-void note_render_aspect(float aspect) {
-    state().aspect = aspect;
+void begin_scene() {
+    State& s = state();
+    s.in_first_person.store(false, std::memory_order_release);
+    s.anchored = false;
+    s.body = {};
+    s.last_view_time = -1;
+    s.yaw_delta = s.pitch_delta = 0;
+    s.aim_valid = false;
+    std::lock_guard lock(s.shared);
+    s.rendered = {};
+    s.map_visible = false;
+    s.ink_level = -1;
 }
 
 bool pad_read(Intent& out) {
     if (!enabled()) return false;
     State& s = state();
-    if (!gx2xr::read_frame(s.frame)) {
-        s.frame_valid = false;
+    Frame frame;
+    const bool tracked = gx2xr::read_frame(frame);
+    if (tracked && frame.head.valid) {
+        s.frame = frame;
+        s.frame_valid = true;
+    }
+    if (!tracked || !frame.controls) {
+        s.tracking = false;
+        s.aim_valid = false;
+        s.firing = s.squid = s.special = false;
+        s.yaw_delta = s.pitch_delta = 0;
+        std::lock_guard lock(s.shared);
+        s.map_visible = false;
         return false;
     }
-    s.frame_valid = true;
+    if (!s.tracking) {
+        s.body = {};
+        if (frame.head.valid) s.body.recenter(frame.head.position.y);
+    }
+    s.tracking = true;
+    if (!view_active()) return false;
     const Options o = options();
-    out = s.body.update(s.frame, o.body);
+    out = s.body.update(frame, o.body);
     for (int i = 0; i < out.pulse_count; ++i) vibrate(out.pulses[i]);
     if (out.recenter) s.recenter = true;
     s.world_yaw = wrap_angle(s.world_yaw + out.turn);
+    if (frame.head.valid && s.anchored) {
+        const Vec3 move = turn({out.move_x, 0, -out.move_y}, yaw_of(frame.head.forward()) + s.world_yaw - s.game_yaw);
+        out.move_x = move.x;
+        out.move_y = -move.z;
+    }
     s.firing = out.fire;
     s.squid = out.squid;
     s.special = out.special;
-    s.now = s.frame.time;
+    s.now = frame.time;
     {
         std::lock_guard lock(s.shared);
         s.map_visible = out.map.visible;
     }
     s.aim_valid = out.aim;
-    s.aim_direction = out.aim_direction;
-
-    // Turn the game camera towards the aim, once per view (the game reads the pad up to twice a frame).
-    // Positive queue angles turn left and look down; the camera turns 8/3 degrees per queued degree.
-    if (out.aim && s.anchored && s.aim_fresh) {
-        s.aim_fresh = false;
+    s.yaw_delta = s.pitch_delta = 0;
+    if (out.aim && s.anchored && !s.recenter) {
         const Vec3 aim = turn(out.aim_direction, s.world_yaw);
-        const float yaw_error = wrap_angle(yaw_of(aim) - s.game_yaw) / kDegrees;
-        const float pitch_error = (std::clamp(pitch_of(aim), -75 * kDegrees, 60 * kDegrees) - s.game_pitch) / kDegrees;
-        const float k = o.aim_gain / float(rbrew_mouse_camera::kCameraPerMouse);
-        rbrew_mouse_camera::yaw_queue().offer(-yaw_error * k);
-        rbrew_mouse_camera::pitch_queue().offer(-pitch_error * k);
+        s.yaw_delta = -wrap_angle(yaw_of(aim) - s.game_yaw) * o.aim_gain;
+        s.pitch_delta = (std::clamp(pitch_of(aim), -75 * kDegrees, 60 * kDegrees) - s.game_pitch) * o.aim_gain;
     }
     return true;
 }
 
+bool aim_active() {
+    return state().aim_valid;
+}
+
+float take_yaw() {
+    return std::exchange(state().yaw_delta, 0.0f);
+}
+
+float take_pitch() {
+    return std::exchange(state().pitch_delta, 0.0f);
+}
+
 bool view(const float player[3], const float focus[3], const float game_pos[3], const float game_at[3], float pos[3],
-          float at[3], float up[3]) {
+          float at[3], float up[3], float aspect, float fovy) {
+    if (!enabled()) return false;
     State& s = state();
-    if (!enabled() || !s.frame_valid || !s.frame.head.valid) return false;
+    if (!s.frame_valid) return false;
     const Frame& f = s.frame;
     const Options o = options();
-    const Vec3 game_forward = normalized(to_vec(game_at) - to_vec(game_pos));
+    const Vec3 delta = to_vec(game_at) - to_vec(game_pos);
+    const float distance = length(delta);
+    if (!(distance > 1e-4f) || !std::isfinite(distance) || !std::isfinite(player[0]) || !std::isfinite(player[1]) ||
+        !std::isfinite(player[2]))
+        return false;
+    const Vec3 game_forward = delta * (1.0f / distance);
     s.game_yaw = yaw_of(game_forward);
     s.game_pitch = pitch_of(game_forward);
-    s.aim_fresh = true;
     if (s.recenter || !s.anchored) {
         // The head looks where the game camera looks; the play area centre is under the head.
         s.world_yaw = wrap_angle(s.game_yaw - yaw_of(f.head.forward()));
         s.centre = f.head.position;
+        s.body.recenter(f.head.position.y);
         s.recenter = false;
         s.anchored = true;
         RBREW_LOG_INFO("vr", "first person anchored, world yaw %.1f", s.world_yaw / kDegrees);
@@ -233,20 +270,20 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     up[0] = head_up.x, up[1] = head_up.y, up[2] = head_up.z;
 
     std::lock_guard lock(s.shared);
-    s.rendered_head = f.head;
-    s.rendered_sampled = f.sampled;
-    s.rendered_aspect = s.aspect;
-    s.rendered = true;
+    s.rendered = {f.head, turn(game_forward, -s.world_yaw), aspect, std::clamp(fovy, 20.0f, 120.0f), s.aim_valid};
+    s.in_first_person.store(true, std::memory_order_release);
     return true;
 }
 
-bool rendered_head(Pose& head, double& sampled, float& aspect) {
+bool view_active() {
+    return state().in_first_person.load(std::memory_order_acquire);
+}
+
+bool rendered_view(RenderedView& view) {
     State& s = state();
     std::lock_guard lock(s.shared);
-    if (!s.rendered) return false;
-    head = s.rendered_head;
-    sampled = s.rendered_sampled;
-    aspect = s.rendered_aspect;
+    if (!s.rendered.head.valid) return false;
+    view = s.rendered;
     return true;
 }
 
@@ -275,6 +312,7 @@ struct Probes {
     GaugeProbe ink{{40, 5, true}}, special{{30, 10, false}};
     std::vector<float> values;
     bool low = false, ready = false;
+    double next_sample = 0;
     double last_empty_pulse = -1e9;
     int ink_field = -1, special_field = -1;
 };
@@ -330,26 +368,31 @@ void setup(Probes& p, const uint8_t* mem, uint32_t player) {
     p.special.force(field_from_env(p, "RBREW_VR_SPECIAL_FIELD"));
     p.ink_field = p.special_field = -1;
     p.low = p.ready = false;
+    p.next_sample = 0;
 }
 } // namespace
 
 void player_update(uint8_t* mem, uint32_t player) {
-    if (!enabled() || !mem || !rbrew_memory_accessible(mem, player, kPlayerBytes)) return;
+    if (!view_active() || !mem || !rbrew_memory_accessible(mem, player, kPlayerBytes)) return;
     State& s = state();
     static Probes p;
     if (player != p.player) setup(p, mem, player);
+    if (s.now < p.next_sample) return;
+    p.next_sample = s.now + 1.0 / 30.0;
     for (uint32_t i = 0; i < kPlayerFields; ++i) p.values[i] = gx2env::rf(mem, player + i * 4);
     for (size_t c = 0; c < p.slots.size(); ++c) {
         const uint32_t target = gx2env::r32(mem, player + p.slots[c]);
         float* out = p.values.data() + kPlayerFields + c * kChildFields;
-        if (target != p.targets[c] || !rbrew_memory_accessible(mem, target, kChildBytes)) {
+        const bool accessible = target >= gx2env::kHeapBase && target <= gx2env::kHeapEnd - kChildBytes &&
+                                rbrew_memory_accessible(mem, target, kChildBytes);
+        if (target != p.targets[c] || !accessible) {
             // Another object now: its fields start over.
             for (uint32_t i = 0; i < kChildFields; ++i) {
                 p.ink.forget(kPlayerFields + c * kChildFields + i);
                 p.special.forget(kPlayerFields + c * kChildFields + i);
                 out[i] = 0.0f;
             }
-            p.targets[c] = rbrew_memory_accessible(mem, target, kChildBytes) ? target : 0;
+            p.targets[c] = accessible ? target : 0;
             if (!p.targets[c]) continue;
         }
         for (uint32_t i = 0; i < kChildFields; ++i) out[i] = gx2env::rf(mem, target + i * 4);
@@ -364,14 +407,14 @@ void player_update(uint8_t* mem, uint32_t player) {
     p.special.sample(p.values.data(), firing ? Expect::Rises : s.special ? Expect::Any : Expect::Holds);
 
     if (p.ink.found() >= 0 && p.ink.found() != p.ink_field) {
-        p.ink_field = p.ink.found();
-        RBREW_LOG_INFO("vr", "ink tank at player %s (RBREW_VR_INK_FIELD)", field_name(p, p.ink_field).c_str());
+        RBREW_LOG_INFO("vr", "ink tank at player %s (RBREW_VR_INK_FIELD)", field_name(p, p.ink.found()).c_str());
     }
     if (p.special.found() >= 0 && p.special.found() != p.special_field) {
-        p.special_field = p.special.found();
         RBREW_LOG_INFO("vr", "special gauge at player %s (RBREW_VR_SPECIAL_FIELD)",
-                       field_name(p, p.special_field).c_str());
+                       field_name(p, p.special.found()).c_str());
     }
+    p.ink_field = p.ink.found();
+    p.special_field = p.special.found();
 
     float ink = -1;
     if (p.ink_field >= 0) {

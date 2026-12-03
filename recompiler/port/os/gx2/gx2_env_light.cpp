@@ -1027,6 +1027,7 @@ void frame(uint8_t* mem, uint64_t swap_count) {
     camera.mem = mem;
     camera.swap_count = swap_count;
     camera.world_frames = world_frames;
+    camera.scene_id = scene_id;
     camera.camera_scene = camera_scene || rbrew_camtrace::active();
     camera.shaders_on = on;
     camera.world = world;

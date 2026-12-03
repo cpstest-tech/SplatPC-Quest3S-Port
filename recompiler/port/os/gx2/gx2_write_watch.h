@@ -27,6 +27,8 @@ struct Gx2WriteRange {
 // page-protection tracker (runtime/guest_write_tracker.h) for large ranges.
 uint64_t gx2_write_generation(const uint8_t* mem, uint32_t addr, uint32_t size);
 void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count);
+// Same query, tracking ranges smaller than the default threshold (e.g. read-only shader code).
+void gx2_write_generations_tracked(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count);
 uint64_t gx2_write_query_count(); // diagnostic: actual platform write-watch calls
 // Render thread, before running a batch it took from the queue: pages already
 // collected during this batch are answered from history, without asking the

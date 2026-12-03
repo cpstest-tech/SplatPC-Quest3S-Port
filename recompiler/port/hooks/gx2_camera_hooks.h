@@ -77,6 +77,7 @@ struct CameraFrameContext {
     uint8_t* mem = nullptr;
     uint64_t swap_count = 0;
     uint64_t world_frames = 0;
+    int scene_id = -1;
     bool camera_scene = false;
     bool shaders_on = false;
     bool world = false;

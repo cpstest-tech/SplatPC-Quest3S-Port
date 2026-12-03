@@ -123,7 +123,7 @@ void vpad_apply_motion_policy(uint8_t* mem) {
         const uint32_t frame = rbrew_benchmark::frame.load(std::memory_order_relaxed);
         if (s_last_frame == UINT32_MAX || frame - s_last_frame >= 6) {
             s_last_frame = frame;
-            rbrew_control_defaults::apply_live(mem);
+            rbrew_control_defaults::apply_live(mem, rbrew_vr::view_active());
         }
         return;
     }
@@ -131,7 +131,7 @@ void vpad_apply_motion_policy(uint8_t* mem) {
     auto now = std::chrono::steady_clock::now();
     if (now - s_last_policy > std::chrono::milliseconds(100)) {
         s_last_policy = now;
-        rbrew_control_defaults::apply_live(mem);
+        rbrew_control_defaults::apply_live(mem, rbrew_vr::view_active());
     }
 }
 
@@ -574,7 +574,8 @@ static void VPADRead(CPUState* cpu) {
     bool vr_touched = false;
     uint16_t vr_touch_x = 0, vr_touch_y = 0;
     rbrew_vr::Intent vr;
-    if (rbrew_vr::pad_read(vr)) {
+    const bool vr_input = rbrew_vr::pad_read(vr);
+    if (vr_input) {
         const std::pair<bool, uint32_t> map[] = {
             {vr.fire, VPAD_BUTTON_ZR},
             {vr.squid, VPAD_BUTTON_ZL},
@@ -596,7 +597,6 @@ static void VPADRead(CPUState* cpu) {
             vr_touch_x = uint16_t(std::lround(vr.map.u * 853.0f));
             vr_touch_y = uint16_t(std::lround(vr.map.v * 479.0f));
         }
-        s_mouse_aims = true; // the behind-the-player swing would fight the hand's aim
         player_input = player_input || buttons != 0 || std::fabs(vr.move_x) > 0.5f || std::fabs(vr.move_y) > 0.5f;
     } else {
         gx2xr::Pad xr;
@@ -735,7 +735,7 @@ static void VPADRead(CPUState* cpu) {
     write_float(MEM, buf + 0x14, rx);
     write_float(MEM, buf + 0x18, ry);
 
-    rbrew_camera_follow::set(MEM, s_mouse_aims);
+    rbrew_camera_follow::set(MEM, s_mouse_aims, vr_input);
     vpad_update_motion(MEM, buf, rx, ry, motion_dt >= 0 ? motion_dt : motion_seconds(),
                        has_phys_gyro ? phys_gyro : nullptr, has_phys_accel ? phys_accel : nullptr);
     rbrew_write8(MEM, buf + kVpadSlideVolume, 0xFF);

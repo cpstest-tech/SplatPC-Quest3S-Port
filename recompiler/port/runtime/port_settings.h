@@ -16,7 +16,7 @@ namespace rbrew_settings {
 
 enum Resolution : int { k540p, k720p, k1080p, k1440p, kNative, kResolutionCount };
 #if defined(__ANDROID__)
-inline constexpr Resolution kDefaultResolution = k540p;
+inline constexpr Resolution kDefaultResolution = k720p;
 #else
 inline constexpr Resolution kDefaultResolution = k720p;
 #endif

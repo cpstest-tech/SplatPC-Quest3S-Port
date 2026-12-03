@@ -1147,6 +1147,9 @@ void build_vr_page() {
         dirty |= ImGui::Checkbox("Square view (sharper: no pixels outside the lenses)", &o.square_view);
         ImGui::TextDisabled("Experimental. Turn it off if the picture looks stretched.");
         dirty |= ImGui::SliderFloat("Your eye height", &o.user_eye, 1.0f, 2.0f, "%.2f m");
+        dirty |= ImGui::Checkbox("Spatial upscaling (up to 1.5x)", &o.upscale);
+        dirty |= ImGui::Checkbox("Smooth jagged edges", &o.antialias);
+        ImGui::SetItemTooltip("Softens edges during upscaling and enables smoothing on supported headsets.");
     }
     auto settings = rs::get();
     int resolution = settings.resolution;

@@ -315,6 +315,7 @@ void gx2r::end_rendering() {
     }
     vkCmdEndRendering(cb);
     s_rendering = false;
+    ++S.render_pass_write_gen;
     gx2vk::note_gpu_write();
 }
 
@@ -699,16 +700,18 @@ struct LastSampler {
     VkSampler sampler = VK_NULL_HANDLE;
     bool shadow = false, integer = false;
 };
-std::array<LastSampler, 64> s_sampler_mru{};
+std::array<LastSampler, 256> s_sampler_mru{};
 } // namespace
 VkSampler gx2r::tex_object_sampler(const TexParams& p, bool shadow, bool integer) {
     uint32_t bias_bits, min_bits;
     std::memcpy(&bias_bits, &p.lod_bias, 4);
     std::memcpy(&min_bits, &p.min_lod, 4);
-    uint32_t h = p.min_filter * 2654435761u ^ p.mag_filter * 2246822519u ^ (p.wrap_s << 6) ^ (p.wrap_t << 12) ^
-                 (p.max_level << 3) ^ bias_bits ^ (min_bits << 1) ^ (uint32_t(shadow) << 18) ^
+    uint32_t h = p.min_filter * 2654435761u ^ p.mag_filter * 2246822519u ^ p.wrap_s ^ (p.wrap_t << 3) ^
+                 (p.wrap_r << 6) ^ (p.max_level << 9) ^ bias_bits ^ (min_bits << 1) ^ (uint32_t(shadow) << 18) ^
                  (uint32_t(integer) << 19);
     h ^= h >> 16;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
     auto& slot = s_sampler_mru[h & (s_sampler_mru.size() - 1)];
     if (slot.sampler && slot.shadow == shadow && slot.integer == integer && slot.params == p) return slot.sampler;
     VkSamplerCreateInfo info;
@@ -866,11 +869,13 @@ struct Program {
     bool valid = false;
     struct UfBlockSlot {
         std::string bytes;
+        uint64_t hash = 0;
         gx2vk::Span span;
         uint64_t reserved_serial = 0;
     };
-    std::array<std::array<UfBlockSlot, 4>, 2> ufblock_slots{};
+    std::array<std::array<UfBlockSlot, 8>, 2> ufblock_slots{};
     std::array<uint8_t, 2> ufblock_mru{}, ufblock_next{};
+    std::array<bool, 2> remapped_dense{};
     std::string ufblock_scratch[2]; // reusable packing storage; never GPU-resident
     uint64_t warm_key = 0;          // an exact program key that links to this program (boot warm-up)
 };
@@ -1046,6 +1051,17 @@ bool create_program_layouts(Program& p, bool allow_push = true) {
         const auto& vk = p.info[stage].vk;
         const VkShaderStageFlags flags = stage == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
         p.live_banks[stage] = p.live_textures[stage] = p.tex_scale_mask[stage] = 0;
+        bool dense = p.info[stage].uniform_mode == 1 && vk.offset_remapped >= 0;
+        if (dense) {
+            const auto& remapped = p.info[stage].remapped;
+            for (size_t i = 0; i < remapped.size(); ++i) {
+                if (remapped[i].mapped_index != i) {
+                    dense = false;
+                    break;
+                }
+            }
+        }
+        p.remapped_dense[stage] = dense;
         for (unsigned b = 0; b < 16; ++b)
             if (vk.uniform_buffer_bindings[b] >= 0) p.live_banks[stage] |= 1u << b;
         for (unsigned t = 0; t < 18; ++t) {
@@ -1975,11 +1991,14 @@ std::unordered_map<uint64_t, ExactReads> s_exact_reads;
 // and any newer write still compare every byte. Read masks only grow through
 // emplace; their count invalidates a key computed before a mask was discovered.
 struct ExactKeyInputs {
-    std::array<uint32_t, kExactKeyRegisterCount> words{};
-    std::array<uint32_t, 36> texture_bits{};
     uint64_t fetch_hash = 0;
     uint32_t rect = 0, points = 0, vs_attribs = 0;
-    bool operator==(const ExactKeyInputs&) const = default;
+    std::array<uint32_t, kExactKeyRegisterCount> words{};
+    std::array<uint32_t, 36> texture_bits{};
+    bool operator==(const ExactKeyInputs& o) const noexcept {
+        return fetch_hash == o.fetch_hash && vs_attribs == o.vs_attribs && rect == o.rect && points == o.points &&
+               words == o.words && texture_bits == o.texture_bits;
+    }
 };
 struct ExactKeyMemo {
     ExactKeyInputs inputs;
@@ -1989,6 +2008,7 @@ struct ExactKeyMemo {
     const uint8_t* vs_at = nullptr;
     const uint8_t* ps_at = nullptr; // guest bytes those generations describe
     size_t masks = 0;
+    uint64_t slot_hash = 0;
     uint64_t key = 0, base = 0, canon = 0;
     bool valid = false;
     // A generation describes writes to one guest range only. Pages collected
@@ -2009,16 +2029,20 @@ struct ExactKeyMemo {
         proven_at = live; // the bytes queried at `written` are identical
         return true;
     }
-    bool matches(const ExactKeyInputs& current, const uint8_t* vertex, size_t vertex_size, uint64_t vertex_written,
-                 const uint8_t* pixel, size_t pixel_size, uint64_t pixel_written, uint64_t current_batch) {
-        return valid && masks == s_exact_reads.size() && inputs == current &&
+    bool matches(uint64_t hash, const ExactKeyInputs& current, const uint8_t* vertex, size_t vertex_size,
+                 uint64_t vertex_written, const uint8_t* pixel, size_t pixel_size, uint64_t pixel_written,
+                 uint64_t current_batch) {
+        return valid && slot_hash == hash && vs.size() == vertex_size && ps.size() == pixel_size &&
+               masks == s_exact_reads.size() && inputs == current &&
                same_code(vs, vs_written, vs_batch, vs_at, vertex, vertex_size, vertex_written, current_batch) &&
                same_code(ps, ps_written, ps_batch, ps_at, pixel, pixel_size, pixel_written, current_batch);
     }
     // Generations must be queried before the bytes are read (gx2_write_watch.h).
-    void capture(const ExactKeyInputs& current, const uint8_t* vertex, size_t vertex_size, uint64_t vertex_written,
-                 const uint8_t* pixel, size_t pixel_size, uint64_t pixel_written, uint64_t current_batch) {
+    void capture(uint64_t hash, const ExactKeyInputs& current, const uint8_t* vertex, size_t vertex_size,
+                 uint64_t vertex_written, const uint8_t* pixel, size_t pixel_size, uint64_t pixel_written,
+                 uint64_t current_batch) {
         valid = false;
+        slot_hash = hash;
         vs.assign(vertex, vertex + vertex_size);
         ps.assign(pixel, pixel + pixel_size);
         vs_written = vertex_written;
@@ -2037,18 +2061,21 @@ struct ExactKeyMemo {
 // Recent combinations each keep a slot, chosen by a hash of the program
 // ranges and every key input; a hit still compares all of them and every
 // code byte, exactly as the single memo did. A slot collision only recomputes.
-constexpr size_t kExactKeyMemoSlots = 1024;
+constexpr size_t kExactKeyMemoSlots = 2048;
 std::vector<ExactKeyMemo> s_exact_key_memos;
 ExactKeyMemo* s_last_exact_key_memo = nullptr; // previous draw's slot: consecutive draws often repeat it
-ExactKeyMemo& exact_key_memo_slot(const ExactKeyInputs& in, const GX2ShaderProgram& vs, const GX2ShaderProgram& ps) {
-    if (s_exact_key_memos.empty()) s_exact_key_memos.resize(kExactKeyMemoSlots);
+uint64_t exact_key_memo_hash(const ExactKeyInputs& in, const GX2ShaderProgram& vs, const GX2ShaderProgram& ps) {
     KeyHash h;
     const uint32_t ranges[] = {vs.address, vs.size, ps.address, ps.size, in.rect, in.points, in.vs_attribs};
     h.add(ranges, sizeof(ranges));
     h.add(in.words.data(), sizeof(in.words));
     h.add(in.texture_bits.data(), sizeof(in.texture_bits));
     h.add(&in.fetch_hash, sizeof(in.fetch_hash));
-    return s_exact_key_memos[h.finish() & (kExactKeyMemoSlots - 1)];
+    return h.finish();
+}
+ExactKeyMemo& exact_key_memo_slot(uint64_t hash) {
+    if (s_exact_key_memos.empty()) s_exact_key_memos.resize(kExactKeyMemoSlots);
+    return s_exact_key_memos[hash & (kExactKeyMemoSlots - 1)];
 }
 
 // Canonical translation identity: the exact key's inputs reduced via
@@ -2280,18 +2307,20 @@ Program* resolve_active_program(uint8_t* mem) {
         Gx2WriteRange code[2] = {{vs_program.address, vs_program.size}, {ps_program.address, ps_program.size}};
         ExactKeyMemo* memo_slot = nullptr;
         bool memo_hit = false;
+        uint64_t memo_hash = 0;
         if (memo) {
-            gx2_write_generations(mem, code, 2);
+            gx2_write_generations_tracked(mem, code, 2);
+            memo_hash = exact_key_memo_hash(inputs, vs_program, ps_program);
             auto hit = [&](ExactKeyMemo& m) {
-                return m.matches(inputs, mem + vs_program.address, vs_program.size, code[0].generation,
+                return m.matches(memo_hash, inputs, mem + vs_program.address, vs_program.size, code[0].generation,
                                  mem + ps_program.address, ps_program.size, code[1].generation, current_batch);
             };
-            // The previous slot is tried before hashing; either way every input is compared.
+            // The previous slot is tried before looking up the hashed slot; either way every input is compared.
             if (s_last_exact_key_memo && hit(*s_last_exact_key_memo)) {
                 memo_slot = s_last_exact_key_memo;
                 memo_hit = true;
             } else {
-                memo_slot = &exact_key_memo_slot(inputs, vs_program, ps_program);
+                memo_slot = &exact_key_memo_slot(memo_hash);
                 memo_hit = hit(*memo_slot);
             }
             s_last_exact_key_memo = memo_slot;
@@ -2305,7 +2334,7 @@ Program* resolve_active_program(uint8_t* mem) {
 #endif
         } else {
             if (memo)
-                memo_slot->capture(inputs, mem + vs_program.address, vs_program.size, code[0].generation,
+                memo_slot->capture(memo_hash, inputs, mem + vs_program.address, vs_program.size, code[0].generation,
                                    mem + ps_program.address, ps_program.size, code[1].generation, current_batch);
             const uint8_t* vs_bytes = memo ? memo_slot->vs.data() : mem + vs_program.address;
             const uint8_t* ps_bytes = memo ? memo_slot->ps.data() : mem + ps_program.address;
@@ -3565,7 +3594,7 @@ struct UboMru {
     UniformKey key{};
     CachedUniform* entry = nullptr;
 };
-std::array<UboMru, 64> s_ubo_mru{};
+std::array<UboMru, 256> s_ubo_mru{};
 // RBREW_UNIFORM_CACHE=0: ignore write-watch generations for uniform blocks and
 // compare guest bytes on every bind (the pre-cache behaviour).
 bool uniform_cache_enabled() {
@@ -3950,17 +3979,29 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
     if (vk.uniform_vars_binding >= 0) {
         auto& block = prog.ufblock_scratch[stage];
         const size_t block_size = std::max<uint32_t>(vk.uniform_block_bytes, 16);
-        const size_t reg_copy_bytes =
-            (info.uniform_mode == 2 && vk.offset_registers == 0) ? size_t(std::min(vk.register_vec4s, 256)) * 16 : 0;
-        if (reg_copy_bytes >= block_size)
-            block.resize(block_size);
-        else
-            block.assign(block_size, '\0');
+        block.resize(block_size);
+        const size_t remapped_bytes = info.remapped.size() * 16;
+        const size_t reg_copy_bytes = (info.uniform_mode == 2 && vk.offset_registers >= 0 && vk.register_vec4s > 0)
+                                          ? size_t(std::min(vk.register_vec4s, 256)) * 16
+                                          : 0;
+        const size_t reg_off = size_t(std::max(vk.offset_registers, 0));
+        auto zero_outside = [&](size_t skip_off, size_t skip_len) {
+            if (skip_off) std::memset(block.data(), 0, skip_off);
+            const size_t skip_end = skip_off + skip_len;
+            if (skip_end < block_size) std::memset(block.data() + skip_end, 0, block_size - skip_end);
+        };
+        if (reg_copy_bytes && reg_off <= block_size && reg_copy_bytes <= block_size - reg_off) {
+            zero_outside(reg_off, reg_copy_bytes);
+        } else if (prog.remapped_dense[stage] && vk.offset_remapped >= 0 && size_t(vk.offset_remapped) <= block_size &&
+                   remapped_bytes <= block_size - size_t(vk.offset_remapped)) {
+            zero_outside(size_t(vk.offset_remapped), remapped_bytes);
+        } else {
+            std::memset(block.data(), 0, block_size);
+        }
         auto put = [&](int32_t offset, const void* data, size_t bytes) {
             if (offset >= 0 && size_t(offset) + bytes <= block.size()) std::memcpy(block.data() + offset, data, bytes);
         };
         if (info.uniform_mode == 1 && vk.offset_remapped >= 0) {
-            const size_t remapped_bytes = info.remapped.size() * 16;
             // Zero-filled holes and the complete-range check match the old
             // temporary vector plus put(). Pack directly into the final block.
             if (size_t(vk.offset_remapped) <= block.size() &&
@@ -3976,7 +4017,10 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
                     else if (!entry.is_register && entry.bank < 16) {
                         const auto& source = S.uniform_blocks[stage][entry.bank];
                         const uint64_t offset = uint64_t(entry.index) * 16;
-                        if (!source.address || offset + 16 > source.size) continue;
+                        if (!source.address || offset + 16 > source.size) {
+                            if (prog.remapped_dense[stage]) std::memset(dst, 0, 16);
+                            continue;
+                        }
                         std::memcpy(dst, mem + source.address + uint32_t(offset), 16);
                         if (material) {
                             if (!material_checked[entry.bank]) {
@@ -4079,14 +4123,25 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
         else if (gx2interp::capturing())
             gx2interp::record_uf(stage, block.data(), block.size());
         const uint64_t serial = gx2vk::recording_serial();
+        uint64_t block_hash = 0xcbf29ce484222325ull ^ block_size;
+        {
+            const uint8_t* p = reinterpret_cast<const uint8_t*>(block.data());
+            size_t i = 0;
+            for (; i + 8 <= block_size; i += 8) {
+                uint64_t word;
+                std::memcpy(&word, p + i, 8);
+                block_hash = (block_hash ^ word) * 0x9e3779b97f4a7c15ull;
+            }
+            for (; i < block_size; ++i) block_hash = (block_hash ^ p[i]) * 0x100000001b3ull;
+        }
         auto& slots = prog.ufblock_slots[stage];
         int hit_slot = -1;
         const uint8_t mru_idx = prog.ufblock_mru[stage];
-        if (slots[mru_idx].bytes == block) {
+        if (slots[mru_idx].hash == block_hash && slots[mru_idx].bytes == block) {
             hit_slot = int(mru_idx);
         } else {
             for (unsigned s_idx = 0; s_idx < slots.size(); ++s_idx) {
-                if (s_idx != mru_idx && slots[s_idx].bytes == block) {
+                if (s_idx != mru_idx && slots[s_idx].hash == block_hash && slots[s_idx].bytes == block) {
                     hit_slot = int(s_idx);
                     prog.ufblock_mru[stage] = uint8_t(s_idx);
                     break;
@@ -4108,13 +4163,14 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
         } else {
             ++C.uniform_uploads;
             const uint8_t dst_idx = prog.ufblock_next[stage];
-            prog.ufblock_next[stage] = uint8_t((dst_idx + 1) & 3);
+            prog.ufblock_next[stage] = uint8_t((dst_idx + 1) & (slots.size() - 1));
             prog.ufblock_mru[stage] = dst_idx;
             auto& slot = slots[dst_idx];
             slot.span = gx2vk::upload(block_size, ubo_align);
             if (!slot.span.data) return false;
             std::memcpy(slot.span.data, block.data(), block_size);
             slot.bytes.swap(block);
+            slot.hash = block_hash;
             slot.reserved_serial = serial;
             span = slot.span;
         }
@@ -4204,8 +4260,11 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
 #endif
                     S.ubo_binding_points[gl_binding] = memo.span;
                 } else {
+                    const uint32_t ubo_addr = uint32_t(key.range >> 32);
+                    const uint32_t ubo_size = uint32_t(key.range);
                     const size_t ubo_slot =
-                        (key.range ^ (key.range >> 19) ^ (uint64_t(key.bytes) << 7)) & (s_ubo_mru.size() - 1);
+                        ((ubo_addr >> 8) ^ (ubo_addr >> 16) ^ (ubo_addr >> 4) ^ (ubo_size >> 4) ^ (key.bytes >> 4)) &
+                        (s_ubo_mru.size() - 1);
                     CachedUniform* cached = nullptr;
                     if (memo.entry && memo.key == key) {
                         cached = memo.entry;
@@ -4699,17 +4758,27 @@ bool apply_dynamic_state(VkCommandBuffer cb, VkPrimitiveTopology topology, bool 
     // viewport; LOWER_LEFT (guest h < 0) = positive height.
     if (g.viewport[2] <= 0 || g.viewport[3] <= 0) return false;
     const auto scale = framebuffer_coordinate_scale();
+    const auto hud = gx2weather::vr_hud_scale();
+    const float hud_x = (1.0f - hud[0]) * float(area.extent.width) * 0.5f;
+    const float hud_y = (1.0f - hud[1]) * float(area.extent.height) * 0.5f;
+    const std::array<float, 2> hud_offset{hud_x, hud_y};
     static int32_t s_last_vp_rect[4]{};
     static double s_last_vp_depth[2]{};
     static std::array<float, 2> s_last_vp_scale{};
     static bool s_last_vp_upper = false;
     static bool s_last_vp_sky = false;
+    static std::array<float, 2> s_last_hud{}, s_last_hud_offset{};
+    const bool hud_changed = hud != s_last_hud || hud_offset != s_last_hud_offset;
 
     const bool vp_upper = (g.clip_origin == wire::UPPER_LEFT);
-    if (!s_dyn.viewport_valid || atmosphere_sky || s_last_vp_sky ||
+    if (!s_dyn.viewport_valid || atmosphere_sky || s_last_vp_sky || hud_changed ||
         !std::equal(g.viewport, g.viewport + 4, s_last_vp_rect) || g.depth_range[0] != s_last_vp_depth[0] ||
         g.depth_range[1] != s_last_vp_depth[1] || vp_upper != s_last_vp_upper || scale != s_last_vp_scale) {
         VkViewport vp = resolution_viewport(g.viewport, vp_upper, g.depth_range, scale);
+        vp.x = hud_x + vp.x * hud[0];
+        vp.y = hud_y + vp.y * hud[1];
+        vp.width *= hud[0];
+        vp.height *= hud[1];
         if (atmosphere_sky) vp.minDepth = vp.maxDepth = 1.f;
         if (!s_dyn.viewport_valid || std::memcmp(&vp, &s_dyn.viewport, sizeof(vp)) != 0) {
             vkCmdSetViewport(cb, 0, 1, &vp);
@@ -4729,13 +4798,13 @@ bool apply_dynamic_state(VkCommandBuffer cb, VkPrimitiveTopology topology, bool 
     static std::array<float, 2> s_last_sc_scale{};
     static bool s_last_sc_test = false;
 
-    if (!s_dyn.scissor_valid || g.scissor_test != s_last_sc_test ||
+    if (!s_dyn.scissor_valid || g.scissor_test != s_last_sc_test || hud_changed ||
         (g.scissor_test && !std::equal(g.scissor, g.scissor + 4, s_last_sc_rect)) ||
         area.extent.width != s_last_sc_area.width || area.extent.height != s_last_sc_area.height ||
         scale != s_last_sc_scale) {
         VkRect2D sc = area;
         if (g.scissor_test) {
-            sc = resolution_scissor(g.scissor, area.extent, scale);
+            sc = resolution_scissor(g.scissor, area.extent, {scale[0] * hud[0], scale[1] * hud[1]}, hud_offset);
             if (!sc.extent.width || !sc.extent.height) return false;
         }
         if (!s_dyn.scissor_valid || std::memcmp(&sc, &s_dyn.scissor, sizeof(sc)) != 0) {
@@ -4748,6 +4817,8 @@ bool apply_dynamic_state(VkCommandBuffer cb, VkPrimitiveTopology topology, bool 
         s_last_sc_area = area.extent;
         s_last_sc_scale = scale;
     }
+    s_last_hud = hud;
+    s_last_hud_offset = hud_offset;
     const VkCullModeFlags cull = !g.cull                      ? VK_CULL_MODE_NONE
                                  : g.cull_face == wire::FRONT ? VK_CULL_MODE_FRONT_BIT
                                  : g.cull_face == wire::BACK  ? VK_CULL_MODE_BACK_BIT
@@ -5604,7 +5675,12 @@ bool issue_draw(uint8_t* mem, uint32_t prim, uint32_t count, uint32_t first_vert
     // profile). Open queries/segments still suppress it (segment serials).
     static const unsigned submit_every = [] {
         const char* v = std::getenv("RBREW_SUBMIT_EVERY_DRAWS");
-        return v ? unsigned(std::strtoul(v, nullptr, 10)) : 200u;
+#if defined(__ANDROID__)
+        constexpr unsigned kDefaultSubmitEvery = 0u;
+#else
+        constexpr unsigned kDefaultSubmitEvery = 200u;
+#endif
+        return v ? unsigned(std::strtoul(v, nullptr, 10)) : kDefaultSubmitEvery;
     }();
     static unsigned since_submit = 0;
     if (drawn && submit_every && ++since_submit >= submit_every && !s_query_segment && s_open_queries.empty()) {
@@ -6237,23 +6313,21 @@ bool gx2_render_vk_finish() {
     if (!gx2vk::ready()) return false;
     end_rendering();
     // GX2DrawDone (Gambit calls it at every frame end) waited for the GPU to
-    // go idle, and the game with it. The guest only reads GPU results back
-    // through stream-out exports (published here), occlusion queries (their
-    // reads wait for their own completion) and readbacks (synchronous), and
-    // the GPU reads uploaded copies, not guest buffers the game may reuse.
-    // Without pending exports the work is submitted and the call returns.
-    // Only in the 120 FPS mode, where that wait also held the game behind
-    // the in-between frame's GPU work; the normal mode showed no gain.
+    // go idle, and the game with it. Keep at most one previous submission in
+    // flight when no stream-out exports are pending, so CPU and GPU overlap.
     // RBREW_DRAWDONE_GPU_WAIT=1 always waits for the GPU (old behaviour).
     static const bool always_wait = [] {
         const char* v = std::getenv("RBREW_DRAWDONE_GPU_WAIT");
         return v && v[0] == '1';
     }();
-    if (!always_wait && gx2interp::mode_enabled() && !s_streamout_batch.pending_count) {
-        gx2vk::submit(false);
+    static uint64_t s_prev_finish_serial = 0;
+    if (!always_wait && !s_streamout_batch.pending_count) {
+        if (s_prev_finish_serial > gx2vk::known_completed_serial()) gx2vk::wait_serial(s_prev_finish_serial);
+        s_prev_finish_serial = gx2vk::submit(false);
         gx2_render_query_poll();
         return true;
     }
+    s_prev_finish_serial = 0;
     const bool ok = gx2vk::finish();
     // GX2DrawDone: the guest may read exported data now (GPU already idle).
     if (ok && s_streamout_batch.pending_count) flush_streamouts(s_last_mem);

@@ -9,6 +9,7 @@
 // =============================================================================
 
 #include <stdint.h>
+#include <float.h>
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -627,6 +628,13 @@ static inline void rbrew_psq_store_float(uint8_t* __restrict mem, uint32_t ea, d
         rbrew_write_f32(mem, ea, v);
 }
 
+static inline float rbrew_truncate_single(double v) {
+    if (isnan(v) || isinf(v)) return float(v);
+    float f = float(v);
+    if (isinf(f) || fabs(double(f)) > fabs(v)) f = nextafterf(f, 0.0f);
+    return f;
+}
+
 // Generated instruction words are constant: decode once at compile time.
 // The (cpu, mem) form is what generated code calls; the arena base is passed
 // explicitly so host compilers can keep guest registers in host registers
@@ -690,50 +698,174 @@ template <uint32_t w> static inline void rbrew_ps_constant(CPUState* cpu, uint8_
         if constexpr (update) cpu->r[a] = ea;
         return;
     } else if constexpr (op == 4) {
-        constexpr uint32_t b = (w >> 11) & 31, c = (w >> 6) & 31, xo = (w >> 1) & 31;
+        constexpr uint32_t b = (w >> 11) & 31, c = (w >> 6) & 31, xo = (w >> 1) & 31, xo6 = (w >> 1) & 63,
+                           xo10 = (w >> 1) & 1023;
+        if constexpr (xo6 == 6 || xo6 == 7 || xo6 == 38 || xo6 == 39) {
+            constexpr bool load = (xo6 & 1u) == 0, update = xo6 >= 38, single = (w >> 10) & 1;
+            const uint32_t gqr = cpu->gqr[(w >> 7) & 7];
+            const uint32_t type = (gqr >> (load ? 16 : 0)) & 7;
+            const uint32_t scale = (gqr >> (load ? 24 : 8)) & 0x3F;
+            const uint32_t ea = (update || a ? cpu->r[a] : 0u) + cpu->r[b];
+            if constexpr (load) {
+                const double factor = type == 0 ? 1.0 : rbrew_psq_factor(scale, false);
+                switch (type) {
+                case 0:
+                    cpu->f[d] = rbrew_read_f32(mem, ea);
+                    cpu->ps1[d] = single ? 1.0 : rbrew_read_f32(mem, ea + 4);
+                    break;
+                case 4:
+                    cpu->f[d] = double(rbrew_read8(mem, ea)) * factor;
+                    cpu->ps1[d] = single ? 1.0 : double(rbrew_read8(mem, ea + 1)) * factor;
+                    break;
+                case 5:
+                    cpu->f[d] = double(rbrew_read16(mem, ea)) * factor;
+                    cpu->ps1[d] = single ? 1.0 : double(rbrew_read16(mem, ea + 2)) * factor;
+                    break;
+                case 6:
+                    cpu->f[d] = double(int8_t(rbrew_read8(mem, ea))) * factor;
+                    cpu->ps1[d] = single ? 1.0 : double(int8_t(rbrew_read8(mem, ea + 1))) * factor;
+                    break;
+                case 7:
+                    cpu->f[d] = double(int16_t(rbrew_read16(mem, ea))) * factor;
+                    cpu->ps1[d] = single ? 1.0 : double(int16_t(rbrew_read16(mem, ea + 2))) * factor;
+                    break;
+                default: return rbrew_ps_mem(cpu, mem, w);
+                }
+            } else {
+                if (type != 0 && type < 4) return rbrew_ps_mem(cpu, mem, w);
+                const double factor = type == 0 ? 1.0 : rbrew_psq_factor(scale, true);
+                auto store_one = [&](uint32_t address, double value) {
+                    switch (type) {
+                    case 0: rbrew_psq_store_float(mem, address, value); break;
+                    case 4: rbrew_psq_store_int(mem, address, value, factor, 0, 255, false); break;
+                    case 5: rbrew_psq_store_int(mem, address, value, factor, 0, 65535, true); break;
+                    case 6: rbrew_psq_store_int(mem, address, value, factor, -128, 127, false); break;
+                    case 7: rbrew_psq_store_int(mem, address, value, factor, -32768, 32767, true); break;
+                    default: break;
+                    }
+                };
+                store_one(ea, cpu->f[d]);
+                if constexpr (!single) {
+                    if (type == 0)
+                        store_one(ea + 4, cpu->ps1[d]);
+                    else
+                        store_one(ea + ((type & 1) ? 2u : 1u), cpu->ps1[d]);
+                }
+            }
+            if constexpr (update) cpu->r[a] = ea;
+            return;
+        }
         const double a0 = cpu->f[a], a1 = cpu->ps1[a], b0 = cpu->f[b], b1 = cpu->ps1[b];
         const double c0 = cpu->f[c], c1 = cpu->ps1[c];
-        double p0, p1;
-        if constexpr (xo == 10) {
-            p0 = a0 + b1;
-            p1 = c1;
-        } else if constexpr (xo == 11) {
-            p0 = c0;
-            p1 = a0 + b1;
-        } else if constexpr (xo == 12) {
-            p0 = a0 * c0;
-            p1 = a1 * c0;
-        } else if constexpr (xo == 13) {
-            p0 = a0 * c1;
-            p1 = a1 * c1;
-        } else if constexpr (xo == 14) {
-            p0 = fma(a0, c0, b0);
-            p1 = fma(a1, c0, b1);
-        } else if constexpr (xo == 15) {
-            p0 = fma(a0, c1, b0);
-            p1 = fma(a1, c1, b1);
-        } else if constexpr (xo == 20) {
-            p0 = a0 - b0;
-            p1 = a1 - b1;
-        } else if constexpr (xo == 21) {
-            p0 = a0 + b0;
-            p1 = a1 + b1;
-        } else if constexpr (xo == 25) {
-            p0 = a0 * c0;
-            p1 = a1 * c1;
-        } else if constexpr (xo == 28) {
-            p0 = fma(a0, c0, -b0);
-            p1 = fma(a1, c1, -b1);
-        } else if constexpr (xo == 29) {
-            p0 = fma(a0, c0, b0);
-            p1 = fma(a1, c1, b1);
+        if constexpr (xo == 10 || xo == 11 || xo == 12 || xo == 13 || xo == 14 || xo == 15 || xo == 18 || xo == 20 ||
+                      xo == 21 || xo == 23 || xo == 24 || xo == 25 || xo == 26 || xo == 28 || xo == 29 || xo == 30 ||
+                      xo == 31) {
+            double p0, p1;
+            if constexpr (xo == 10) {
+                p0 = a0 + b1;
+                p1 = c1;
+            } else if constexpr (xo == 11) {
+                p0 = c0;
+                p1 = a0 + b1;
+            } else if constexpr (xo == 12) {
+                p0 = a0 * c0;
+                p1 = a1 * c0;
+            } else if constexpr (xo == 13) {
+                p0 = a0 * c1;
+                p1 = a1 * c1;
+            } else if constexpr (xo == 14) {
+                p0 = fma(a0, c0, b0);
+                p1 = fma(a1, c0, b1);
+            } else if constexpr (xo == 15) {
+                p0 = fma(a0, c1, b0);
+                p1 = fma(a1, c1, b1);
+            } else if constexpr (xo == 18) {
+                p0 = a0 / b0;
+                p1 = a1 / b1;
+            } else if constexpr (xo == 20) {
+                p0 = a0 - b0;
+                p1 = a1 - b1;
+            } else if constexpr (xo == 21) {
+                p0 = a0 + b0;
+                p1 = a1 + b1;
+            } else if constexpr (xo == 23) {
+                cpu->f[d] = a0 >= 0.0 ? c0 : b0;
+                cpu->ps1[d] = a1 >= 0.0 ? c1 : b1;
+                if constexpr (w & 1) cpu->cr[1] = (cpu->fpscr >> 28) & 15;
+                return;
+            } else if constexpr (xo == 24) {
+                p0 = 1.0 / b0;
+                p1 = 1.0 / b1;
+            } else if constexpr (xo == 25) {
+                p0 = a0 * c0;
+                p1 = a1 * c1;
+            } else if constexpr (xo == 26) {
+                p0 = 1.0 / sqrt(b0);
+                p1 = 1.0 / sqrt(b1);
+            } else if constexpr (xo == 28) {
+                p0 = fma(a0, c0, -b0);
+                p1 = fma(a1, c1, -b1);
+            } else if constexpr (xo == 29) {
+                p0 = fma(a0, c0, b0);
+                p1 = fma(a1, c1, b1);
+            } else if constexpr (xo == 30) {
+                cpu->f[d] = -double(rbrew_flush_denormal(float(fma(a0, c0, -b0))));
+                cpu->ps1[d] = -double(rbrew_flush_denormal(float(fma(a1, c1, -b1))));
+                if constexpr (w & 1) cpu->cr[1] = (cpu->fpscr >> 28) & 15;
+                return;
+            } else if constexpr (xo == 31) {
+                cpu->f[d] = -double(rbrew_flush_denormal(float(fma(a0, c0, b0))));
+                cpu->ps1[d] = -double(rbrew_flush_denormal(float(fma(a1, c1, b1))));
+                if constexpr (w & 1) cpu->cr[1] = (cpu->fpscr >> 28) & 15;
+                return;
+            }
+            // ps_sum0 copies slot 1 of frC, ps_sum1 slot 0: moves, never flushed.
+            cpu->f[d] = xo == 11 ? double(float(p0)) : double(rbrew_flush_denormal(float(p0)));
+            cpu->ps1[d] = xo == 10 ? double(float(p1)) : double(rbrew_flush_denormal(float(p1)));
+            if constexpr (w & 1) cpu->cr[1] = (cpu->fpscr >> 28) & 15;
+            return;
+        } else if constexpr (xo10 == 0 || xo10 == 32 || xo10 == 64 || xo10 == 96) {
+            constexpr uint32_t crf = d >> 2;
+            const double lhs = (xo10 >= 64) ? a1 : a0;
+            const double rhs = (xo10 >= 64) ? b1 : b0;
+            const uint32_t cmp = (isnan(lhs) || isnan(rhs)) ? 1u : lhs < rhs ? 8u : lhs > rhs ? 4u : 2u;
+            cpu->cr[crf] = cmp;
+            cpu->fpscr = (cpu->fpscr & ~0xF000u) | (cmp << 12);
+            return;
+        } else if constexpr (xo10 == 72 || xo10 == 40 || xo10 == 264 || xo10 == 136) {
+            uint32_t p0, p1;
+            float f0 = float(b0), f1 = rbrew_truncate_single(b1);
+            memcpy(&p0, &f0, 4);
+            memcpy(&p1, &f1, 4);
+            if constexpr (xo10 == 40) {
+                p0 ^= 0x80000000u;
+                p1 ^= 0x80000000u;
+            } else if constexpr (xo10 == 264) {
+                p0 &= 0x7FFFFFFFu;
+                p1 &= 0x7FFFFFFFu;
+            } else if constexpr (xo10 == 136) {
+                p0 |= 0x80000000u;
+                p1 |= 0x80000000u;
+            }
+            memcpy(&f0, &p0, 4);
+            memcpy(&f1, &p1, 4);
+            cpu->f[d] = double(f0);
+            cpu->ps1[d] = double(f1);
+            if constexpr (w & 1) cpu->cr[1] = (cpu->fpscr >> 28) & 15;
+            return;
+        } else if constexpr (xo10 == 528 || xo10 == 560 || xo10 == 592 || xo10 == 624) {
+            const double first = (xo10 == 528 || xo10 == 560) ? a0 : a1;
+            const double second = (xo10 == 528 || xo10 == 592) ? b0 : b1;
+            uint64_t sb;
+            memcpy(&sb, &second, 8);
+            const uint32_t exponent = uint32_t(sb >> 52) & 0x7FF;
+            const float s = exponent >= 1151 && exponent < 2047 ? FLT_MAX : rbrew_truncate_single(second);
+            cpu->f[d] = double(float(first));
+            cpu->ps1[d] = double(s);
+            if constexpr (w & 1) cpu->cr[1] = (cpu->fpscr >> 28) & 15;
+            return;
         } else
             return rbrew_ps_mem(cpu, mem, w);
-        // ps_sum0 copies slot 1 of frC, ps_sum1 slot 0: moves, never flushed.
-        cpu->f[d] = xo == 11 ? double(float(p0)) : double(rbrew_flush_denormal(float(p0)));
-        cpu->ps1[d] = xo == 10 ? double(float(p1)) : double(rbrew_flush_denormal(float(p1)));
-        if constexpr (w & 1) cpu->cr[1] = (cpu->fpscr >> 28) & 15;
-        return;
     }
     rbrew_ps_mem(cpu, mem, w);
 }

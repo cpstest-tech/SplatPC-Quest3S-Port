@@ -21,6 +21,8 @@
 #include "../../runtime/port_settings.h"
 #include "../../runtime/native_control_defaults.h"
 #include "../../runtime/mod_loader.h"
+#include "../../hooks/vr_first_person.h"
+#include "../../hooks/vr_presentation.h"
 #include <chrono>
 #include <cmath>
 #include <utility>
@@ -1191,6 +1193,8 @@ bool draw_sky(uint8_t* memory, VkCommandBuffer cb, const VkFormat* colors, VkFor
 
 namespace {
 bool s_hud_hidden = false;
+uint64_t s_vr_hud_frame = UINT64_MAX;
+std::array<float, 2> s_vr_hud_scale{1.0f, 1.0f};
 }
 // The view block (VP, view, inverse view, near/far): bank 1 in the plaza,
 // another bank in other scenes (Octo Valley) - the first that decodes.
@@ -1254,10 +1258,19 @@ bool find_camera(uint8_t* memory, Camera& camera, bool allow_hook, bool* from_ho
     return false;
 }
 bool hud_hidden() {
-    if (!s_hud_hidden) return false;
+    if (!s_hud_hidden || rbrew_vr::view_active()) return false;
     const auto& s = gx2r::state();
     return s.framebuffer.colors[0] && s.framebuffer.colors[0]->id == s.scan_tv_source_id;
 }
+std::array<float, 2> vr_hud_scale() {
+    if (s_vr_hud_frame != UINT64_MAX && s_vr_hud_frame == gx2vk::present_count()) {
+        const auto& s = gx2r::state();
+        const auto* target = s.framebuffer.colors[0];
+        if (target && target->id == s.scan_tv_source_id && !s.framebuffer.depth) return s_vr_hud_scale;
+    }
+    return {1.0f, 1.0f};
+}
+
 void observe_draw(uint8_t* memory, uint32_t primitive, uint32_t count) {
     // Cinema mode on its own: it only needs the game's frame structure (the
     // 3D scene, its full-screen composite into the TV image, then the HUD),
@@ -1275,15 +1288,17 @@ void observe_draw(uint8_t* memory, uint32_t primitive, uint32_t count) {
         static uint32_t cine_frame = UINT32_MAX;
         static unsigned depth_draws = 0;
         static bool cinema = false;
+        static bool vr = false;
         static uint32_t found_at = 0; // last frame the scene composite was found
         if (now != cine_frame) {
             cine_frame = now;
             depth_draws = 0;
             s_hud_hidden = false;
-            cinema = any_scene && rbrew_settings::get().cinema_mode && !suppress_cinema;
+            vr = rbrew_vr::view_active();
+            cinema = !vr && any_scene && rbrew_settings::get().cinema_mode && !suppress_cinema;
         }
         const auto* target = s.framebuffer.colors[0];
-        if (cinema && !s_hud_hidden && target) {
+        if ((cinema || vr) && !s_hud_hidden && s_vr_hud_frame != now && target) {
             if (s.framebuffer.depth) ++depth_draws;
             // Looking up at the sky leaves only a few 3D draws: once the
             // composite was found in the last second, 2 are enough.
@@ -1291,7 +1306,15 @@ void observe_draw(uint8_t* memory, uint32_t primitive, uint32_t count) {
                      count == 3 && (primitive & 31u) == 4u && !s.raster.depth_test && !s.raster.blend &&
                      (s.target_masks & 15u) == 15u && !s.raster.viewport[0] && !s.raster.viewport[1] &&
                      s.raster.viewport[2] == int(target->width) && s.raster.viewport[3] == int(target->height)) {
-                s_hud_hidden = true;
+                if (vr) {
+                    rbrew_vr::RenderedView view;
+                    if (rbrew_vr::rendered_view(view)) {
+                        s_vr_hud_frame = now;
+                        s_vr_hud_scale = rbrew_vr::hud_scale(view.aspect, view.fovy);
+                    }
+                } else {
+                    s_hud_hidden = true;
+                }
                 found_at = now;
             }
         }

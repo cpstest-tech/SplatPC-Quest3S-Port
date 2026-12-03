@@ -1,6 +1,7 @@
 #include "os/gx2/gx2_render.h"
 #include "os/gx2/vk/gx2_render_vk_state.h"
 #include "os/gx2/vk/gx2_vk_shader.h"
+#include "os/gx2/vk/gx2_vk_upscale.h"
 #include "rebrewu/logger.hpp"
 #define SDL_MAIN_HANDLED
 #include <SDL2/SDL.h>
@@ -14,6 +15,97 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 using Descriptor = std::array<uint8_t, GX2DB_SIZEOF>;
+
+void check_spatial_upscale() {
+    if (!gx2vk::caps().push_descriptor) return;
+    gx2vk::ImageDesc desc;
+    desc.width = desc.height = 4;
+    desc.format = VK_FORMAT_R8G8B8A8_UNORM;
+    desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    desc.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    gx2vk::Image source, output;
+    require(gx2vk::create_image(source, desc), "cannot create source image for upscaling");
+    desc.width = 6;
+    desc.height = 8;
+    desc.format = VK_FORMAT_R8G8B8A8_SRGB;
+    desc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    desc.flags = 0;
+    require(gx2vk::create_image(output, desc), "cannot create output image for upscaling");
+    auto upload_edge = [&](bool diagonal) {
+        const auto upload = gx2vk::upload(4 * 4 * 4, 4);
+        require(upload.data != nullptr, "cannot upload source image");
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < 4; ++x) {
+                const uint8_t level = y < (diagonal ? x + 1 : 2) ? 64 : 160;
+                const uint8_t pixel[] = {level, x < 3 ? level : uint8_t(255), level, 255};
+                std::memcpy(upload.data + (y * 4 + x) * 4, pixel, 4);
+            }
+        const VkBufferImageCopy copy{upload.offset, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {4, 4, 1}};
+        const VkCommandBuffer cb = gx2vk::cmd();
+        gx2vk::barrier_if_dirty();
+        vkCmdCopyBufferToImage(cb, upload.buffer, source.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        gx2vk::note_gpu_write(source);
+    };
+
+    gx2vk::SpatialUpscale pass;
+    const VkImageView input = pass.prepare(source, output.desc.format);
+    const VkImageView target = gx2vk::image_view(output, {});
+    require(input && target, "cannot initialize the spatial upscale pass");
+    auto transition = [&](VkCommandBuffer cb, VkImageLayout old_layout, VkImageLayout new_layout) {
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.srcAccessMask = barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        barrier.oldLayout = old_layout;
+        barrier.newLayout = new_layout;
+        barrier.image = output.image;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.imageMemoryBarrierCount = 1;
+        dependency.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(cb, &dependency);
+    };
+    auto render = [&](bool antialias) {
+        const VkCommandBuffer cb = gx2vk::cmd();
+        gx2vk::barrier_if_dirty();
+        transition(cb, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        pass.record(cb, input, {3, 4}, target, output.desc.format, {6, 8}, antialias);
+        transition(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        std::vector<uint8_t> pixels;
+        require(gx2vk::read_image(output, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6, 8, pixels), "cannot read upscaled image");
+        return pixels;
+    };
+    upload_edge(false);
+    const auto pixels = render(false);
+    for (unsigned channel = 0; channel < 3; ++channel) {
+        require(std::abs(int(pixels[channel]) - 64) <= 1, "upscaling changed the source's sRGB color");
+        require(std::abs(int(pixels[(7 * 6 + 5) * 4 + channel]) - 160) <= 1,
+                "spatial pass flipped the scanout or sampled outside its source rectangle");
+        const auto upper_edge = pixels[(3 * 6 + 2) * 4 + channel], lower_edge = pixels[(4 * 6 + 2) * 4 + channel];
+        require(upper_edge >= 64 && upper_edge <= lower_edge && lower_edge <= 160,
+                "sharpening exceeded the local color range");
+    }
+    require(pixels == render(true), "edge smoothing changed horizontal lines or flat colors");
+    upload_edge(true);
+    const auto diagonal = render(false);
+    const auto smoothed = render(true);
+    auto edge_step = [](const std::vector<uint8_t>& image) {
+        int total = 0;
+        for (unsigned y = 0; y < 8; ++y) {
+            int steepest = 0;
+            for (unsigned x = 1; x < 6; ++x) {
+                const unsigned pixel = (y * 6 + x) * 4;
+                steepest = std::max(steepest, std::abs(int(image[pixel]) - image[pixel - 4]));
+            }
+            total += steepest;
+        }
+        return total;
+    };
+    require(edge_step(smoothed) < edge_step(diagonal), "edge smoothing did not soften the diagonal staircase");
+    pass.shutdown();
+    gx2vk::destroy_image(source);
+    gx2vk::destroy_image(output);
+}
+
 void word(Descriptor& d, unsigned offset, uint32_t value) {
     for (unsigned i = 0; i < 4; ++i) d[offset + i] = uint8_t(value >> (24 - i * 8));
 }
@@ -348,6 +440,7 @@ int main(int argc, char**) {
             return 0;
         }
         if (!gx2vk::init(nullptr)) return 77;
+        check_spatial_upscale();
         check_alias_history();
         for (const auto display :
              {VkExtent2D{1920, 1080}, {1366, 768}, {2560, 1440}, {3840, 2160}, {1024, 768}, {960, 540}, {1280, 720}})

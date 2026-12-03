@@ -523,6 +523,15 @@ void rbrew_dispatch_linked_mem(CPUState* cpu, uint8_t* mem, uint32_t guest_addr)
 }
 
 void rbrew_call_indirect_mem(CPUState* cpu, uint8_t* mem, uint32_t guest_addr) {
+    if (!dispatch_instrumented && !cpu->differential_validation) {
+        const uint32_t index = guest_addr >> 2;
+        if (index < cpu->dispatch_size) {
+            if (HostFunc fn = cpu->dispatch_table[index]) {
+                RBREW_COVERAGE_EVENT('D', cpu->lr, guest_addr);
+                return fn(cpu);
+            }
+        }
+    }
     rbrew_dispatch_linked_mem(cpu, mem, guest_addr);
 }
 

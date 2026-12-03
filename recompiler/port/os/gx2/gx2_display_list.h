@@ -7,6 +7,7 @@
 // Lists that were not recorded (pre-built in game files) fall back to the
 // read-only static decoder (gx2_pm4_state).
 #include "rebrewu_runtime.h"
+#include <array>
 #include <string_view>
 #include <vector>
 #include <span>
@@ -128,3 +129,5 @@ void gx2_register_hot_commands(const Gx2BakedHotCommands& hot);
 uint64_t gx2_dl_archive_seek_count();
 // Diagnostic count of context snapshots that reused an identical recording.
 uint64_t gx2_dl_snapshot_reuse_count();
+// Cumulative display-list maintenance counters and current resident bytes.
+std::array<uint64_t, 9> gx2_dl_maintenance_counts();

@@ -81,7 +81,7 @@ uint32_t gx2_render_active_fetch_attribute_count() {
 }
 void gx2_render_store_fetch_attributes(uint32_t, const std::vector<R700FetchAttribute>&) {}
 void gx2_render_store_fetch_attributes(uint32_t, const std::vector<R700FetchAttribute>&, const uint8_t*, uint32_t) {}
-bool gx2_render_fetch_program_current(uint32_t, const uint8_t*, uint32_t) {
+bool gx2_render_fetch_program_current(uint32_t, const uint8_t*, uint32_t, const uint8_t*) {
     return true;
 }
 void gx2_render_set_attrib_buffer(uint32_t, uint32_t, uint32_t, uint32_t) {}

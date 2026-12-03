@@ -126,7 +126,10 @@ void forward(int sig, siginfo_t* info, void* context) {
 
 void on_fault(int sig, siginfo_t* info, void* context) {
     const uintptr_t address = reinterpret_cast<uintptr_t>(info->si_addr);
-    if (s_active.load(std::memory_order_acquire) && info->si_code == SEGV_ACCERR && address >= s_base &&
+    // Some Android kernels report a write to a read-only, never-populated page
+    // as SEGV_MAPERR. The page state below decides whether the fault is ours.
+    const bool access_fault = info->si_code == SEGV_ACCERR || info->si_code == SEGV_MAPERR;
+    if (s_active.load(std::memory_order_acquire) && access_fault && address >= s_base &&
         (address - s_base) / kPage < s_pages) {
         const uint64_t page = (address - s_base) / kPage;
         lock();

@@ -8,6 +8,7 @@
 #include "../gx2_render.h"
 #include "../gx2_surface.h"
 #include "../gx2_detile.h"
+#include "../gx2_write_watch.h"
 #include "../r700_to_glsl.h"
 #include <array>
 #include <cstring>
@@ -287,6 +288,9 @@ struct FetchShaderInfo {
     uint64_t revision = 0;
     uint64_t exact_hash = 0;
     uint64_t exact_hash_revision = 0;
+    uint64_t proven_written = kGx2WriteUntracked;
+    uint64_t proven_batch = 0;
+    const uint8_t* proven_at = nullptr;
 };
 
 // Sampler state of one GX2 sampler slot (stage*18 + slot), as GPU sampler
@@ -313,7 +317,7 @@ struct State {
     uint64_t effective_color_revision() const noexcept { return color_view_revision + cb_map.size(); }
     uint64_t effective_depth_revision() const noexcept { return depth_view_revision + depth_map.size(); }
     std::array<TextureEntryCache, 96> texture_entries{};
-    std::array<TextureEntryCache, 256> texture_entry_mru{};
+    std::array<TextureEntryCache, 4096> texture_entry_mru{};
     std::unordered_map<TextureEntryIndexKey, Texture*, TextureEntryIndexHash> texture_entry_index;
     // Address index of tex_map image/mip ranges for gx2_render_invalidate_textures,
     // rebuilt when tex_map grows (entries are only added, or all reset).
@@ -335,8 +339,12 @@ struct State {
     struct BoundAliasMemo {
         uint32_t image = 0;
         uint64_t color_rev = UINT64_MAX, depth_rev = UINT64_MAX;
+        uint64_t alias_gen = 0;
     };
     std::array<BoundAliasMemo, 96> bound_alias_memo{};
+    uint64_t render_pass_write_gen = 1;
+    std::array<uint64_t, 96> unit_no_alias_rev{};
+    std::array<uint64_t, 96> unit_alias_pass_gen{};
     // GPU texture units: bound object per target (2D, 2D_ARRAY, 3D, CUBE_ARRAY).
     std::array<std::array<TexObject*, 4>, 96> units{};
     std::array<SamplerState, 54> samplers{};

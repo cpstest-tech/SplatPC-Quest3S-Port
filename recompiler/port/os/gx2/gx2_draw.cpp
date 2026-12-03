@@ -1580,7 +1580,7 @@ static void GX2SetFetchShader(CPUState* cpu) {
             divisors[1] = rbrew_read32(MEM, ARG0 + 0x1C);
         }
         if (size && size <= 0x10000 && rbrew_memory_accessible(MEM, program, size)) {
-            if (!stepped && gx2_render_fetch_program_current(program, MEM + program, size)) {
+            if (!stepped && gx2_render_fetch_program_current(program, MEM + program, size, MEM)) {
                 return;
             }
             uint8_t stack_identity[544];

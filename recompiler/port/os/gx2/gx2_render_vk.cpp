@@ -17,6 +17,8 @@
 #include "vk/gx2_vk_capture.h"
 #include "vk/gx2_mod_capture.h"
 #include "vk/gx2_xr.h"
+#include "../../hooks/vr_first_person.h"
+#include "../../hooks/vr_presentation.h"
 #include "../../runtime/mod_loader.h"
 #include "gx2_detile.h"
 #include "gx2_endian.h"
@@ -626,6 +628,10 @@ void gx2_render_init() {
         VkExtent2D target = resolution == settings::kNative
                                 ? VkExtent2D{uint32_t(std::max(0, desktop.w)), uint32_t(std::max(0, desktop.h))}
                                 : presets[resolution];
+        if (rbrew_vr::enabled() && rbrew_vr::options().square_view && resolution != settings::kNative) {
+            const uint32_t side = rbrew_vr::square_render_size(target.width, target.height);
+            target = {side, side};
+        }
         if (const char* res_override = std::getenv("RBREW_RENDER_RESOLUTION")) {
             VkExtent2D custom{};
             if (std::sscanf(res_override, "%ux%u", &custom.width, &custom.height) == 2 && custom.width && custom.height)
@@ -1135,6 +1141,7 @@ static void clear_bound(bool color, bool depth, bool stencil) {
         else
             gx2vk::note_gpu_write(S.framebuffer.depth->image);
     }
+    ++S.render_pass_write_gen;
     if (shadow_log() && depth && S.framebuffer.depth)
         RBREW_LOG_DEBUG("shadow", "clear bound depth value=%g stencil=%u %ux%u gx2fmt=%X scissor=%d,%d %ux%u\n",
                         double(S.raster.clear_depth), unsigned(S.raster.clear_stencil & 255),
@@ -1213,6 +1220,7 @@ void gx2_render_clear_depth_buffer(uint32_t db_addr, uint8_t* mem, float depth, 
         clear.depthStencil = value;
         gx2vk::clear_image_deferred(target.image, aspect, clear);
     }
+    ++S.render_pass_write_gen;
     if (shadow_log())
         RBREW_LOG_DEBUG("shadow",
                         "clear named depth db=%08X value=%g stencil=%u mode=%X firstSlice=%u slices=%u gx2fmt=%X\n",
@@ -1266,6 +1274,7 @@ void gx2_render_clear_color_buffer(uint32_t cb_addr, uint8_t* mem, float r, floa
         for (unsigned c = 0; c < 4; ++c) value.float32[c] = quantize_unorm(S.raster.clear_color[c], bits[c]);
     }
     clear_image_color(target->image, value);
+    ++S.render_pass_write_gen;
 }
 
 // ---------------------------------------------------------------------------
@@ -1748,12 +1757,38 @@ static bool copy_color_view(ColorTarget& source, gx2vk::Image& destination, cons
     return true;
 }
 
+static inline uint64_t no_alias_token(uint64_t color_rev, uint64_t depth_rev) noexcept {
+    // Zero marks invalid; pack both 32-bit-bounded revisions collision-free.
+    if (color_rev >= 0xfffffffeu || depth_rev >= 0xfffffffeu) return 0;
+    return ((color_rev + 1) << 32) | (depth_rev + 1);
+}
+static inline uint64_t alias_pass_token(uint64_t pass_write_gen, uint64_t rev_token) noexcept {
+    if (!rev_token) return 0;
+    return (pass_write_gen ^ (rev_token * 0x9e3779b97f4a7c15ull)) | 1ull;
+}
+
 extern bool g_gx2_has_pending_streamouts;                                             // gx2_render_vk_draw.cpp
 void gx2r_streamout_flush_if_overlaps(uint8_t* mem, uint32_t address, uint64_t size); // gx2_render_vk_draw.cpp
 void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, const uint8_t* descriptor) {
     Gx2PerfScope perf_scope(kPerfTexture);
     if (!tex_addr || !gx2vk::ready() || slot >= S.bound_textures.size()) return;
     const auto* data = descriptor ? descriptor : mem + tex_addr;
+    // Fast rebind skip: exact same descriptor is already bound cleanly with no target aliases.
+    auto& prev_cached = S.texture_entries[slot];
+    const uint64_t fast_depth_rev = S.effective_depth_revision();
+    const uint64_t fast_color_rev = S.effective_color_revision();
+    if (!g_gx2_has_pending_streamouts && S.bound_textures[slot].address == tex_addr && prev_cached.entry &&
+        prev_cached.mem == mem && prev_cached.entry->hash_valid && !prev_cached.entry->verify &&
+        prev_cached.entry->depth_revision == fast_depth_rev && prev_cached.entry->no_depth_alias &&
+        prev_cached.entry->color_revision == fast_color_rev && prev_cached.entry->no_color_alias &&
+        std::memcmp(S.bound_textures[slot].descriptor.data(), data, GX2TEX_SIZEOF) == 0) {
+        S.unit_no_alias_rev[slot] = no_alias_token(fast_color_rev, fast_depth_rev);
+        S.unit_alias_pass_gen[slot] = 0;
+        return;
+    }
+    S.bound_alias_memo[slot] = {};
+    S.unit_no_alias_rev[slot] = 0;
+    S.unit_alias_pass_gen[slot] = 0;
     // A texture over a pending stream-out export needs its results first.
     if (g_gx2_has_pending_streamouts) {
         gx2r_streamout_flush_if_overlaps(mem, descriptor_word(data, GX2SURF_IMAGE),
@@ -1839,6 +1874,7 @@ void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, c
     const uint64_t eff_color_rev = S.effective_color_revision();
     if (!s_cube_probe && entry.hash_valid && !entry.verify && entry.depth_revision == eff_depth_rev &&
         entry.no_depth_alias && entry.color_revision == eff_color_rev && entry.no_color_alias) {
+        S.unit_no_alias_rev[slot] = no_alias_token(eff_color_rev, eff_depth_rev);
         entry.tex.swizzle = word4;
         bind_unit(slot, &entry.tex);
         return;
@@ -2408,15 +2444,46 @@ void gx2r::refresh_bound_render_texture(uint32_t unit, uint8_t* mem) {
     if (unit >= S.bound_textures.size()) return;
     const auto& bound = S.bound_textures[unit];
     if (!bound.address) return;
-    const auto image = descriptor_word(bound.descriptor.data(), GX2SURF_IMAGE);
     const uint64_t eff_color_rev = S.effective_color_revision();
     const uint64_t eff_depth_rev = S.effective_depth_revision();
+    const uint64_t rev_token = no_alias_token(eff_color_rev, eff_depth_rev);
+    if (rev_token && S.unit_no_alias_rev[unit] == rev_token) return;
+    if (!g_gx2_has_pending_streamouts && S.unit_alias_pass_gen[unit] &&
+        S.unit_alias_pass_gen[unit] == alias_pass_token(S.render_pass_write_gen, rev_token))
+        return;
+    const auto image = descriptor_word(bound.descriptor.data(), GX2SURF_IMAGE);
     auto& memo = S.bound_alias_memo[unit];
-    if (memo.image == image && memo.color_rev == eff_color_rev && memo.depth_rev == eff_depth_rev) return;
+    const bool same_rev = memo.image == image && memo.color_rev == eff_color_rev && memo.depth_rev == eff_depth_rev;
+    if (same_rev && memo.alias_gen == 0) {
+        S.unit_no_alias_rev[unit] = rev_token;
+        S.unit_alias_pass_gen[unit] = 0;
+        return;
+    }
+    if (!same_rev) {
+        const auto& cached = S.texture_entries[unit];
+        if (cached.entry && cached.mem == mem && cached.entry->depth_revision == eff_depth_rev &&
+            cached.entry->no_depth_alias && cached.entry->color_revision == eff_color_rev &&
+            cached.entry->no_color_alias &&
+            std::memcmp(cached.layout.data(), bound.descriptor.data(), cached.layout.size()) == 0) {
+            memo = {image, eff_color_rev, eff_depth_rev, 0};
+            S.unit_no_alias_rev[unit] = rev_token;
+            S.unit_alias_pass_gen[unit] = 0;
+            return;
+        }
+    }
     const auto depth = image_views(S.depth_map, image);
     const auto color = image_views(S.cb_map, image);
     if (depth.begin() == depth.end() && color.begin() == color.end()) {
-        memo = {image, eff_color_rev, eff_depth_rev};
+        memo = {image, eff_color_rev, eff_depth_rev, 0};
+        S.unit_no_alias_rev[unit] = rev_token;
+        S.unit_alias_pass_gen[unit] = 0;
+        return;
+    }
+    uint64_t alias_gen = 1;
+    for (const auto& entry : depth) alias_gen += entry.second.image.content_generation + 1;
+    for (const auto& entry : color) alias_gen += entry.second.image.content_generation + 1;
+    if (same_rev && !g_gx2_has_pending_streamouts && memo.alias_gen == alias_gen) {
+        S.unit_alias_pass_gen[unit] = alias_pass_token(S.render_pass_write_gen, rev_token);
         return;
     }
     // A binding names guest storage, not a frozen copy. Shadow cascades,
@@ -2425,6 +2492,11 @@ void gx2r::refresh_bound_render_texture(uint32_t unit, uint8_t* mem) {
     // after the bind; unchanged source generations still reuse their copies.
     const auto snapshot = bound;
     gx2_render_upload_texture(snapshot.address, unit, mem, snapshot.descriptor.data());
+    if (!g_gx2_has_pending_streamouts) {
+        S.bound_alias_memo[unit] = {image, eff_color_rev, eff_depth_rev, alias_gen};
+        S.unit_no_alias_rev[unit] = 0;
+        S.unit_alias_pass_gen[unit] = alias_pass_token(S.render_pass_write_gen, rev_token);
+    }
 }
 
 void gx2_render_bind_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, const uint8_t* descriptor) {
@@ -2727,6 +2799,9 @@ void gx2_render_copy_surface(const uint8_t* src, uint32_t src_mip, uint32_t src_
         gx2_render_upload_texture(1, 31, mem, texture.data());
         S.bound_textures[31] = bound;
         S.units[31] = units;
+        S.bound_alias_memo[31] = {};
+        S.unit_no_alias_rev[31] = 0;
+        S.unit_alias_pass_gen[31] = 0;
         auto it = S.tex_map.find(texture_image_key(mem, texture.data()));
         if (it == S.tex_map.end() || !it->second.image.image) return;
         temporary = &it->second;
@@ -2785,6 +2860,7 @@ void gx2_render_copy_surface(const uint8_t* src, uint32_t src_mip, uint32_t src_
                                1, &blit, VK_FILTER_NEAREST);
             }
             gx2vk::note_gpu_write(target);
+            ++S.render_pass_write_gen;
         }
     }
     S.color_targets = color_targets;
@@ -2906,7 +2982,9 @@ void gx2_render_copy_to_scan(uint32_t cb_addr, uint32_t scan_target, uint8_t* me
         // into an SRGB image does the same; a raw copy keeps the encoded
         // bytes for the unconverted present blit.
         auto& encoded = s_encoded[gamepad];
-        if (!encoded.raw.image || encoded.width != scan.image.desc.width || encoded.height != scan.image.desc.height) {
+        const bool xr = gx2xr::active();
+        if (!encoded.srgb.image || (!xr && !encoded.raw.image) || encoded.width != scan.image.desc.width ||
+            encoded.height != scan.image.desc.height) {
             gx2vk::destroy_image(encoded.srgb);
             gx2vk::destroy_image(encoded.raw);
             gx2vk::ImageDesc desc;
@@ -2914,9 +2992,12 @@ void gx2_render_copy_to_scan(uint32_t cb_addr, uint32_t scan_target, uint8_t* me
             desc.height = scan.image.desc.height;
             desc.format = VK_FORMAT_R8G8B8A8_SRGB;
             desc.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if (xr && !gamepad) desc.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
             gx2vk::create_image(encoded.srgb, desc);
-            desc.format = VK_FORMAT_R8G8B8A8_UNORM;
-            gx2vk::create_image(encoded.raw, desc);
+            if (!xr) {
+                desc.format = VK_FORMAT_R8G8B8A8_UNORM;
+                gx2vk::create_image(encoded.raw, desc);
+            }
             encoded.width = scan.image.desc.width;
             encoded.height = scan.image.desc.height;
         }
@@ -2931,14 +3012,17 @@ void gx2_render_copy_to_scan(uint32_t cb_addr, uint32_t scan_target, uint8_t* me
         vkCmdBlitImage(cb, scan.image.image, VK_IMAGE_LAYOUT_GENERAL, encoded.srgb.image, VK_IMAGE_LAYOUT_GENERAL, 1,
                        &blit, VK_FILTER_NEAREST);
         gx2vk::note_gpu_write(encoded.srgb);
-        gx2vk::full_barrier();
-        VkImageCopy copy{};
-        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.extent = {scan.image.desc.width, scan.image.desc.height, 1};
-        vkCmdCopyImage(cb, encoded.srgb.image, VK_IMAGE_LAYOUT_GENERAL, encoded.raw.image, VK_IMAGE_LAYOUT_GENERAL, 1,
-                       &copy);
-        gx2vk::note_gpu_write(encoded.raw);
-        image = &encoded.raw;
+        image = &encoded.srgb;
+        if (!xr) {
+            gx2vk::full_barrier();
+            VkImageCopy copy{};
+            copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.extent = {scan.image.desc.width, scan.image.desc.height, 1};
+            vkCmdCopyImage(cb, encoded.srgb.image, VK_IMAGE_LAYOUT_GENERAL, encoded.raw.image, VK_IMAGE_LAYOUT_GENERAL,
+                           1, &copy);
+            gx2vk::note_gpu_write(encoded.raw);
+            image = &encoded.raw;
+        }
     } else if (scan_copy_enabled() && scan.image.image) {
         auto& copy = s_scan_copy[gamepad];
         if (!copy.image || copy.desc.width != scan.image.desc.width || copy.desc.height != scan.image.desc.height ||
@@ -2949,6 +3033,11 @@ void gx2_render_copy_to_scan(uint32_t cb_addr, uint32_t scan_target, uint8_t* me
             desc.height = scan.image.desc.height;
             desc.format = scan.image.desc.format;
             desc.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if (!gamepad && gx2xr::active()) {
+                desc.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+                if (desc.format == VK_FORMAT_R8G8B8A8_UNORM || desc.format == VK_FORMAT_B8G8R8A8_UNORM)
+                    desc.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+            }
             gx2vk::create_image(copy, desc);
         }
         end_rendering();
@@ -3258,7 +3347,7 @@ void gx2_render_present(void* sdl_window, bool gamepad_mode) {
         RBREW_LOG_INFO("present", "%u gamepad=%u image=%p size=%ux%u\n", present_seq, gamepad_mode ? 1u : 0u,
                        (void*)image, w, h);
     gx2vk::Image* source = image;
-    if (image && image->image && (image->desc.format == VK_FORMAT_R8G8B8A8_SRGB)) {
+    if (image && image->image && (image->desc.format == VK_FORMAT_R8G8B8A8_SRGB) && !gx2xr::active()) {
         // GPU blits sRGB scan textures to the window unconverted.
         if (!s_present_raw.image || s_present_raw.desc.width != image->desc.width ||
             s_present_raw.desc.height != image->desc.height) {
@@ -3402,11 +3491,32 @@ void gx2_render_store_fetch_attributes(uint32_t program, const std::vector<R700F
     fetch.program.assign(bytes, bytes + size);
     S.invalidate_fetch_cache();
 }
-bool gx2_render_fetch_program_current(uint32_t program, const uint8_t* bytes, uint32_t size) {
-    const auto* info = S.find_fetch_info(program);
+bool gx2_render_fetch_program_current(uint32_t program, const uint8_t* bytes, uint32_t size, const uint8_t* mem) {
+    auto* info = S.find_fetch_info(program);
     if (!info || info->attributes.empty()) return false;
     const auto& known = info->program;
-    return known.empty() || (known.size() == size && std::memcmp(known.data(), bytes, size) == 0);
+    if (known.empty()) return true;
+    if (known.size() != size) return false;
+    uint64_t written = kGx2WriteUntracked;
+    const uint64_t current_batch = gx2_write_watch_batch_id();
+    if (mem && bytes == mem + program) {
+        Gx2WriteRange range{program, size, 0};
+        gx2_write_generations_tracked(mem, &range, 1);
+        written = range.generation;
+        if (info->proven_at == bytes) {
+            if (written != kGx2WriteUntracked && info->proven_written != kGx2WriteUntracked &&
+                written <= info->proven_written)
+                return true;
+            if (written == kGx2WriteUntracked && current_batch != 0 && info->proven_batch == current_batch) return true;
+        }
+    }
+    if (std::memcmp(known.data(), bytes, size) != 0) return false;
+    if (mem && bytes == mem + program) {
+        info->proven_written = written;
+        info->proven_batch = current_batch;
+        info->proven_at = bytes;
+    }
+    return true;
 }
 uint32_t gx2_render_active_fetch_attribute_count() {
     const auto* info = S.active_fetch_info();

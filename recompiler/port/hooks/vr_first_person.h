@@ -22,22 +22,31 @@ uint32_t options_generation();
 
 // Game thread, each pad read: the body on the latest tracking sample. False: no tracking this read.
 bool pad_read(Intent& out);
+void begin_scene();
+bool aim_active();
+float take_yaw();
+float take_pitch();
 
 // Camera hook (game thread), main camera only. `player` is the character's position, `focus` the point the
 // game camera orbits, `game_pos`/`game_at` the game's own view this frame. Writes the head's view.
 bool view(const float player[3], const float focus[3], const float game_pos[3], const float game_at[3], float pos[3],
-          float at[3], float up[3]);
+          float at[3], float up[3], float aspect, float fovy);
 
 // Vertical field of view the game renders with in first person (degrees).
 float fovy();
 // Camera hook (game thread): the aspect to give the game's projection (the square view, or the game's own), and
 // the aspect it holds this frame, shown with the next view.
 float render_aspect(float game_aspect);
-void note_render_aspect(float aspect);
 
-// Render thread: the head pose (OpenXR LOCAL space) the last view was built from, for the projection layer,
-// when it was read (Frame::sampled), and the projection aspect it was rendered with (0 = not known).
-bool rendered_head(Pose& head, double& sampled, float& aspect);
+struct RenderedView {
+    Pose head;
+    Vec3 aim;
+    float aspect = 0, fovy = 0;
+    bool aim_valid = false;
+};
+// Render thread: projection and aim of the last first-person camera update in this scene.
+bool rendered_view(RenderedView& view);
+bool view_active();
 // Render thread: the wrist map is shown (the frame thread places it on the off-hand grip, vr_body.h WristMap).
 bool wrist_map_visible();
 // Render thread: the ink tank level (0..1) once found; the frame thread places the gauge (vr_body.h gauge_pose).

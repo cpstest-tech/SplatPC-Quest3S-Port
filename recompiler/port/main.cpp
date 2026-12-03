@@ -789,6 +789,11 @@ extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
         setenv("RBREW_SYSTEM_MLC_DIR", (root / "mlc01").c_str(), 0);
         setenv("RBREW_TITLE_METADATA", (root / "meta" / "meta.xml").c_str(), 0);
         setenv("RBREW_VK_CACHE_DIR", (root / "vulkan_cache").c_str(), 0);
+#ifndef RBREW_DISABLE_LOGGING
+        // Diagnostic builds: Android discards stderr, so the log goes to the game root.
+        std::freopen((root / "splatpc.log").c_str(), "w", stderr);
+        std::setvbuf(stderr, nullptr, _IOLBF, 0);
+#endif
         __android_log_print(ANDROID_LOG_INFO, "SplatPC", "Using game root: %s", base);
     }
     const int rc = rbrew_game_main(argc, argv);

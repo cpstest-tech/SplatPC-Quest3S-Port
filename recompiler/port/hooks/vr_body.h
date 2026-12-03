@@ -121,11 +121,11 @@ enum Hand { kLeft = 0, kRight = 1 };
 
 // One sample of the headset and the controllers.
 struct Frame {
-    double time = 0;    // seconds, monotonic: the display time the poses are predicted for
-    double sampled = 0; // seconds, same clock: when they were read
+    double time = 0; // seconds, monotonic: the display time the poses are predicted for
     Pose head, grip[2], aim[2];
     float trigger[2] = {}, squeeze[2] = {}, stick_x[2] = {}, stick_y[2] = {};
     bool a = false, b = false, x = false, y = false, menu = false, stick_click[2] = {};
+    bool controls = true;
 };
 
 enum class WeaponClass { Shooter, Roller, Brush, Charger, Splatling };
@@ -317,12 +317,14 @@ public:
         bool pointed = false, touched = false;
         float u = 0, v = 0; // 0..1 from the top left
     };
-    // The screen on the back of the wrist: centre, +X right, +Y towards the fingers, +Z out of the face.
+    // The screen on the back of the wrist: centre, +X along the forearm, +Y towards the pinky side (watch upright),
+    // +Z out of the face.
     static Pose screen_pose(const Pose& wrist, bool wrist_is_left) {
-        // OpenXR grip: +X leaves the left palm and enters the right palm; the watch sits on the back.
+        // OpenXR grip: +X leaves the left palm and enters the right palm; +Y points out of the thumb face; -Z is fingers.
         const Vec3 face = rotate(wrist.orientation, {wrist_is_left ? -1.0f : 1.0f, 0, 0});
-        const Vec3 along = rotate(wrist.orientation, {0, 0, -1}); // towards the fingers
-        const Vec3 up = normalized(along - face * dot(along, face));
+        const Vec3 along = rotate(wrist.orientation, {0, 0, -1});  // towards the fingers
+        const Vec3 top = rotate(wrist.orientation, {0, -1.0f, 0}); // 12 o'clock when turning the wrist like a watch
+        const Vec3 up = normalized(top - face * dot(top, face));
         Pose pose;
         pose.position = wrist.position + face * 0.035f + along * -0.07f;
         pose.orientation = from_basis(cross(up, face), up, face);
@@ -413,11 +415,14 @@ class Body {
 public:
     enum class Form { Human, Squid };
 
+    void recenter(float height) { m_crouch.recenter(height); }
+
     Intent update(const Frame& f, const Settings& s) {
         Intent in;
         const Hand weapon = s.left_handed ? kLeft : kRight, off = s.left_handed ? kRight : kLeft;
-        const double dt = m_time < 0 ? 0.0 : f.time - m_time;
+        const double dt = m_time < 0 ? 0.0 : std::max(f.time - m_time, 0.0);
         m_time = f.time;
+        const bool weapon_was_down = m_trigger[weapon];
         for (int h = 0; h < 2; ++h) {
             m_trigger[h] = analog_button(f.trigger[h], m_trigger[h]);
             m_squeeze[h] = analog_button(f.squeeze[h], m_squeeze[h]);
@@ -445,9 +450,11 @@ public:
 
         // Wrist map on the off hand; while the weapon hand points at it, its trigger touches the map.
         in.map = m_map.update(f.grip[off], f.head, f.aim[weapon], m_trigger[weapon], off == kLeft, s);
+        if (m_trigger[weapon] && !weapon_was_down) m_map_press = in.map.pointed;
+        in.map.touched = in.map.touched && m_map_press;
         if (in.map.touched && !m_touching) in.pulse(weapon, 0.1f, 0.01f);
         m_touching = in.map.touched;
-        const bool trigger_free = !in.map.pointed;
+        const bool trigger_free = !m_map_press || !m_trigger[weapon];
 
         // Weapon.
         const Pose& hand = f.aim[weapon];
@@ -555,7 +562,7 @@ private:
     Form m_form = Form::Human;
     double m_time = -1, m_last_pulse = -1e9, m_recenter_held = 0;
     float m_charge = 0;
-    bool m_firing = false, m_touching = false, m_snap_armed = true, m_recentered = false;
+    bool m_firing = false, m_touching = false, m_map_press = false, m_snap_armed = true, m_recentered = false;
     bool m_trigger[2] = {}, m_squeeze[2] = {};
 };
 

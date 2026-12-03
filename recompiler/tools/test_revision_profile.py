@@ -58,6 +58,11 @@ class RevisionManifestTests(unittest.TestCase):
         hooks = text.split('\n[hooks]', 1)[1].split('\n[', 1)[0]
         self.assertEqual(sorted(re.findall(r'^(0x[0-9A-F]+) = hook', hooks, re.M)), ['0x0242A8F8', '0x0264FF04', '0x0265BE4C', '0x02661878', '0x02662044', '0x02668434', '0x0285C3D0'])
 
+    def test_base_wraps_the_guest_camera_for_vr(self):
+        hooks = BASE.read_text(encoding='utf-8').split('\n[hooks]', 1)[1].split('\n[', 1)[0]
+        for address in ('0x025D40BC', '0x025D4888', '0x025DAAF8', '0x0281ADB4', '0x0200F24C'):
+            self.assertRegex(hooks, rf'(?m)^{address} = hook\b')
+
     def test_regional_v288_manifests_match_eur_layout(self):
         _, eur_imports, eur_globals, eur_tables = load(UPDATE)
         cases = (

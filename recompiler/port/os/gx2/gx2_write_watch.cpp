@@ -3,20 +3,43 @@
 
 namespace {
 std::atomic<uint64_t> s_watch_batch_id{0};
-thread_local uint64_t t_watch_batch_id = 0;
+struct FastRangeMru {
+    const uint8_t* mem = nullptr;
+    uint32_t addr = 0;
+    uint32_t size = 0;
+    uint64_t revision = ~0ull;
+    uint32_t epoch = ~0u;
+    uint64_t generation = 0;
+};
+constexpr size_t kFastMruSlots = 128;
+struct WriteWatchTls {
+    uint64_t batch_id = 0;
+    bool epoch_reuse = false;
+    const uint8_t* observed_mem = nullptr;
+    FastRangeMru fast_mru[kFastMruSlots]{};
+};
+WriteWatchTls& write_watch_tls() noexcept {
+    static thread_local WriteWatchTls tls;
+    return tls;
+}
 } // namespace
 
 uint64_t gx2_write_watch_batch_id() {
-    return t_watch_batch_id;
+    return write_watch_tls().batch_id;
 }
 void gx2_write_watch_end_batch() {
-    t_watch_batch_id = 0;
+    write_watch_tls().batch_id = 0;
 }
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <limits>
+#include <unistd.h>
 #endif
 #include <algorithm>
 #include <atomic>
@@ -60,18 +83,6 @@ uint64_t s_range_hits = 0;
 // RBREW_WRITE_WATCH_REUSE=0 asks the OS on every query again.
 std::vector<uint32_t> s_page_epoch; // guest page -> epoch of its last collection
 std::atomic<uint32_t> s_epoch{1};
-thread_local bool t_epoch_reuse = false;
-thread_local const uint8_t* t_observed_mem = nullptr;
-
-struct FastRangeMru {
-    const uint8_t* mem = nullptr;
-    uint32_t addr = 0;
-    uint32_t size = 0;
-    uint64_t revision = ~0ull;
-    uint32_t epoch = ~0u;
-    uint64_t generation = 0;
-};
-thread_local FastRangeMru t_fast_mru[16]{};
 
 // RBREW_WRITE_WATCH_DISABLE=1 reports every range untracked, so all
 // geometry/uniform caches re-read guest memory each use (slow; for A/B tests).
@@ -90,6 +101,18 @@ bool reuse_enabled() {
     return enabled;
 }
 
+uint64_t platform_min_bytes() {
+#if defined(_WIN32)
+    return 0;
+#else
+    static const uint64_t min_bytes = [] {
+        const char* v = std::getenv("RBREW_WRITE_TRACK_MIN");
+        return v && *v ? std::strtoull(v, nullptr, 10) : uint64_t(4096);
+    }();
+    return min_bytes;
+#endif
+}
+
 // Windows watches the whole arena (MEM_WRITE_WATCH). Elsewhere only the
 // arena registered with the page-protection tracker is watched, and only
 // ranges large enough that a fault per write beats comparing the bytes:
@@ -101,11 +124,7 @@ bool platform_tracked(const uint8_t* mem, uint64_t size) {
     (void)size;
     return true;
 #else
-    static const uint64_t min_bytes = [] {
-        const char* v = std::getenv("RBREW_WRITE_TRACK_MIN");
-        return v && *v ? std::strtoull(v, nullptr, 10) : uint64_t(4096);
-    }();
-    return size >= min_bytes && rbrew_write_tracker_active(mem);
+    return size >= platform_min_bytes() && rbrew_write_tracker_active(mem);
 #endif
 }
 
@@ -130,18 +149,18 @@ void forget_collected(uint32_t address, uint32_t size, void*) noexcept {
     for (uint64_t page = address / kPage; page <= last; ++page) s_page_epoch[page] = 0;
 }
 // Caller holds s_lock with the arena selected.
-bool collected_this_epoch(const uint8_t* mem, uint64_t first, uint64_t last) {
-    if (!t_epoch_reuse || mem != t_observed_mem) return false;
+bool collected_this_epoch(const WriteWatchTls& tls, const uint8_t* mem, uint64_t first, uint64_t last) {
+    if (!tls.epoch_reuse || mem != tls.observed_mem) return false;
     for (uint64_t page = first; page <= last; ++page)
         if (s_page_epoch[page] != s_epoch) return false;
     ++s_reused;
     return true;
 }
-void observe_render_writes(const uint8_t* mem) {
-    if (!t_epoch_reuse || t_observed_mem == mem) return;
+void observe_render_writes(WriteWatchTls& tls, const uint8_t* mem) {
+    if (!tls.epoch_reuse || tls.observed_mem == mem) return;
     // Installed outside s_lock: the observer callback takes it.
     rbrew_set_write_observer({const_cast<uint8_t*>(mem), forget_collected, nullptr});
-    t_observed_mem = mem;
+    tls.observed_mem = mem;
 }
 void record_written(size_t page) {
     s_page_generation[page] = s_generation;
@@ -202,9 +221,9 @@ uint64_t window_pages() {
     }();
     return pages;
 }
-bool collect_batch_pages(const uint8_t* mem, uint64_t first, uint64_t last) {
+bool collect_batch_pages(const WriteWatchTls& tls, const uint8_t* mem, uint64_t first, uint64_t last) {
     const uint64_t kWindowPages = window_pages();
-    if (t_epoch_reuse && mem == t_observed_mem) {
+    if (tls.epoch_reuse && mem == tls.observed_mem) {
         const uint64_t window_first = first & ~(kWindowPages - 1);
         const uint64_t window_last = std::min<uint64_t>(last | (kWindowPages - 1), s_page_epoch.size() - 1);
         if ((window_first != first || window_last != last) && collect_pages(mem, window_first, window_last))
@@ -217,13 +236,13 @@ uint64_t newest(uint64_t first, uint64_t last) {
     for (uint64_t page = first; page <= last; ++page) generation = std::max(generation, s_page_generation[page]);
     return generation;
 }
-bool memoizable(const uint8_t* mem, uint32_t addr, uint32_t size) {
+bool memoizable(const WriteWatchTls& tls, const uint8_t* mem, uint32_t addr, uint32_t size) {
     // Small UBOs are cheaper to scan directly. Only batch-owned, tracked
     // pages participate; callers outside the render batch still ask the OS.
-    return t_epoch_reuse && mem == t_observed_mem && (uint64_t(addr) + size - 1) / kPage - addr / kPage >= 15;
+    return tls.epoch_reuse && mem == tls.observed_mem && (uint64_t(addr) + size - 1) / kPage - addr / kPage >= 15;
 }
-bool memoized(const uint8_t* mem, uint32_t addr, uint32_t size, uint64_t& generation) {
-    if (!memoizable(mem, addr, size)) return false;
+bool memoized(const WriteWatchTls& tls, const uint8_t* mem, uint32_t addr, uint32_t size, uint64_t& generation) {
+    if (!memoizable(tls, mem, addr, size)) return false;
     const auto it = s_range_generations.find(uint64_t(addr) << 32 | size);
     if (it == s_range_generations.end() || it->second.revision != s_range_revision) return false;
     generation = it->second.generation;
@@ -231,8 +250,8 @@ bool memoized(const uint8_t* mem, uint32_t addr, uint32_t size, uint64_t& genera
     ++s_reused;
     return true;
 }
-void remember_range(const uint8_t* mem, uint32_t addr, uint32_t size, uint64_t generation) {
-    if (generation != kGx2WriteUntracked && memoizable(mem, addr, size))
+void remember_range(const WriteWatchTls& tls, const uint8_t* mem, uint32_t addr, uint32_t size, uint64_t generation) {
+    if (generation != kGx2WriteUntracked && memoizable(tls, mem, addr, size))
         s_range_generations[uint64_t(addr) << 32 | size] = {s_range_revision, generation};
 }
 } // namespace
@@ -242,16 +261,18 @@ uint64_t gx2_write_generation(const uint8_t* mem, uint32_t addr, uint32_t size) 
     if (uint64_t(addr) + size > (1ull << 32) || tracking_disabled() || !platform_tracked(mem, size))
         return kGx2WriteUntracked;
 
+    WriteWatchTls& tls = write_watch_tls();
     const uint64_t cur_rev = s_range_revision.load(std::memory_order_relaxed);
     const uint32_t cur_epoch = s_epoch.load(std::memory_order_relaxed);
-    const size_t slot = ((addr >> 4) ^ size) & 15;
-    if (t_epoch_reuse && t_fast_mru[slot].mem == mem && t_fast_mru[slot].addr == addr &&
-        t_fast_mru[slot].size == size && t_fast_mru[slot].revision == cur_rev && t_fast_mru[slot].epoch == cur_epoch) {
-        return t_fast_mru[slot].generation;
+    const size_t slot = ((addr >> 4) ^ size) & (kFastMruSlots - 1);
+    if (tls.epoch_reuse && tls.fast_mru[slot].mem == mem && tls.fast_mru[slot].addr == addr &&
+        tls.fast_mru[slot].size == size && tls.fast_mru[slot].revision == cur_rev &&
+        tls.fast_mru[slot].epoch == cur_epoch) {
+        return tls.fast_mru[slot].generation;
     }
 
     const uint64_t first = addr / kPage, last = (uint64_t(addr) + size - 1) / kPage;
-    observe_render_writes(mem);
+    observe_render_writes(tls, mem);
     std::lock_guard lock(s_lock);
     select_arena(mem);
     ++s_checks;
@@ -260,17 +281,18 @@ uint64_t gx2_write_generation(const uint8_t* mem, uint32_t addr, uint32_t size) 
     // next frame meanwhile stay pending for that frame.
     if (gx2interp::replaying()) return newest(first, last);
     uint64_t generation;
-    if (memoized(mem, addr, size, generation)) {
-        if (t_epoch_reuse) t_fast_mru[slot] = {mem, addr, size, cur_rev, cur_epoch, generation};
+    if (memoized(tls, mem, addr, size, generation)) {
+        if (tls.epoch_reuse) tls.fast_mru[slot] = {mem, addr, size, cur_rev, cur_epoch, generation};
         return generation;
     }
-    generation = (collected_this_epoch(mem, first, last) || collect_batch_pages(mem, first, last)) ? newest(first, last)
-                                                                                                   : kGx2WriteUntracked;
-    remember_range(mem, addr, size, generation);
-    if (t_epoch_reuse) t_fast_mru[slot] = {mem, addr, size, cur_rev, cur_epoch, generation};
+    generation = (collected_this_epoch(tls, mem, first, last) || collect_batch_pages(tls, mem, first, last))
+                     ? newest(first, last)
+                     : kGx2WriteUntracked;
+    remember_range(tls, mem, addr, size, generation);
+    if (tls.epoch_reuse) tls.fast_mru[slot] = {mem, addr, size, cur_rev, cur_epoch, generation};
     return generation;
 }
-void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count) {
+void gx2_write_generations_with_min(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count, uint64_t min_bytes) {
     if (!ranges || !count) return;
 #if !defined(_WIN32)
     if (!rbrew_write_tracker_active(mem)) { // tests and arenas without tracking
@@ -278,31 +300,43 @@ void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t c
         return;
     }
 #endif
+    WriteWatchTls& tls = write_watch_tls();
     const uint64_t cur_rev = s_range_revision.load(std::memory_order_relaxed);
     const uint32_t cur_epoch = s_epoch.load(std::memory_order_relaxed);
-    if (t_epoch_reuse && mem) {
-        uint32_t hits = 0;
-        for (uint32_t i = 0; i < count; ++i) {
-            auto& range = ranges[i];
-            const size_t slot = ((range.address >> 4) ^ range.size) & 15;
-            if (t_fast_mru[slot].mem == mem && t_fast_mru[slot].addr == range.address &&
-                t_fast_mru[slot].size == range.size && t_fast_mru[slot].revision == cur_rev &&
-                t_fast_mru[slot].epoch == cur_epoch) {
-                range.generation = t_fast_mru[slot].generation;
+    const bool disabled = tracking_disabled();
+    uint32_t hits = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto& range = ranges[i];
+        if (!mem || !range.size) {
+            range.generation = 0;
+            ++hits;
+            continue;
+        }
+        if (disabled || range.size < min_bytes || uint64_t(range.address) + range.size > (1ull << 32)) {
+            range.generation = kGx2WriteUntracked;
+            ++hits;
+            continue;
+        }
+        if (tls.epoch_reuse) {
+            const size_t slot = ((range.address >> 4) ^ range.size) & (kFastMruSlots - 1);
+            if (tls.fast_mru[slot].mem == mem && tls.fast_mru[slot].addr == range.address &&
+                tls.fast_mru[slot].size == range.size && tls.fast_mru[slot].revision == cur_rev &&
+                tls.fast_mru[slot].epoch == cur_epoch) {
+                range.generation = tls.fast_mru[slot].generation;
                 ++hits;
             }
         }
-        if (hits == count) return;
     }
-    if (mem) observe_render_writes(mem);
+    if (hits == count) return;
+    if (mem) observe_render_writes(tls, mem);
     std::lock_guard lock(s_lock);
     if (mem) select_arena(mem);
     if (mem && gx2interp::replaying()) { // see gx2_write_generation
         for (uint32_t i = 0; i < count; ++i) {
             auto& range = ranges[i];
             range.generation = !range.size ? 0
-                               : uint64_t(range.address) + range.size > (1ull << 32) || tracking_disabled() ||
-                                       !platform_tracked(mem, range.size)
+                               : uint64_t(range.address) + range.size > (1ull << 32) || disabled ||
+                                       range.size < min_bytes || !rbrew_write_tracker_active(mem)
                                    ? kGx2WriteUntracked
                                    : newest(range.address / kPage, (uint64_t(range.address) + range.size - 1) / kPage);
         }
@@ -313,13 +347,13 @@ void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t c
         auto& range = ranges[i];
         range.generation = 0;
         if (!mem || !range.size) continue;
-        if (uint64_t(range.address) + range.size > (1ull << 32) || tracking_disabled() ||
-            !platform_tracked(mem, range.size)) {
+        if (uint64_t(range.address) + range.size > (1ull << 32) || disabled || range.size < min_bytes ||
+            !rbrew_write_tracker_active(mem)) {
             range.generation = kGx2WriteUntracked;
             continue;
         }
         ++s_checks;
-        if (!memoized(mem, range.address, range.size, range.generation)) s_ranges.push_back(&range);
+        if (!memoized(tls, mem, range.address, range.size, range.generation)) s_ranges.push_back(&range);
     }
     if (s_ranges.empty()) return;
     select_arena(mem);
@@ -336,26 +370,33 @@ void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t c
             last_page = std::max(last_page, (uint64_t(s_ranges[end]->address) + s_ranges[end]->size - 1) / kPage);
             ++end;
         }
-        const bool tracked =
-            collected_this_epoch(mem, first_page, last_page) || collect_batch_pages(mem, first_page, last_page);
+        const bool tracked = collected_this_epoch(tls, mem, first_page, last_page) ||
+                             collect_batch_pages(tls, mem, first_page, last_page);
         for (size_t i = first_range; i < end; ++i) {
             auto& range = *s_ranges[i];
             range.generation = tracked
                                    ? newest(range.address / kPage, (uint64_t(range.address) + range.size - 1) / kPage)
                                    : kGx2WriteUntracked;
-            remember_range(mem, range.address, range.size, range.generation);
-            if (t_epoch_reuse) {
-                const size_t slot = ((range.address >> 4) ^ range.size) & 15;
-                t_fast_mru[slot] = {mem, range.address, range.size, cur_rev, cur_epoch, range.generation};
+            remember_range(tls, mem, range.address, range.size, range.generation);
+            if (tls.epoch_reuse) {
+                const size_t slot = ((range.address >> 4) ^ range.size) & (kFastMruSlots - 1);
+                tls.fast_mru[slot] = {mem, range.address, range.size, cur_rev, cur_epoch, range.generation};
             }
         }
         first_range = end;
     }
 }
+void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count) {
+    gx2_write_generations_with_min(mem, ranges, count, platform_min_bytes());
+}
+void gx2_write_generations_tracked(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count) {
+    gx2_write_generations_with_min(mem, ranges, count, 1);
+}
 void gx2_write_watch_begin_batch() {
     if (!reuse_enabled()) return;
-    t_watch_batch_id = s_watch_batch_id.fetch_add(1, std::memory_order_relaxed) + 1;
-    t_epoch_reuse = true;
+    WriteWatchTls& tls = write_watch_tls();
+    tls.batch_id = s_watch_batch_id.fetch_add(1, std::memory_order_relaxed) + 1;
+    tls.epoch_reuse = true;
     std::lock_guard lock(s_lock);
     s_range_generations.clear();
     if (++s_epoch == 0) s_epoch = 1; // 0 means "never collected"
@@ -418,9 +459,67 @@ bool gx2_write_watch_written_pages(const uint8_t* mem, uint64_t size, std::vecto
     }
     return true;
 }
+#elif defined(__linux__)
+// Linux and Android have no non-destructive page-dirty bitmap for anonymous
+// memory, so read /proc/self/pagemap in chunks as a conservative upper bound:
+// any present or swapped page may hold a copied display-list tag, while
+// untouched demand-zero pages are skipped without faulting them in.
+bool gx2_write_watch_written_pages(const uint8_t* mem, uint64_t size, std::vector<uint64_t>& pages) {
+    const uint64_t page_count = (size + kPage - 1) / kPage;
+    pages.assign(size_t((page_count + 63) / 64), 0);
+    if (!mem || !size) return false;
+    if (::sysconf(_SC_PAGESIZE) != long(kPage)) return false;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(mem);
+    if ((base % kPage) != 0) return false;
+    const uint64_t base_page = base / kPage;
+    const uint64_t max_entries = uint64_t(std::numeric_limits<off_t>::max()) / sizeof(uint64_t);
+    if (page_count > max_entries || base_page > max_entries - page_count) return false;
+
+    const int fd = ::open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct FdGuard {
+        int fd;
+        ~FdGuard() {
+            if (fd >= 0) ::close(fd);
+        }
+    } fd_guard{fd};
+
+    constexpr uint64_t kChunkPages = 16384; // 128 KiB per read
+    constexpr uint64_t kPresentOrSwapped = (1ull << 63) | (1ull << 62);
+    std::vector<uint64_t> entries(size_t(std::min(page_count, kChunkPages)));
+    for (uint64_t first = 0; first < page_count; first += kChunkPages) {
+        const uint64_t chunk_pages = std::min(kChunkPages, page_count - first);
+        const size_t wanted = size_t(chunk_pages) * sizeof(uint64_t);
+        auto* dst = reinterpret_cast<uint8_t*>(entries.data());
+        const uint64_t file_offset = (base_page + first) * sizeof(uint64_t);
+        size_t got = 0;
+        while (got < wanted) {
+            const ssize_t n = ::pread(fd, dst + got, wanted - got, static_cast<off_t>(file_offset + got));
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (n == 0) return false;
+            got += size_t(n);
+        }
+        for (uint64_t i = 0; i < chunk_pages; ++i) {
+            if (entries[i] & kPresentOrSwapped) {
+                const uint64_t page = first + i;
+                pages[page / 64] |= 1ull << (page % 64);
+            }
+        }
+    }
+
+    std::lock_guard lock(s_lock);
+    if (mem == s_mem) {
+        const size_t words = std::min(pages.size(), s_page_collected.size());
+        for (size_t w = 0; w < words; ++w) pages[w] |= s_page_collected[w];
+        if (page_count % 64 && words == pages.size()) pages.back() &= (1ull << (page_count % 64)) - 1;
+    }
+    return true;
+}
 #else
-// Page protection cannot tell which pages were written before tracking
-// began; display lists keep their own checks here.
+// Other POSIX systems fall back to bounded scans in gx2_display_list.cpp.
 bool gx2_write_watch_written_pages(const uint8_t*, uint64_t size, std::vector<uint64_t>& pages) {
     pages.assign(size_t((size / 4096 + 64) / 64), 0);
     return false;

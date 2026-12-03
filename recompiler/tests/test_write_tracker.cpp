@@ -1,7 +1,11 @@
 // Page-protection write tracking (runtime/guest_write_tracker.h) and the
 // renderer's write generations on top of it (os/gx2/gx2_write_watch.h).
+#include "os/gx2/gx2_addrs.h"
+#include "os/gx2/gx2_display_list.h"
+#include "os/gx2/gx2_render.h"
 #include "os/gx2/gx2_write_watch.h"
 #include "runtime/guest_write_tracker.h"
+#include "runtime/rebrewu_runtime.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +17,11 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+
+void gx2_dl_test_configure_sweeps(bool automatic, uint64_t scan_size);
+void gx2_dl_test_sweep_pacing(uint64_t piece_bytes, bool pause_scan, bool background, size_t free_slice);
+void gx2_dl_test_sweep_now();
+bool gx2_dl_test_recording_alive(uint32_t id);
 
 namespace {
 int failures = 0;
@@ -162,6 +171,80 @@ void generations(uint8_t* mem) {
     gx2_write_watch_end_batch();
     check(next_batch > in_batch, "a write between batches is seen");
 }
+
+void display_list_sweep_over_64mib() {
+    constexpr uint64_t kArenaSize = uint64_t(128) << 20;
+    void* p = mmap(nullptr, kArenaSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    check(p != MAP_FAILED, "128 MiB mmap for display-list sweep test");
+    if (p == MAP_FAILED) return;
+    auto* arena = static_cast<uint8_t*>(p);
+
+    // Unaligned / empty queries fail safely without touching the bitmap.
+    std::vector<uint64_t> pages;
+    check(!gx2_write_watch_written_pages(arena + 1, kPage, pages), "unaligned written-pages query rejected");
+    check(!gx2_write_watch_written_pages(arena, 0, pages), "zero-size written-pages query rejected");
+
+    std::vector<HostFunc> table((ADDR_GX2PatchDisplayList >> 2) + 1);
+    CPUState cpu{};
+    cpu.mem = arena;
+    cpu.guest_memory_size = uint32_t(kArenaSize);
+    cpu.dispatch_table = table.data();
+    cpu.dispatch_size = uint32_t(table.size());
+    gx2_display_list_register(&cpu);
+    auto call = [&](uint32_t fn, uint32_t a, uint32_t b = 0, uint32_t c = 0) {
+        cpu.r[3] = a;
+        cpu.r[4] = b;
+        cpu.r[5] = c;
+        table[fn >> 2](&cpu);
+        return cpu.r[3];
+    };
+
+    gx2_dl_test_configure_sweeps(false, kArenaSize);
+    gx2_dl_test_sweep_pacing(uint64_t(16) << 20, false, false, 0);
+
+    // Place buffers above 64 MiB so the old 64 MiB fallback could never reach them.
+    constexpr uint32_t buf_keep = 0x05000000u; // 80 MiB
+    constexpr uint32_t buf_copy = 0x06000000u; // 96 MiB
+    constexpr uint32_t buf_drop = 0x07000000u; // 112 MiB
+    constexpr uint32_t untouched_page = 1000;
+
+    call(ADDR_GX2BeginDisplayListEx, buf_keep, 4096, 0);
+    gx2_dl_record_uniform_words(false, 4, {0x12345678u});
+    const uint32_t bytes_keep = call(ADDR_GX2EndDisplayList, buf_keep);
+    const uint32_t id_keep = rbrew_read32(arena, buf_keep + 8);
+    std::memcpy(arena + buf_copy, arena + buf_keep, 12);
+    std::memset(arena + buf_keep, 0, 12);
+
+    call(ADDR_GX2BeginDisplayListEx, buf_drop, 4096, 0);
+    gx2_dl_record_uniform_words(false, 5, {0x87654321u});
+    (void)call(ADDR_GX2EndDisplayList, buf_drop);
+    const uint32_t id_drop = rbrew_read32(arena, buf_drop + 8);
+    std::memset(arena + buf_drop, 0, 12);
+
+    check(gx2_write_watch_written_pages(arena, kArenaSize, pages), "pagemap written-pages query succeeded over 64 MiB");
+    const uint64_t copy_page = buf_copy / kPage;
+    check(((pages[copy_page / 64] >> (copy_page % 64)) & 1ull) != 0, "copied-tag page marked present");
+    check(((pages[untouched_page / 64] >> (untouched_page % 64)) & 1ull) == 0, "untouched page stays unmarked");
+
+    const uint64_t inconclusive_before = gx2_dl_maintenance_counts()[7];
+    gx2_dl_test_sweep_now();
+    check(gx2_dl_maintenance_counts()[7] == inconclusive_before, "sweep over 64 MiB concluded");
+    check(gx2_dl_test_recording_alive(id_keep), "copied-tag recording survives first sweep");
+    check(gx2_dl_test_recording_alive(id_drop), "unreachable recording survives first sweep");
+
+    gx2_dl_test_sweep_now();
+    check(gx2_dl_maintenance_counts()[7] == inconclusive_before, "second sweep over 64 MiB concluded");
+    check(gx2_dl_test_recording_alive(id_keep), "copied-tag recording survives second sweep");
+    check(!gx2_dl_test_recording_alive(id_drop), "unreachable recording freed after two sweeps");
+
+    gx2_render_set_uniform_words(false, 4, &bytes_keep, 1); // overwrite uniform slot before replay
+    gx2_dl_call(&cpu, buf_copy, bytes_keep);
+    check(gx2_render_uniform_word(false, 4) == 0x12345678u, "copied-tag recording still replays");
+
+    gx2_dl_test_configure_sweeps(true, 0);
+    gx2_dl_test_sweep_pacing(uint64_t(16) << 20, true, false, 1024);
+    munmap(p, kArenaSize);
+}
 #endif
 } // namespace
 
@@ -193,6 +276,7 @@ int main() {
     rbrew_write_tracker_uninstall();
     mem[11 * kPage] = 1; // writable again without a handler
     munmap(p, size);
+    display_list_sweep_over_64mib();
     const auto stats = rbrew_write_tracker_stats();
     std::printf("write tracker: %d failures, faults=%llu runs=%llu hot=%llu\n", failures,
                 (unsigned long long)stats.faults, (unsigned long long)stats.protected_runs,

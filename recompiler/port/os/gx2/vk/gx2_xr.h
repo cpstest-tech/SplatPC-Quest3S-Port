@@ -25,6 +25,9 @@
 namespace rbrew_vr {
 struct Frame;
 }
+namespace gx2vk {
+struct Image;
+}
 
 namespace gx2xr {
 
@@ -46,10 +49,10 @@ bool create_session(VkInstance instance, VkPhysicalDevice physical, VkDevice dev
 bool active();
 
 // Render thread, once per presented guest frame: copies [0, width) x
-// [0, height) of `source` (sRGB-encoded bytes in a UNORM image, GENERAL
+// [0, height) of `source` (sRGB-encoded bytes in GENERAL
 // layout) into the screen swapchain; the frame thread shows it from its
 // next display frame on.
-bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height);
+bool present(gx2vk::Image& source, uint32_t width, uint32_t height);
 // Render thread, before present(): the GamePad image (same layout and byte
 // rules as `source`) for the wrist map; a null image hides it.
 void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height);
@@ -75,10 +78,8 @@ struct Pad {
 };
 // Touch controller state (any thread). False when no session is focused or the menu is open.
 bool read_pad(Pad& pad);
-// Head and hand poses with velocities (LOCAL space), predicted for when a
-// frame started now reaches the display (the measured read-to-display
-// latency), and the raw controller values (any thread). False when not
-// focused or the menu is open.
+// The frame thread's latest predicted poses and raw controller values. The head can remain tracked
+// while the session or settings menu suppresses game controls.
 bool read_frame(rbrew_vr::Frame& frame);
 // A haptic pulse on a controller (0 left, 1 right), amplitude 0..1 (any thread).
 void vibrate(int hand, float amplitude, float seconds);
