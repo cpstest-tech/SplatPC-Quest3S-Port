@@ -21,9 +21,12 @@ declare -A configs=(
     [no-deferred-clears]="RBREW_DEFERRED_CLEARS=0"
     [no-thread-roles]="RBREW_THREAD_ROLES=0"
     [no-pool-reset]="RBREW_COMMAND_POOL_RESET=0"
-    [baseline]="RBREW_WRITE_TRACK=0;RBREW_DEFERRED_CLEARS=0;RBREW_THREAD_ROLES=0;RBREW_COMMAND_POOL_RESET=0"
+    [no-exact-queries]="RBREW_QUERY_EXACT_READS=0"
+    [no-srgb-list]="RBREW_SRGB_FORMAT_LIST=0"
+    [baseline]="RBREW_WRITE_TRACK=0;RBREW_DEFERRED_CLEARS=0;RBREW_THREAD_ROLES=0;RBREW_COMMAND_POOL_RESET=0;RBREW_QUERY_EXACT_READS=0;RBREW_SRGB_FORMAT_LIST=0"
 )
-order=(all-on baseline no-write-track no-deferred-clears no-thread-roles no-pool-reset)
+order=(all-on baseline no-write-track no-deferred-clears no-thread-roles no-pool-reset no-exact-queries
+    no-srgb-list)
 [[ $# -gt 0 ]] && order=("$@")
 
 adb shell setprop log.tag.SplatPCPerf DEBUG
