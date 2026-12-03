@@ -1,0 +1,61 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ '**' ]
+  pull_request:
+    branches: [ '**' ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-arm64:
+    name: Build runtime (Android arm64)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install NDK and CMake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build unzip
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" \
+            'ndk;28.2.13676358' 'cmake;3.22.1' > /dev/null
+
+      - name: Cache Android dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/quest/downloads
+            build/quest/deps
+            build/quest/deps-build
+            build/quest/source
+          key: android-deps-${{ hashFiles('scripts/build-android-runtime.sh', 'recompiler/tools/build_vulkan_dependencies.py') }}
+
+      - name: Build runtime and native tests (diagnostic runtime)
+        run: JOBS=4 scripts/build-android-runtime.sh build/quest
+
+      - name: Build gameplay runtime (logging compiled out, as in the APK)
+        run: |
+          cmake=$ANDROID_SDK_ROOT/cmake/3.22.1/bin/cmake
+          deps=$PWD/build/quest/deps
+          "$cmake" -S recompiler/port -B build/quest/runtime-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_TOOLCHAIN_FILE=$ANDROID_SDK_ROOT/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            "-DCMAKE_FIND_ROOT_PATH=$deps/target;$deps/sdl2-vulkan;$deps/glslang-vulkan" \
+            "-DCMAKE_PREFIX_PATH=$deps/target;$deps/sdl2-vulkan;$deps/glslang-vulkan" \
+            "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$PWD/build/quest/source/imgui" \
+            -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON -DRBREW_BUILD_GAME=OFF -DRBREW_BUILD_TESTS=OFF \
+            -DRBREW_DIAGNOSTIC_RUNTIME=OFF
+          "$cmake" --build build/quest/runtime-release --parallel 4 --target gambit_runtime

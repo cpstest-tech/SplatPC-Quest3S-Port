@@ -14,6 +14,7 @@
 // NsData::GetSize -> u64 in r3:r4, NsData::Read(this, buffer, size) -> Result.
 // nn::Result 0 is success.
 
+#include "../../runtime/guest_write_tracker.h"
 #include "../os_common.h"
 #include "stubs_addrs.h"
 #include "../../runtime/online_identity.h"
@@ -174,6 +175,7 @@ void NsDataRead(CPUState* cpu) {
         RET = 0xC0000000u;
         return;
     }
+    rbrew_guest_kernel_write(MEM, buffer, size);
     in.read(reinterpret_cast<char*>(MEM + buffer), size);
     RET = in && uint64_t(in.gcount()) == size ? 0u : 0xC0000000u;
 }

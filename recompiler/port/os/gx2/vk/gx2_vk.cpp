@@ -1,5 +1,6 @@
 #include "../../../runtime/rbrew_diagnostics.h"
 #include "../../../runtime/host_sleep.h"
+#include "../../../runtime/host_thread_role.h"
 #include "../../../runtime/texture_diagnostics.h"
 #include "../../../runtime/port_settings.h"
 #include "../../../runtime/splatoon_diagnostics.h"
@@ -673,6 +674,8 @@ constexpr size_t align16(size_t n) {
 void recorder() {
 #if defined(_WIN32)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); // same as the render thread it serves
+#else
+    rbrew_set_thread_role(RbrewThreadRole::Frame);
 #endif
     Ring& r = *s_ring;
     uint64_t tail = r.tail.load(std::memory_order_relaxed);

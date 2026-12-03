@@ -1,3 +1,4 @@
+#include "../../runtime/guest_write_tracker.h"
 #include "../../runtime/rbrew_diagnostics.h"
 // nsysnet / nn_ac / nlibcurl
 //
@@ -626,6 +627,7 @@ static void recv_(CPUState* cpu) {
         net_fail(cpu, kErrFault);
         return;
     }
+    rbrew_guest_kernel_write(MEM, buffer, length);
     const int n = socket_io(fd, flags, [&](HostSocket s, int hf) {
         return int(recv(s, reinterpret_cast<char*>(MEM + buffer), int(length), hf));
     });
@@ -680,6 +682,7 @@ static void recvfrom_(CPUState* cpu) {
         const char* v = std::getenv("RBREW_STRICT_UDP_IN");
         return v && v[0] == '1';
     }();
+    rbrew_guest_kernel_write(MEM, buffer, length);
     const int n = socket_io(fd, flags, [&](HostSocket s, int hf) {
         for (;;) {
             size = sizeof(sa);

@@ -17,6 +17,7 @@ void gx2_write_watch_end_batch() {
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -24,6 +25,7 @@ void gx2_write_watch_end_batch() {
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include "../../runtime/guest_write_tracker.h"
 #include "../../runtime/rebrewu_memory_observer.h"
 #include "../../runtime/rbrew_diagnostics.h"
 #include "gx2_frame_interp.h"
@@ -36,6 +38,7 @@ std::vector<uint32_t> s_page_generation; // guest page -> generation of its newe
 std::vector<uint64_t> s_page_collected;  // bit per guest page: s_page_generation != 0
 uint32_t s_generation = 0;
 std::vector<void*> s_written;
+std::vector<uint32_t> s_written_pages;
 uint64_t s_queries = 0, s_checks = 0, s_reused = 0;
 std::vector<Gx2WriteRange*> s_ranges;
 // Repeated mesh ranges otherwise rescan every page for each shadow/material
@@ -87,6 +90,25 @@ bool reuse_enabled() {
     return enabled;
 }
 
+// Windows watches the whole arena (MEM_WRITE_WATCH). Elsewhere only the
+// arena registered with the page-protection tracker is watched, and only
+// ranges large enough that a fault per write beats comparing the bytes:
+// small uniform blocks and meshes stay untracked (callers compare them).
+// RBREW_WRITE_TRACK_MIN=<bytes> changes that threshold.
+bool platform_tracked(const uint8_t* mem, uint64_t size) {
+#if defined(_WIN32)
+    (void)mem;
+    (void)size;
+    return true;
+#else
+    static const uint64_t min_bytes = [] {
+        const char* v = std::getenv("RBREW_WRITE_TRACK_MIN");
+        return v && *v ? std::strtoull(v, nullptr, 10) : uint64_t(16384);
+    }();
+    return size >= min_bytes && rbrew_write_tracker_active(mem);
+#endif
+}
+
 void select_arena(const uint8_t* mem) {
     if (mem != s_mem) { // a new arena starts with an empty history
         s_mem = mem;
@@ -121,12 +143,17 @@ void observe_render_writes(const uint8_t* mem) {
     rbrew_set_write_observer({const_cast<uint8_t*>(mem), forget_collected, nullptr});
     t_observed_mem = mem;
 }
+void record_written(size_t page) {
+    s_page_generation[page] = s_generation;
+    s_page_collected[page / 64] |= 1ull << (page % 64);
+}
 bool collect_pages(const uint8_t* mem, uint64_t first, uint64_t last) {
+    ++s_queries;
+#if defined(_WIN32)
     // Room for every page of the range: a reset must not drop unreported pages.
     s_written.resize(size_t(last - first + 1));
     ULONG_PTR count = s_written.size();
     DWORD granularity = 0;
-    ++s_queries;
     if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, const_cast<uint8_t*>(mem) + first * kPage,
                       SIZE_T((last - first + 1) * kPage), s_written.data(), &count, &granularity) != 0)
         return false;
@@ -135,12 +162,19 @@ bool collect_pages(const uint8_t* mem, uint64_t first, uint64_t last) {
         // Collections by non-batch callers also update shared page history.
         // Batch range answers must observe those newer generations.
         ++s_range_revision;
-        for (ULONG_PTR i = 0; i < count; ++i) {
-            const size_t page = size_t((static_cast<const uint8_t*>(s_written[i]) - mem) / kPage);
-            s_page_generation[page] = s_generation;
-            s_page_collected[page / 64] |= 1ull << (page % 64);
-        }
+        for (ULONG_PTR i = 0; i < count; ++i)
+            record_written(size_t((static_cast<const uint8_t*>(s_written[i]) - mem) / kPage));
     }
+#else
+    s_written_pages.clear();
+    const bool tracked = rbrew_write_tracker_collect(mem, first, last, s_written_pages);
+    if (!s_written_pages.empty()) {
+        ++s_generation;
+        ++s_range_revision;
+        for (const uint32_t page : s_written_pages) record_written(page);
+    }
+    if (!tracked) return false;
+#endif
     for (uint64_t page = first; page <= last; ++page) s_page_epoch[page] = s_epoch;
     return true;
 }
@@ -157,8 +191,14 @@ bool collect_pages(const uint8_t* mem, uint64_t first, uint64_t last) {
 uint64_t window_pages() {
     static const uint64_t pages = [] {
         const char* v = std::getenv("RBREW_WRITE_WATCH_WINDOW");
-        const uint64_t n = v ? std::strtoull(v, nullptr, 10) : 16;
-        return n && !(n & (n - 1)) ? n : 16;
+#if defined(_WIN32)
+        constexpr uint64_t kDefault = 16;
+#else
+        // Protecting neighbouring pages would fault on unrelated guest data.
+        constexpr uint64_t kDefault = 1;
+#endif
+        const uint64_t n = v ? std::strtoull(v, nullptr, 10) : kDefault;
+        return n && !(n & (n - 1)) ? n : kDefault;
     }();
     return pages;
 }
@@ -199,7 +239,8 @@ void remember_range(const uint8_t* mem, uint32_t addr, uint32_t size, uint64_t g
 
 uint64_t gx2_write_generation(const uint8_t* mem, uint32_t addr, uint32_t size) {
     if (!mem || !size) return 0;
-    if (uint64_t(addr) + size > (1ull << 32) || tracking_disabled()) return kGx2WriteUntracked;
+    if (uint64_t(addr) + size > (1ull << 32) || tracking_disabled() || !platform_tracked(mem, size))
+        return kGx2WriteUntracked;
 
     const uint64_t cur_rev = s_range_revision.load(std::memory_order_relaxed);
     const uint32_t cur_epoch = s_epoch.load(std::memory_order_relaxed);
@@ -231,6 +272,12 @@ uint64_t gx2_write_generation(const uint8_t* mem, uint32_t addr, uint32_t size) 
 }
 void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count) {
     if (!ranges || !count) return;
+#if !defined(_WIN32)
+    if (!rbrew_write_tracker_active(mem)) { // tests and arenas without tracking
+        for (uint32_t i = 0; i < count; ++i) ranges[i].generation = ranges[i].size ? kGx2WriteUntracked : 0;
+        return;
+    }
+#endif
     const uint64_t cur_rev = s_range_revision.load(std::memory_order_relaxed);
     const uint32_t cur_epoch = s_epoch.load(std::memory_order_relaxed);
     if (t_epoch_reuse && mem) {
@@ -254,7 +301,8 @@ void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t c
         for (uint32_t i = 0; i < count; ++i) {
             auto& range = ranges[i];
             range.generation = !range.size ? 0
-                               : uint64_t(range.address) + range.size > (1ull << 32) || tracking_disabled()
+                               : uint64_t(range.address) + range.size > (1ull << 32) || tracking_disabled() ||
+                                       !platform_tracked(mem, range.size)
                                    ? kGx2WriteUntracked
                                    : newest(range.address / kPage, (uint64_t(range.address) + range.size - 1) / kPage);
         }
@@ -265,7 +313,8 @@ void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t c
         auto& range = ranges[i];
         range.generation = 0;
         if (!mem || !range.size) continue;
-        if (uint64_t(range.address) + range.size > (1ull << 32) || tracking_disabled()) {
+        if (uint64_t(range.address) + range.size > (1ull << 32) || tracking_disabled() ||
+            !platform_tracked(mem, range.size)) {
             range.generation = kGx2WriteUntracked;
             continue;
         }
@@ -322,6 +371,9 @@ Gx2WriteWatchStats gx2_write_watch_stats() {
 bool gx2_write_watch_pending(const uint8_t* mem, uint32_t addr, uint32_t size) {
     if (!mem || !size) return false;
     const uint64_t first = addr / kPage, last = (uint64_t(addr) + size - 1) / kPage;
+#if !defined(_WIN32)
+    return rbrew_write_tracker_pending(mem, first, last);
+#else
     std::vector<void*> pages(size_t(last - first + 1));
     ULONG_PTR count = pages.size();
     DWORD granularity = 0;
@@ -329,7 +381,9 @@ bool gx2_write_watch_pending(const uint8_t* mem, uint32_t addr, uint32_t size) {
                       &count, &granularity) != 0)
         return false;
     return count != 0;
+#endif
 }
+#if defined(_WIN32)
 bool gx2_write_watch_written_pages(const uint8_t* mem, uint64_t size, std::vector<uint64_t>& pages) {
     const uint64_t page_count = (size + kPage - 1) / kPage;
     pages.assign(size_t((page_count + 63) / 64), 0);
@@ -365,26 +419,10 @@ bool gx2_write_watch_written_pages(const uint8_t* mem, uint64_t size, std::vecto
     return true;
 }
 #else
-#include <cstdlib>
+// Page protection cannot tell which pages were written before tracking
+// began; display lists keep their own checks here.
 bool gx2_write_watch_written_pages(const uint8_t*, uint64_t size, std::vector<uint64_t>& pages) {
     pages.assign(size_t((size / 4096 + 64) / 64), 0);
     return false;
-}
-void gx2_write_watch_begin_batch() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("RBREW_WRITE_WATCH_REUSE");
-        return !(value && value[0] == '0');
-    }();
-    if (!enabled) return;
-    t_watch_batch_id = s_watch_batch_id.fetch_add(1, std::memory_order_relaxed) + 1;
-}
-bool gx2_write_watch_pending(const uint8_t*, uint32_t, uint32_t) {
-    return false;
-}
-uint64_t gx2_write_query_count() {
-    return 0;
-}
-Gx2WriteWatchStats gx2_write_watch_stats() {
-    return {};
 }
 #endif

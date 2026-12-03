@@ -28,6 +28,7 @@
 #include "../vpad/game_controllers.h"
 #include "../../runtime/splatoon_diagnostics.h"
 #include "../../runtime/benchmark_input.h"
+#include "../../runtime/host_thread_role.h"
 #ifdef __ANDROID__
 #include "../../android/android_performance_hint.h"
 #endif
@@ -1211,6 +1212,13 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
     const float vsync_wait_ms = s_last_vsync_wait_ms.exchange(0.0f, std::memory_order_relaxed);
     const float present_wait_ms = s_last_present_wait_ms.exchange(0.0f, std::memory_order_relaxed);
     const float guest_work_ms = std::max(0.0f, frame_delta_ms - (vsync_wait_ms + present_wait_ms));
+#if !defined(_WIN32)
+    static thread_local const bool s_frame_role = [] {
+        rbrew_set_thread_role(RbrewThreadRole::Frame);
+        return true;
+    }();
+    (void)s_frame_role;
+#endif
 #ifdef __ANDROID__
     rbrew_android::report_frame_work(guest_work_ms, frame_delta_ms,
                                      rbrew_settings::g_fps30.load(std::memory_order_relaxed));

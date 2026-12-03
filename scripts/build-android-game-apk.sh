@@ -27,10 +27,17 @@ fi
 out=$(cd -- "$out" && pwd)
 jobs=${JOBS:-$(nproc)}
 gen_dir=$out/generated-game
-if [[ ! -f $gen_dir/Gambit_data.cpp ]]; then
-    "$cmake" -S "$repo/recompiler" -B "$out/host-recompiler" -G Ninja -DCMAKE_BUILD_TYPE=Release
-    "$cmake" --build "$out/host-recompiler" --parallel "$jobs" --target rebrewu
+# Regenerate the game's C++ whenever the recompiler, its manifests or the RPX
+# change; reusing an older generation would silently drop recompiler fixes.
+"$cmake" -S "$repo/recompiler" -B "$out/host-recompiler" -G Ninja -DCMAKE_BUILD_TYPE=Release
+"$cmake" --build "$out/host-recompiler" --parallel "$jobs" --target rebrewu
+stamp_file=$gen_dir/.rebrewu-stamp
+stamp=$( (sha256sum "$out/host-recompiler/bin/rebrewu" "$rpx"
+    find "$repo/Manifest" -type f -print0 2>/dev/null | sort -z | xargs -0r sha256sum) | sha256sum | cut -d' ' -f1)
+if [[ ! -f $gen_dir/Gambit_data.cpp || ! -f $stamp_file || $(<"$stamp_file") != "$stamp" ]]; then
+    rm -rf -- "$gen_dir"
     "$out/host-recompiler/bin/rebrewu" recompile --rpx "$rpx" --output "$gen_dir"
+    printf '%s\n' "$stamp" > "$stamp_file"
 fi
 
 toolchain=$ndk/build/cmake/android.toolchain.cmake

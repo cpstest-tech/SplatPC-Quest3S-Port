@@ -1,6 +1,7 @@
 // gx2_write_watch.h - page-precise detection of CPU writes to guest memory.
 //
-// The native guest arena is reserved with Windows write watch (main.cpp).
+// The native guest arena is reserved with Windows write watch (main.cpp), or
+// registered with the page-protection tracker on Linux and Android.
 // The renderer caches decoded textures and vertex buffers; instead of hashing
 // or re-uploading guest bytes after every broad GX2Invalidate, it asks which
 // pages the CPU (guest code, file reads, native HLE) wrote since it last
@@ -20,20 +21,12 @@ struct Gx2WriteRange {
     uint64_t generation = 0;
 };
 
-#if defined(_WIN32)
 // Query before reading the bytes. A write that lands during the read appears
 // in the next query. Batched queries retain input order and page history.
+// Windows watches the arena with MEM_WRITE_WATCH; Linux and Android use the
+// page-protection tracker (runtime/guest_write_tracker.h) for large ranges.
 uint64_t gx2_write_generation(const uint8_t* mem, uint32_t addr, uint32_t size);
 void gx2_write_generations(const uint8_t* mem, Gx2WriteRange* ranges, uint32_t count);
-#else
-constexpr uint64_t gx2_write_generation(const uint8_t*, uint32_t, uint32_t) {
-    return kGx2WriteUntracked;
-}
-inline void gx2_write_generations(const uint8_t*, Gx2WriteRange* ranges, uint32_t count) {
-    if (!ranges) return;
-    for (uint32_t i = 0; i < count; ++i) ranges[i].generation = kGx2WriteUntracked;
-}
-#endif
 uint64_t gx2_write_query_count(); // diagnostic: actual platform write-watch calls
 // Render thread, before running a batch it took from the queue: pages already
 // collected during this batch are answered from history, without asking the

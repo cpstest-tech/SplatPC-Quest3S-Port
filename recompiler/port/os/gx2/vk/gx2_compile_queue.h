@@ -11,6 +11,7 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+#include "../../../runtime/host_thread_role.h"
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -99,7 +100,7 @@ private:
         SetThreadPriority(GetCurrentThread(),
                           worker_index == 0 ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
 #else
-        (void)worker_index;
+        if (worker_index != 0) rbrew_set_thread_role(RbrewThreadRole::Background);
 #endif
         for (;;) {
             std::shared_ptr<Work> work;

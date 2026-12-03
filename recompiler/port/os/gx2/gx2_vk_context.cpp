@@ -16,6 +16,7 @@
 #include "gx2_perf.h"
 #include "gx2_render.h"
 #include "gx2_write_watch.h"
+#include "../../runtime/host_thread_role.h"
 #include "gx2_frame_interp.h"
 #include "../os_common.h"
 #include "../../runtime/host_sleep.h"
@@ -115,6 +116,8 @@ void render_thread() {
     // The game thread waits on this queue mid-frame (queries, context
     // switches): do not let guest workers or audio preempt it.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#else
+    rbrew_set_thread_role(RbrewThreadRole::Frame);
 #endif
     s_running = true;
     s_started = true;

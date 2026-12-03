@@ -97,4 +97,4 @@ build_dependency curl -DBUILD_CURL_EXE=OFF -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTI
     -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON -DRBREW_BUILD_GAME=OFF -DRBREW_BUILD_TESTS=ON \
     -DRBREW_DIAGNOSTIC_RUNTIME=ON
 "$cmake" --build "$out/runtime" --parallel "$jobs" --target \
-    gambit_runtime gambit_guest_bench gambit_memory_tests gambit_render_bench
+    gambit_runtime gambit_guest_bench gambit_memory_tests gambit_render_bench gambit_write_tracker_tests

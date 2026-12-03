@@ -1,6 +1,7 @@
 #include "../../runtime/rbrew_diagnostics.h"
 #include "../../runtime/texture_diagnostics.h"
 // coreinit filesystem: FSInit, FSOpenFile, FSReadFile, etc. — host-backed I/O
+#include "../../runtime/guest_write_tracker.h"
 #include "../os_common.h"
 #include "coreinit_fs.h"
 #include "../../runtime/native_control_defaults.h"
@@ -263,6 +264,7 @@ static void FSReadFile(CPUState* cpu) {
 #ifdef RBREW_TEXTURE_DIAGNOSTICS
     const long diagnostic_offset = ftell(s_file_handles[h]);
 #endif
+    rbrew_guest_kernel_write(MEM, buf, uint64_t(size) * count);
     size_t n = fread(MEM + buf, size, count, s_file_handles[h]);
     TXDIAG(if (uint64_t(n) * size >= 4096 || txdiag::sample("asset_read", h)) txdiag::event(
         "asset_read", "\"file_id\":%llu,\"destination\":%u,\"requested\":%llu,\"bytes\":%llu,\"offset\":%ld,\"lr\":%u",
@@ -279,6 +281,7 @@ static void FSReadFileWithPos(CPUState* cpu) {
     }
     require_guest_range(cpu, buf, uint64_t(size) * count);
     fseek(s_file_handles[h], (long)pos, SEEK_SET);
+    rbrew_guest_kernel_write(MEM, buf, uint64_t(size) * count);
     size_t n = fread(MEM + buf, size, count, s_file_handles[h]);
     TXDIAG(if (uint64_t(n) * size >= 4096 || txdiag::sample("asset_read", h)) txdiag::event(
         "asset_read", "\"file_id\":%llu,\"destination\":%u,\"requested\":%llu,\"bytes\":%llu,\"offset\":%u,\"lr\":%u",

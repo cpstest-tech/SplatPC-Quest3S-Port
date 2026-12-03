@@ -1,5 +1,6 @@
 #include <utility>
 #include "../../runtime/rbrew_diagnostics.h"
+#include "../../runtime/host_thread_role.h"
 #include "gx2_texture_diagnostics.h"
 // gx2_render_vk_draw.cpp - Vulkan draw submission for GX2: translated
 // programs, pipelines, rendering instances, dynamic state, vertex/index
@@ -1857,6 +1858,8 @@ private:
 #if defined(_WIN32)
         // The render thread waits on this result (same priority as it).
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#else
+        rbrew_set_thread_role(RbrewThreadRole::Frame);
 #endif
         for (;;) {
             std::shared_ptr<TranslateJob> job;
@@ -3788,29 +3791,21 @@ void setup_vertex_attribs(uint8_t* mem, Program& prog, VertexBindings& out) {
                  attr.per_instance});
         }
     }
-#if defined(_WIN32)
     std::array<Gx2WriteRange, 32> checks{};
     std::array<unsigned, 32> checked_slots{};
     unsigned check_count = 0;
-#endif
     for (uint32_t m = plan.used_slots; m; m &= m - 1) { // live streams, ascending
         const uint32_t slot = uint32_t(std::countr_zero(m));
         const auto& ab = S.attrib[slot];
         if (ab.guest_addr == 0 || ab.size == 0) continue;
         if (!rbrew_memory_accessible(mem, ab.guest_addr, ab.size)) continue;
-#if defined(_WIN32)
         checks[check_count] = {ab.guest_addr, ab.size};
         checked_slots[check_count++] = slot;
-#else
-        vbo[slot] = cached_vertex_buffer(mem, ab.guest_addr, ab.size, kGx2WriteUntracked, ab.stride);
-#endif
     }
-#if defined(_WIN32)
     gx2_write_generations(mem, checks.data(), check_count);
     for (unsigned i = 0; i < check_count; ++i)
         vbo[checked_slots[i]] = cached_vertex_buffer(mem, checks[i].address, checks[i].size, checks[i].generation,
                                                      S.attrib[checked_slots[i]].stride);
-#endif
     struct Bound {
         VkFormat format = VK_FORMAT_UNDEFINED;
         uint32_t buffer = 0, offset = 0, stride = 0, rate = 0, divisor = 0;

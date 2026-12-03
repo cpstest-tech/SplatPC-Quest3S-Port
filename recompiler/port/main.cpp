@@ -11,6 +11,7 @@
 //  6. Call the game's entry point
 
 #include "runtime/rebrewu_runtime.h"
+#include "runtime/guest_write_tracker.h"
 #include "runtime/host_process.h"
 #include "runtime/discord_rpc.h"
 #include "online/online_boot.h"
@@ -299,6 +300,11 @@ static uint8_t* alloc_arena(size_t sz) {
 #endif
     void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, flags, -1, 0);
     if (p == MAP_FAILED) return nullptr;
+    // Page-protection write tracking replaces Windows write watch for the
+    // renderer's caches (runtime/guest_write_tracker.h). RBREW_WRITE_TRACK=0
+    // falls back to comparing guest bytes.
+    if (rbrew_write_tracker_install(static_cast<uint8_t*>(p), sz))
+        RBREW_LOG_INFO("MEM", "Guest write tracking: page protection\n");
     return static_cast<uint8_t*>(p);
 }
 static bool map_overlay(void* user, uint32_t base, uint32_t size, bool enable) {
@@ -311,6 +317,7 @@ static bool map_overlay(void* user, uint32_t base, uint32_t size, bool enable) {
     return true;
 }
 static void free_arena(uint8_t* p, size_t sz) {
+    rbrew_write_tracker_uninstall();
     munmap(p, sz);
 }
 #endif
