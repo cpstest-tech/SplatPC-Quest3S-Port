@@ -11,6 +11,8 @@
 #include "rebrewu/logger.hpp"
 #include "gx2_vk.h"
 #include "gx2_vk_shader.h"
+#include "gx2_xr.h"
+#include "../../../hooks/vr_first_person.h"
 
 #include "../../runtime/port_settings.h"
 #include "../../runtime/splatoon_diagnostics.h"
@@ -30,6 +32,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -102,7 +105,7 @@ void update_shader_activity() {
     s_shader_compiling = ImGui::GetTime() - s_shader_last_change < 0.75;
 }
 
-enum class MenuPage { Main, Display, Keyboard, Controller, Friends, OnlineLogin, Amiibo, Mods, ModPage };
+enum class MenuPage { Main, Display, Keyboard, Controller, Friends, OnlineLogin, Amiibo, Mods, ModPage, VR };
 // F4 (GX2 thread) asks for the Friends page: when the menu is closed it opens on that page; when it is open the
 // render thread switches to it (or closes the menu when already there).
 std::atomic<bool> s_friends_request{false};
@@ -111,7 +114,8 @@ MenuPage s_menu_page = MenuPage::Main;
 uint64_t s_selected_mod_page = 0;
 gx2_graphics_menu::Page s_graphics_page = gx2_graphics_menu::Page::None; // graphics/weather/camera/cinema page
 bool s_prev_menu_open = false;
-bool s_capture = false; // waiting for the key/button of the selected action
+bool s_panel_mode = false; // this frame fills the VR menu panel
+bool s_capture = false;    // waiting for the key/button of the selected action
 MenuPage s_capture_page = MenuPage::Keyboard;
 int s_capture_action = 0;
 MenuPage s_focused_page = MenuPage::Keyboard;
@@ -1050,6 +1054,7 @@ const char* menu_title(MenuPage page) {
     case MenuPage::OnlineLogin: return "Online Account";
     case MenuPage::Amiibo: return "amiibo";
     case MenuPage::Mods: return "Mods";
+    case MenuPage::VR: return "VR";
     default: return "Settings";
     }
 }
@@ -1111,12 +1116,99 @@ void build_display_page() {
     ImGui::Spacing();
     if (ImGui::Button("Back")) s_menu_page = MenuPage::Main;
 }
+// VR page: the headset options (vr_options.h), applied at once; vr.ini is written once a slider is let go.
+void build_vr_page() {
+    static bool unsaved = false;
+    rbrew_vr::Options o = rbrew_vr::options();
+    bool dirty = false;
+    ImGui::SeparatorText("View");
+    dirty |= ImGui::Checkbox("Theater mode (a big screen instead of first person)", &o.theater);
+    if (o.theater != !rbrew_vr::enabled()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(after restart)");
+    }
+    if (o.theater) {
+        dirty |= ImGui::SliderFloat("Screen width", &o.screen_width, 1.0f, 6.0f, "%.1f m");
+        dirty |= ImGui::SliderFloat("Screen distance", &o.screen_distance, 1.0f, 6.0f, "%.1f m");
+    } else {
+        dirty |= ImGui::SliderFloat("Field of view", &o.fovy, 60.0f, 110.0f, "%.0f degrees");
+        dirty |= ImGui::Checkbox("Square view (sharper: no pixels outside the lenses)", &o.square_view);
+        ImGui::TextDisabled("Experimental. Turn it off if the picture looks stretched.");
+        dirty |= ImGui::SliderFloat("Your eye height", &o.user_eye, 1.0f, 2.0f, "%.2f m");
+    }
+    auto settings = rs::get();
+    int resolution = settings.resolution;
+    if (ImGui::Combo("Render resolution", &resolution, kResolutionLabels, rs::kResolutionCount)) {
+        settings.resolution = resolution;
+        rs::set(settings);
+    }
+    if (settings.resolution != rs::active_resolution()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(after restart)");
+    }
+
+    ImGui::SeparatorText("Turning and comfort");
+    int snap = int(o.body.snap_turn + 0.5f);
+    if (ImGui::SliderInt("Snap turn", &snap, 0, 90, snap ? "%d degrees" : "smooth")) {
+        o.body.snap_turn = float(snap);
+        dirty = true;
+    }
+    if (!snap) dirty |= ImGui::SliderFloat("Smooth turn speed", &o.body.smooth_turn, 30.0f, 360.0f, "%.0f deg/s");
+    dirty |= ImGui::SliderFloat("Lean distance", &o.lean_radius, 0.1f, 1.0f, "%.2f m");
+
+    ImGui::SeparatorText("Aim and controls");
+    dirty |= ImGui::SliderFloat("Aim speed", &o.aim_gain, 0.1f, 1.0f, "%.2f");
+    dirty |=
+        ImGui::SliderFloat("Aim smoothing", &o.body.aim_smooth, 0.0f, 5.0f, o.body.aim_smooth > 0 ? "%.1f Hz" : "off");
+    dirty |= ImGui::SliderFloat("Stick deadzone", &o.body.stick_deadzone, 0.0f, 0.3f, "%.2f");
+    dirty |= ImGui::Checkbox("Gestures (crouch, swings, throws)", &o.body.gestures);
+    dirty |= ImGui::Checkbox("Left-handed", &o.body.left_handed);
+    static const char* const kWeapons[] = {"Shooter", "Roller", "Brush", "Charger", "Splatling"};
+    int weapon = int(o.body.weapon);
+    if (ImGui::Combo("Weapon", &weapon, kWeapons, IM_ARRAYSIZE(kWeapons))) {
+        o.body.weapon = rbrew_vr::WeaponClass(weapon);
+        dirty = true;
+    }
+
+    ImGui::SeparatorText("Headset");
+    static const int kRates[] = {72, 80, 90, 120};
+    static const char* const kRateLabels[] = {"72 Hz", "80 Hz", "90 Hz", "120 Hz (smoothest for 60 FPS)"};
+    int rate = 3;
+    for (int i = 0; i < 4; ++i)
+        if (o.refresh == kRates[i]) rate = i;
+    if (ImGui::Combo("Refresh rate", &rate, kRateLabels, 4)) {
+        o.refresh = kRates[rate];
+        dirty = true;
+    }
+    dirty |= ImGui::Checkbox("Maximum clocks", &o.boost);
+    ImGui::SameLine();
+    ImGui::TextDisabled(o.boost ? "(fastest, warmer)" : "(sustained, cooler)");
+
+    if (dirty) {
+        rbrew_vr::set_options(o, false);
+        unsaved = true;
+    }
+    if (unsaved && !ImGui::IsAnyItemActive()) {
+        rbrew_vr::set_options(rbrew_vr::options(), true);
+        unsaved = false;
+    }
+    ImGui::Spacing();
+    ImGui::TextDisabled("Hold the left menu button to open or close this menu.");
+    if (ImGui::Button("Back")) s_menu_page = MenuPage::Main;
+}
+
 void build_settings_window() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 center(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
                         viewport->WorkPos.y + viewport->WorkSize.y * 0.5f);
-    ImGui::SetNextWindowPos(center, ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(560, 640), ImGuiCond_FirstUseEver);
+    if (s_panel_mode) {
+        // The VR panel is the window.
+        ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
+        ImGui::SetNextWindowSize(viewport->WorkSize, ImGuiCond_Always);
+    } else {
+        ImGui::SetNextWindowPos(center, ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(560, 640), ImGuiCond_FirstUseEver);
+    }
     bool open = true;
     // One window ID for every page (the title shows the page).
     std::string page_title = s_graphics_page != gx2_graphics_menu::Page::None
@@ -1132,7 +1224,9 @@ void build_settings_window() {
         }
     }
     const std::string window = page_title + "###settings";
-    if (!ImGui::Begin(window.c_str(), &open)) {
+    const ImGuiWindowFlags flags =
+        s_panel_mode ? ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse : 0;
+    if (!ImGui::Begin(window.c_str(), &open, flags)) {
         ImGui::End();
         return;
     }
@@ -1156,6 +1250,12 @@ void build_settings_window() {
     }
     if (s_menu_page == MenuPage::Amiibo) {
         build_amiibo_page();
+        ImGui::End();
+        if (!open) set_menu_open(false);
+        return;
+    }
+    if (s_menu_page == MenuPage::VR) {
+        build_vr_page();
         ImGui::End();
         if (!open) set_menu_open(false);
         return;
@@ -1214,6 +1314,7 @@ void build_settings_window() {
     const auto graphics_tile = [&](gx2_graphics_menu::Page page) {
         if (tile(gx2_graphics_menu::title(page))) s_graphics_page = page;
     };
+    if (gx2xr::active()) menu_tile(MenuPage::VR);
     menu_tile(MenuPage::Display);
     graphics_tile(gx2_graphics_menu::Page::Graphics);
     menu_tile(MenuPage::Keyboard);
@@ -1452,7 +1553,7 @@ bool ensure_ready(SDL_Window* window, VkInstance instance, VkPhysicalDevice phys
     return backend_init(window, instance, physical, device, queue_family, queue, format, image_count);
 }
 
-ImDrawData* begin_frame(VkExtent2D extent) {
+ImDrawData* begin_frame(VkExtent2D extent, const PanelPointer* panel) {
     if (!s_ready) return nullptr;
     const bool show_login = startup_login_active();
     const bool show_menu = !show_login && menu_open();
@@ -1483,10 +1584,22 @@ ImDrawData* begin_frame(VkExtent2D extent) {
 
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL2_NewFrame();
+    s_panel_mode = panel != nullptr;
+    if (panel) {
+        // The panel is the display, the controller is the mouse (after the SDL backend, so it wins).
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(float(extent.width), float(extent.height));
+        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+        io.MouseDrawCursor = panel->inside;
+        io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+        io.AddMousePosEvent(panel->inside ? panel->x : -FLT_MAX, panel->inside ? panel->y : -FLT_MAX);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, panel->down);
+        if (panel->wheel != 0.0f) io.AddMouseWheelEvent(0.0f, panel->wheel);
+    }
     ImGui::NewFrame();
 
-    // Keep the interface readable from 720p to 4K.
-    ImGui::GetIO().FontGlobalScale = std::clamp(float(extent.height) / 1080.0f, 1.0f, 2.0f);
+    // Keep the interface readable from 720p to 4K; in the headset, large enough to point at.
+    ImGui::GetIO().FontGlobalScale = panel ? 1.4f : std::clamp(float(extent.height) / 1080.0f, 1.0f, 2.0f);
 
     const bool fresh_menu = show_menu && !s_prev_menu_open;
     if (show_menu != s_prev_menu_open)

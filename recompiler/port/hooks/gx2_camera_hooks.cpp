@@ -44,7 +44,12 @@ namespace {
 struct FovSearch {
     uint32_t field = 0;
     float original = 0;
+    uint32_t projection = 0; // its sead::PerspectiveProjection (near at +0, aspect at +24), 0 = none
 };
+// The projection's aspect (width over height) is believable.
+bool plausible_aspect(float aspect) {
+    return aspect > 0.5f && aspect < 3.0f;
+}
 // A search reads every resident heap page (hundreds of MB on the Quest).
 // Bumping the generation cancels the running one within about 1 MB of reads,
 // so dropping it never makes the game thread wait for the whole scan.
@@ -56,6 +61,7 @@ FovSearch find_fov(const uint8_t* mem, uint32_t generation) {
     rbrew_set_thread_role(RbrewThreadRole::Background);
     struct Proj {
         float near_, far_, fovy;
+        uint32_t address;
     };
     std::vector<Proj> projections;
     bool cancelled = false;
@@ -67,7 +73,7 @@ FovSearch find_fov(const uint8_t* mem, uint32_t generation) {
             if (std::abs(rf(mem, a + 12) - std::sin(y * 0.5f)) > 1e-3f &&
                 std::abs(rf(mem, a + 12) - std::sin(y)) > 1e-3f)
                 continue;
-            projections.push_back({n, f, y});
+            projections.push_back({n, f, y, plausible_aspect(rf(mem, a + 24)) ? a : 0});
         }
     });
     FovSearch best;
@@ -80,7 +86,7 @@ FovSearch find_fov(const uint8_t* mem, uint32_t generation) {
             const float n = rf(mem, a + 4), f = rf(mem, a + 8);
             for (const auto& pr : projections)
                 if (n == pr.near_ && f == pr.far_ && std::abs(d * 0.0174533f - pr.fovy) < 1e-3f) {
-                    best = {a, d};
+                    best = {a, d, pr.address};
                     break;
                 }
         }
@@ -165,6 +171,37 @@ FovDriver s_fov;
 // own field. The game's smoothing and run-widening stay untouched.
 std::atomic<float> s_fov_scale{1.0f};
 std::atomic<uint32_t> s_fov_field{0};
+std::atomic<uint32_t> s_fov_projection{0};
+// First person: the square view's aspect into the game's projection before it builds its matrix. Returns the
+// aspect the projection now holds (0 = no projection known).
+float apply_vr_aspect(uint8_t* mem) {
+    const uint32_t projection = s_fov_projection.load(std::memory_order_relaxed);
+    if (!projection || !rbrew_memory_accessible(mem, projection, 28)) return 0.0f;
+    const float aspect = rf(mem, projection + 24);
+    if (!plausible_aspect(aspect)) return 0.0f;
+    // The game's own aspect is kept apart: it is what the square view goes back to.
+    static float game_aspect = 0;
+    if (std::abs(aspect - 1.0f) > 1e-4f) game_aspect = aspect;
+    const float wanted = rbrew_vr::render_aspect(game_aspect > 0 ? game_aspect : aspect);
+    if (wanted != aspect) wf(mem, projection + 24, wanted);
+    return wanted;
+}
+// The aspect of the matrix the projection last built (sead keeps it near its fields): m11 / m00 of the
+// perspective matrix, with m11 = 1 / tan(fovy / 2). `fallback` when no matrix is found.
+float built_aspect(const uint8_t* mem, float fallback) {
+    const uint32_t projection = s_fov_projection.load(std::memory_order_relaxed);
+    if (!projection || !rbrew_memory_accessible(mem, projection - 0x100, 0x200)) return fallback;
+    const float tan_half = rf(mem, projection + 20);
+    if (!(tan_half > 0.05f && tan_half < 20.0f)) return fallback;
+    const float cot = 1.0f / tan_half;
+    for (uint32_t m11 = projection - 0x100 + 20; m11 < projection + 0x100; m11 += 4) {
+        if (m11 >= projection && m11 < projection + 28) continue; // the fields themselves
+        if (std::abs(rf(mem, m11) - cot) > cot * 1e-3f) continue;
+        const float m00 = rf(mem, m11 - 20);
+        if (m00 > 0 && plausible_aspect(cot / m00)) return cot / m00;
+    }
+    return fallback;
+}
 std::atomic<bool> s_fly{false};
 std::atomic<float> s_fly_fov{55.0f}; // fly camera zoom (degrees)
 void fov_hook(CPUState* cpu, uint32_t, HostFunc original) {
@@ -173,6 +210,7 @@ void fov_hook(CPUState* cpu, uint32_t, HostFunc original) {
                                                               : s_fov_scale.load(std::memory_order_relaxed);
     if (field && rbrew_vr::enabled()) {
         // First person: the headset's field of view, whatever the game asks (no scope zoom either).
+        apply_vr_aspect(cpu->mem);
         const float deg = float(cpu->f[1]);
         if (deg >= 20.f && deg <= 120.f && std::abs(deg - rf(cpu->mem, field)) < 0.01f) cpu->f[1] = rbrew_vr::fovy();
     } else if (field && scale != 1.0f) {
@@ -266,6 +304,7 @@ void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
                 player[i] = rf(mem, eye - 0x1C + 4 * i);
                 focus[i] = rf(mem, eye + 0x0C + 4 * i);
             }
+            if (rbrew_vr::enabled()) rbrew_vr::note_render_aspect(built_aspect(mem, apply_vr_aspect(mem)));
             if (rbrew_vr::view(player, focus, pos, at, vr_pos, vr_at, vr_up)) {
                 // First person: the head's view; the game's camera keeps aiming (vr_first_person.h).
                 for (int i = 0; i < 3; ++i) {
@@ -584,6 +623,7 @@ void camera_frame(const CameraFrameContext& context) {
             }
         }
         s_fov_field.store(c.ready ? c.found.field : 0, std::memory_order_relaxed);
+        s_fov_projection.store(c.ready ? c.found.projection : 0, std::memory_order_relaxed);
         rbrew_camtrace::set_search(!context.camera_scene ? 0 : c.ready ? 3 : c.job.valid() ? 2 : 1);
         // Spawn hack: track the character, move it on request.
         // RBREW_SPAWN_TEST=<frame> (diagnostics): save the spot there, spawn

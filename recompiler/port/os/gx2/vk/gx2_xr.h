@@ -54,18 +54,31 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height);
 // rules as `source`) for the wrist map; a null image hides it.
 void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height);
 
+// Render thread, before present(): the settings menu image (same byte rules), shown as a panel in front of the
+// player while it is open; a null image hides it. While the menu is open the controllers drive it: hold the left
+// menu button to open or close it (a tap is +), point with either hand, the trigger clicks, the stick scrolls.
+void set_menu_image(VkImage image, VkFormat format, uint32_t width, uint32_t height);
+struct MenuPointer {
+    bool inside = false; // a controller points at the panel
+    float u = 0, v = 0;  // 0..1 from the top left
+    bool down = false;   // its trigger
+    float wheel = 0;     // lines scrolled since the last call (up > 0)
+};
+// Render thread: the pointer on the menu panel.
+MenuPointer menu_pointer();
+
 struct Pad {
     bool a = false, b = false, x = false, y = false;
     bool zl = false, zr = false, l = false, r = false;
     bool plus = false, minus = false, stick_l = false, stick_r = false;
     float lx = 0, ly = 0, rx = 0, ry = 0; // y > 0 = up
 };
-// Touch controller state (any thread). False when no session is focused.
+// Touch controller state (any thread). False when no session is focused or the menu is open.
 bool read_pad(Pad& pad);
 // Head and hand poses with velocities (LOCAL space), predicted for when a
 // frame started now reaches the display (the measured read-to-display
 // latency), and the raw controller values (any thread). False when not
-// focused.
+// focused or the menu is open.
 bool read_frame(rbrew_vr::Frame& frame);
 // A haptic pulse on a controller (0 left, 1 right), amplitude 0..1 (any thread).
 void vibrate(int hand, float amplitude, float seconds);

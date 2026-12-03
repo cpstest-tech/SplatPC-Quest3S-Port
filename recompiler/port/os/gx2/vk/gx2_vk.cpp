@@ -2858,6 +2858,73 @@ static VkImageView swapchain_view(uint32_t index) {
     }
     return views[index];
 }
+// VR: the settings menu drawn into an offscreen panel, which the headset shows in front of the player
+// (gx2_xr.h set_menu_image). Raw UNORM bytes, copied into an sRGB swapchain like the guest frames.
+static void render_vr_menu() {
+    constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    constexpr VkExtent2D kExtent{1024, 1024};
+    static Image panel;
+    if (!gx2_imgui::menu_open() && !gx2_imgui::startup_login_active()) {
+        gx2xr::set_menu_image(VK_NULL_HANDLE, kFormat, 0, 0);
+        return;
+    }
+    // The backend's own uploads (fonts) use the queue the headset's frame thread shares.
+    std::lock_guard lock(s_queue_lock);
+    if (!gx2_imgui::ensure_ready(s_window, s_instance, s_physical, s_device, s_queue_family, s_queue, kFormat, 4))
+        return;
+    if (!panel) {
+        ImageDesc desc;
+        desc.format = kFormat;
+        desc.width = kExtent.width;
+        desc.height = kExtent.height;
+        desc.usage =
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (!create_image(panel, desc)) return;
+    }
+    const gx2xr::MenuPointer pointer = gx2xr::menu_pointer();
+    gx2_imgui::PanelPointer input;
+    input.inside = pointer.inside;
+    input.x = pointer.u * float(kExtent.width);
+    input.y = pointer.v * float(kExtent.height);
+    input.down = pointer.down;
+    input.wheel = pointer.wheel;
+    ImDrawData* draw = gx2_imgui::begin_frame(kExtent, &input);
+    if (!draw) {
+        gx2xr::set_menu_image(VK_NULL_HANDLE, kFormat, 0, 0);
+        return;
+    }
+    barrier_if_dirty();
+    VkCommandBuffer cb = cmd();
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = panel.image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cb, &dependency);
+    const VkClearColorValue clear{{0.02f, 0.02f, 0.03f, 1.0f}};
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cb, panel.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
+    // Draws and leaves the panel in TRANSFER_DST_OPTIMAL; back to GENERAL for the headset's copy.
+    gx2_imgui::render_draw_data(draw, cb, panel.image, image_view(panel, {}), kExtent);
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier2(cb, &dependency);
+    note_gpu_write(panel);
+    gx2xr::set_menu_image(panel.image, kFormat, kExtent.width, kExtent.height);
+}
+
 bool present(Image& source, uint32_t width, uint32_t height) {
     // A present is never part of the 120 FPS replay frame: the in-between
     // present ran with capture on, so ImGui's draws and its font uploads were
@@ -2878,6 +2945,7 @@ bool present(Image& source, uint32_t width, uint32_t height) {
     }
     leave_rendering();
     if (gx2xr::active()) {
+        render_vr_menu();
         const bool shown = gx2xr::present(source.image, source.desc.format, std::min(width, source.desc.width),
                                           std::min(height, source.desc.height));
         ++s_presents;

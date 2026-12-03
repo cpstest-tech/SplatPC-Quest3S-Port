@@ -18,40 +18,13 @@ namespace {
 
 constexpr float kDegrees = 3.14159265f / 180.0f;
 
-float env_float(const char* name, float fallback) {
-    const char* v = std::getenv(name);
-    return v && *v ? float(std::atof(v)) : fallback;
-}
-bool env_bool(const char* name, bool fallback) {
-    const char* v = std::getenv(name);
-    return v && *v ? v[0] != '0' : fallback;
-}
-
-WeaponClass weapon_from_env() {
-    const char* v = std::getenv("RBREW_VR_WEAPON");
-    if (!v) return WeaponClass::Shooter;
-    if (!std::strcmp(v, "roller")) return WeaponClass::Roller;
-    if (!std::strcmp(v, "brush")) return WeaponClass::Brush;
-    if (!std::strcmp(v, "charger")) return WeaponClass::Charger;
-    if (!std::strcmp(v, "splatling")) return WeaponClass::Splatling;
-    return WeaponClass::Shooter;
-}
-
-// View settings that are not part of the body logic.
-struct ViewSettings {
-    float fovy = 95.0f;        // vertical degrees the game renders; the layer is shown with the same
-    float user_eye = 1.6f;     // the player's standing eye height (metres): sets the world scale
-    float eye_units = 0.0f;    // the character's eye height in game units, 0 = from the game camera's focus
-    float squid_ratio = 0.35f; // squid eye height, as a share of the character's
-    float lean_radius = 0.4f;  // head motion away from the play centre before it stops (metres)
-    float eye_forward = 0.1f;  // view this far ahead of the head (metres), out of the character's own head
-    float aim_gain = 0.85f;    // share of the aim error the game camera turns by per frame
-};
-
 struct State {
-    Settings body_settings;
-    ViewSettings view;
     Body body;
+
+    // Options: written by the menu (render thread), read by every thread.
+    std::mutex options_lock;
+    Options options;
+    std::atomic<uint32_t> generation{0};
 
     // Game thread.
     Frame frame;
@@ -62,6 +35,7 @@ struct State {
     Vec3 centre;           // the play area centre (LOCAL), at the last re-centre
     float eye_units = 12.0f, eye_now = 12.0f;
     double last_view_time = -1;
+    float aspect = 0; // the game's projection aspect this frame (0 = not known)
     // The game's aim at the last view, and whether the next pad read may correct it.
     float game_yaw = 0, game_pitch = 0;
     bool aim_fresh = false;
@@ -77,43 +51,25 @@ struct State {
     float ink_level = -1; // -1: the ink tank is not known yet
     Pose rendered_head;
     double rendered_sampled = 0;
+    float rendered_aspect = 0;
     bool rendered = false;
     bool map_visible = false;
 };
 
-void load_settings(State& s) {
-    Settings& b = s.body_settings;
-    b.gestures = env_bool("RBREW_VR_GESTURES", true);
-    b.left_handed = env_bool("RBREW_VR_LEFT_HANDED", false);
-    b.weapon = weapon_from_env();
-    b.crouch_enter = env_float("RBREW_VR_CROUCH_ENTER", b.crouch_enter);
-    b.crouch_exit = std::min(env_float("RBREW_VR_CROUCH_EXIT", b.crouch_exit), b.crouch_enter);
-    b.crouch_dwell = env_float("RBREW_VR_CROUCH_DWELL", b.crouch_dwell);
-    b.snap_turn = env_float("RBREW_VR_SNAP_TURN", b.snap_turn);
-    b.smooth_turn = env_float("RBREW_VR_SMOOTH_TURN", b.smooth_turn);
-    b.throw_speed = env_float("RBREW_VR_THROW_SPEED", b.throw_speed);
-    b.flick_speed = env_float("RBREW_VR_FLICK_SPEED", b.flick_speed);
-    b.paint_drop = env_float("RBREW_VR_PAINT_DROP", b.paint_drop);
-    b.wrist_view = env_float("RBREW_VR_WRIST_VIEW", b.wrist_view);
-    b.charge_seconds = env_float("RBREW_VR_CHARGE_SECONDS", b.charge_seconds);
-    b.stick_deadzone = std::clamp(env_float("RBREW_VR_DEADZONE", b.stick_deadzone), 0.0f, 0.5f);
-    b.aim_smooth = std::max(env_float("RBREW_VR_AIM_SMOOTH", b.aim_smooth), 0.0f);
-    b.aim_beta = std::max(env_float("RBREW_VR_AIM_BETA", b.aim_beta), 0.0f);
-    ViewSettings& v = s.view;
-    v.fovy = std::clamp(env_float("RBREW_VR_FOVY", v.fovy), 60.0f, 110.0f);
-    v.user_eye = std::max(env_float("RBREW_VR_USER_EYE", v.user_eye), 0.8f);
-    v.eye_units = env_float("RBREW_VR_EYE_UNITS", v.eye_units);
-    v.squid_ratio = env_float("RBREW_VR_SQUID_EYE", v.squid_ratio);
-    v.lean_radius = env_float("RBREW_VR_LEAN", v.lean_radius);
-    v.eye_forward = env_float("RBREW_VR_EYE_FORWARD", v.eye_forward);
-    v.aim_gain = std::clamp(env_float("RBREW_VR_AIM_GAIN", v.aim_gain), 0.1f, 1.0f);
-}
+constexpr const char* kOptionsFile = "vr.ini"; // next to settings.ini
 
-// Read by the game, render and frame threads: built once, thread-safe.
+// Read by the game, render and frame threads: built once, thread-safe. vr.ini, then the set variables.
 State& state() {
     static State& s = *[] {
         State* created = new State;
-        load_settings(*created);
+        if (std::FILE* file = std::fopen(kOptionsFile, "rb")) {
+            std::string text;
+            char chunk[512];
+            for (size_t n; (n = std::fread(chunk, 1, sizeof chunk, file)) > 0;) text.append(chunk, n);
+            std::fclose(file);
+            decode(text, created->options);
+        }
+        apply_environment(created->options);
         return created;
     }();
     return s;
@@ -130,19 +86,49 @@ Vec3 to_vec(const float v[3]) {
 } // namespace
 
 bool enabled() {
-    static const bool wanted = [] {
-        const char* v = std::getenv("RBREW_VR_VIEW");
-        return !(v && !std::strcmp(v, "theater"));
-    }();
+    static const bool wanted = !options().theater; // the view mode changes at the next start
     return wanted && gx2xr::active();
 }
 
-const Settings& settings() {
-    return state().body_settings;
+Options options() {
+    State& s = state();
+    std::lock_guard lock(s.options_lock);
+    return s.options;
+}
+
+void set_options(const Options& options, bool save) {
+    State& s = state();
+    Options normalized = options;
+    normalize(normalized);
+    {
+        std::lock_guard lock(s.options_lock);
+        s.options = normalized;
+    }
+    s.generation.fetch_add(1, std::memory_order_release);
+    if (!save) return;
+    if (std::FILE* file = std::fopen(kOptionsFile, "wb")) {
+        const std::string text = encode(normalized);
+        std::fwrite(text.data(), 1, text.size(), file);
+        std::fclose(file);
+    } else {
+        RBREW_LOG_ERROR("vr", "cannot write %s", kOptionsFile);
+    }
+}
+
+uint32_t options_generation() {
+    return state().generation.load(std::memory_order_acquire);
 }
 
 float fovy() {
-    return state().view.fovy;
+    return options().fovy;
+}
+
+float render_aspect(float game_aspect) {
+    return options().square_view ? 1.0f : game_aspect;
+}
+
+void note_render_aspect(float aspect) {
+    state().aspect = aspect;
 }
 
 bool pad_read(Intent& out) {
@@ -153,7 +139,8 @@ bool pad_read(Intent& out) {
         return false;
     }
     s.frame_valid = true;
-    out = s.body.update(s.frame, s.body_settings);
+    const Options o = options();
+    out = s.body.update(s.frame, o.body);
     for (int i = 0; i < out.pulse_count; ++i) vibrate(out.pulses[i]);
     if (out.recenter) s.recenter = true;
     s.world_yaw = wrap_angle(s.world_yaw + out.turn);
@@ -175,7 +162,7 @@ bool pad_read(Intent& out) {
         const Vec3 aim = turn(out.aim_direction, s.world_yaw);
         const float yaw_error = wrap_angle(yaw_of(aim) - s.game_yaw) / kDegrees;
         const float pitch_error = (std::clamp(pitch_of(aim), -75 * kDegrees, 60 * kDegrees) - s.game_pitch) / kDegrees;
-        const float k = s.view.aim_gain / float(rbrew_mouse_camera::kCameraPerMouse);
+        const float k = o.aim_gain / float(rbrew_mouse_camera::kCameraPerMouse);
         rbrew_mouse_camera::yaw_queue().offer(-yaw_error * k);
         rbrew_mouse_camera::pitch_queue().offer(-pitch_error * k);
     }
@@ -187,6 +174,7 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     State& s = state();
     if (!enabled() || !s.frame_valid || !s.frame.head.valid) return false;
     const Frame& f = s.frame;
+    const Options o = options();
     const Vec3 game_forward = normalized(to_vec(game_at) - to_vec(game_pos));
     s.game_yaw = yaw_of(game_forward);
     s.game_pitch = pitch_of(game_forward);
@@ -202,19 +190,19 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
 
     // The character's eye height: the game camera's focus sits at the head, unless told otherwise.
     const float measured = focus[1] - player[1];
-    if (s.view.eye_units > 0)
-        s.eye_units = s.view.eye_units;
+    if (o.eye_units > 0)
+        s.eye_units = o.eye_units;
     else if (s.body.form() == Body::Form::Human && measured > 2.0f && measured < 60.0f)
         s.eye_units += (measured - s.eye_units) * 0.05f;
-    const float scale = s.eye_units / s.view.user_eye; // game units per metre
+    const float scale = s.eye_units / o.user_eye; // game units per metre
 
     // The head's motion from the centre, limited so it cannot lean far into walls.
     Vec3 lean = f.head.position - s.centre;
     lean.y = std::min(f.head.position.y - s.body.standing_level(), 0.0f);
     const float flat = std::sqrt(lean.x * lean.x + lean.z * lean.z);
-    if (flat > s.view.lean_radius) {
+    if (flat > o.lean_radius) {
         // Walking further moves the centre along: the view stops at the radius.
-        const float pull = (flat - s.view.lean_radius) / flat;
+        const float pull = (flat - o.lean_radius) / flat;
         s.centre.x += lean.x * pull;
         s.centre.z += lean.z * pull;
         lean.x -= lean.x * pull;
@@ -224,7 +212,7 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     // Squid form: close to the surface, eased over about 0.1 s.
     const bool squid = s.body.form() == Body::Form::Squid;
     const float eye_target =
-        squid ? s.eye_units * s.view.squid_ratio : std::max(s.eye_units + lean.y * scale, s.eye_units * 0.3f);
+        squid ? s.eye_units * o.squid_ratio : std::max(s.eye_units + lean.y * scale, s.eye_units * 0.3f);
     const double now = f.time;
     const float dt = s.last_view_time < 0 ? 1.0f : float(std::clamp(now - s.last_view_time, 0.0, 0.1));
     s.last_view_time = now;
@@ -238,7 +226,7 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     ahead = normalized(ahead);
     const Vec3 offset = turn(Vec3{lean.x, 0, lean.z}, s.world_yaw) * scale;
     const Vec3 eye =
-        to_vec(player) + Vec3{0, s.eye_now, 0} + offset + ahead * (s.view.eye_forward * scale * (squid ? 0.0f : 1.0f));
+        to_vec(player) + Vec3{0, s.eye_now, 0} + offset + ahead * (o.eye_forward * scale * (squid ? 0.0f : 1.0f));
     const Vec3 target = eye + forward * 10.0f;
     pos[0] = eye.x, pos[1] = eye.y, pos[2] = eye.z;
     at[0] = target.x, at[1] = target.y, at[2] = target.z;
@@ -247,16 +235,18 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     std::lock_guard lock(s.shared);
     s.rendered_head = f.head;
     s.rendered_sampled = f.sampled;
+    s.rendered_aspect = s.aspect;
     s.rendered = true;
     return true;
 }
 
-bool rendered_head(Pose& head, double& sampled) {
+bool rendered_head(Pose& head, double& sampled, float& aspect) {
     State& s = state();
     std::lock_guard lock(s.shared);
     if (!s.rendered) return false;
     head = s.rendered_head;
     sampled = s.rendered_sampled;
+    aspect = s.rendered_aspect;
     return true;
 }
 
@@ -405,7 +395,7 @@ void player_update(uint8_t* mem, uint32_t player) {
 }
 
 void notify(GameEvent event) {
-    if (enabled()) vibrate(Body::pulse_for(event, state().body_settings));
+    if (enabled()) vibrate(Body::pulse_for(event, options().body));
 }
 
 } // namespace rbrew_vr

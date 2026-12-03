@@ -1,6 +1,7 @@
 // First-person VR body logic (hooks/vr_body.h): squid form, swings, bomb throws, wrist map, turning.
 #include "hooks/vr_body.h"
 #include "hooks/vr_game_probe.h"
+#include "hooks/vr_options.h"
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -276,6 +277,36 @@ static void gauge_probe() {
     check(out_of_range.found() < 0, "values beyond 100 are no gauge");
 }
 
+static void options() {
+    Options o;
+    o.fovy = 100;
+    o.square_view = true;
+    o.body.weapon = WeaponClass::Charger;
+    o.body.left_handed = true;
+    o.refresh = 90;
+    o.boost = false;
+    o.theater = true;
+    Options back;
+    decode(encode(o), back);
+    check(back.fovy == 100 && back.square_view && back.body.weapon == WeaponClass::Charger, "vr.ini round trip");
+    check(back.body.left_handed && back.refresh == 90 && !back.boost && back.theater, "vr.ini round trip (flags)");
+
+    Options odd;
+    decode("# comment\nfovy=300\nrefresh=10\nunknown=1\naim_gain=5\nweapon=bucket\n", odd);
+    check(odd.fovy == 110 && odd.refresh == 60 && odd.aim_gain == 1.0f, "out of range values are clamped");
+    check(odd.body.weapon == WeaponClass::Shooter, "an unknown weapon is a shooter");
+
+#if !defined(_WIN32)
+    setenv("RBREW_VR_FOVY", "80", 1);
+    setenv("RBREW_XR_PERF", "sustained", 1);
+    Options env = back;
+    apply_environment(env);
+    unsetenv("RBREW_VR_FOVY");
+    unsetenv("RBREW_XR_PERF");
+    check(env.fovy == 80 && !env.boost && env.square_view, "a set variable wins, the rest stays");
+#endif
+}
+
 int main() {
     try {
         math();
@@ -286,6 +317,7 @@ int main() {
         sticks_and_triggers();
         body();
         gauge_probe();
+        options();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "vr body: %s\n", e.what());
         return 1;

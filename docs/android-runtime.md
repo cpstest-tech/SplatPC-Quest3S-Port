@@ -102,6 +102,30 @@ The session asks for the most the headset gives:
 
 The log line `extensions: refresh 1, performance 1, threads 1, timespec 1, layer settings 1` shows which of these the runtime accepted.
 
+### Settings menu in the headset
+
+Hold the left menu button (≡) for 0.6 s to open or close the settings menu; a tap stays + for the game. The menu is the same ImGui menu as on PC: `gx2vk` draws it into a 1024×1024 offscreen panel (`render_vr_menu`), and the frame thread shows it as a quad 0.8 m wide, 0.9 m in front of where you looked when it opened. Either hand points at it; the trigger clicks, the stick scrolls and a short vibration confirms each click. While it is open the game gets no buttons, but the head still looks around.
+
+Its **VR** page holds the headset options. They apply at once and are kept in `vr.ini` next to `settings.ini` (`hooks/vr_options.h`, tested by `native_vr_body`). A set `RBREW_VR_*` / `RBREW_XR_*` variable still wins at start.
+
+| Option | `vr.ini` key | Variable | Default |
+|---|---|---|---|
+| Theater mode (next start) | `theater` | `RBREW_VR_VIEW=theater` | off |
+| Field of view | `fovy` | `RBREW_VR_FOVY` | 95° |
+| Square view | `square_view` | `RBREW_VR_SQUARE_VIEW` | off |
+| Your eye height | `user_eye` | `RBREW_VR_USER_EYE` | 1.6 m |
+| Snap turn (0 = smooth) / smooth speed | `snap_turn` / `smooth_turn` | `RBREW_VR_SNAP_TURN` / `RBREW_VR_SMOOTH_TURN` | 30° / 120°/s |
+| Lean distance | `lean` | `RBREW_VR_LEAN` | 0.4 m |
+| Aim speed / smoothing / stick deadzone | `aim_gain` / `aim_smooth` / `deadzone` | `RBREW_VR_AIM_GAIN` / `RBREW_VR_AIM_SMOOTH` / `RBREW_VR_DEADZONE` | 0.85 / 1.5 Hz / 0.12 |
+| Gestures, left-handed, weapon | `gestures`, `left_handed`, `weapon` | `RBREW_VR_GESTURES`, `RBREW_VR_LEFT_HANDED`, `RBREW_VR_WEAPON` | on, off, shooter |
+| Refresh rate | `refresh` | `RBREW_XR_REFRESH` | 120 Hz |
+| Maximum clocks | `boost` | `RBREW_XR_PERF=sustained` turns it off | on |
+| Theater screen width / distance | `screen_width` / `screen_distance` | `RBREW_XR_SCREEN_WIDTH` / `RBREW_XR_SCREEN_DISTANCE` | 2.4 m / 2.2 m |
+
+The page also has the render resolution of the Display page (after a restart).
+
+**Square view.** The game normally renders 16:9 at the chosen vertical field of view: at 95° that is about 125° across, wider than the lenses, so a third of the pixels are never seen. With the square view the game's projection (`sead::PerspectiveProjection`, found by the same heap search as the field of view, aspect at +24) gets an aspect of 1. The same image then holds a 95°×95° view, and the projection layer stretches it back. The layer reads the aspect from the matrix the game built, so if the game ignores the change the picture still has the right shape, just without the gain. It is experimental and off by default.
+
 ### First person (default)
 
 `hooks/vr_first_person` turns the game into a first-person game; `hooks/vr_body.h` holds the body logic, with no OpenXR or game memory, tested by `native_vr_body`.

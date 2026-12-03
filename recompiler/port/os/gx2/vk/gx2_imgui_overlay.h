@@ -74,9 +74,19 @@ bool consume_simple_overlay_changed(); // true once after the flag changed
 // failure.
 bool ensure_ready(SDL_Window* window, VkInstance instance, VkPhysicalDevice physical, VkDevice device,
                   uint32_t queue_family, VkQueue queue, VkFormat format, uint32_t image_count);
+// A pointer on an offscreen panel (the VR menu): position in panel pixels,
+// the primary button, and wheel lines scrolled (up > 0).
+struct PanelPointer {
+    bool inside = false;
+    float x = 0, y = 0;
+    bool down = false;
+    float wheel = 0;
+};
 // Builds the frame (drains queued input, NewFrame, overlay/menu windows) and
-// returns the draw data, or null when nothing should be drawn.
-ImDrawData* begin_frame(VkExtent2D extent);
+// returns the draw data, or null when nothing should be drawn. With `panel`
+// the interface fills an offscreen image of `extent` (the VR menu), driven by
+// that pointer, with larger text.
+ImDrawData* begin_frame(VkExtent2D extent, const PanelPointer* panel = nullptr);
 // Records the draw data over `target` (dynamic rendering). The target is
 // left in VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL.
 void render_draw_data(ImDrawData* draw_data, VkCommandBuffer cb, VkImage target, VkImageView target_view,

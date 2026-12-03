@@ -2,6 +2,7 @@
 
 #if defined(__ANDROID__) && defined(RBREW_OPENXR)
 #include "gx2_vk.h"
+#include "gx2_imgui_overlay.h"
 #include "../../../hooks/vr_first_person.h"
 #include "../../../runtime/host_thread_role.h"
 #include "../../../runtime/rbrew_diagnostics.h"
@@ -127,10 +128,21 @@ struct Content {
     bool first_person = false;
     rbrew_vr::Pose head; // the pose the screen image was rendered from
     double sampled = 0;  // when that pose was read (seconds, XrTime clock)
+    float aspect = 0;    // the projection aspect it was rendered with (0 = the image's)
     bool wrist = false;  // the wrist map is shown
     bool gauge = false;
     float ink = 0;
+    bool menu = false; // the settings menu panel has an image
 } s_content;
+
+// The settings menu: drawn by the render thread (gx2vk), placed and pointed at by the frame thread.
+Swapchain s_menu;
+SourceImage s_menu_source;            // render thread
+std::atomic<bool> s_menu_open{false}; // the menu (or the login dialog) is up: the game gets no Touch input
+constexpr float kMenuWidth = 0.8f;    // metres; the height follows the image
+constexpr double kMenuHold = 0.6;     // seconds on the left menu button to open or close it; a tap is +
+std::mutex s_pointer_mutex;
+MenuPointer s_pointer; // under s_pointer_mutex
 // The serial the frame thread last handed to the compositor (under gx2vk::queue_mutex()), and whether it is
 // rendering at all.
 uint64_t s_shown_serial = 0;
@@ -154,6 +166,10 @@ struct PendingPulse {
     float amplitude, seconds;
 };
 std::vector<PendingPulse> s_pulses; // under s_pad_mutex
+void queue_pulse(int hand, float amplitude, float seconds) {
+    std::lock_guard lock(s_pad_mutex);
+    if (s_pulses.size() < 16) s_pulses.push_back({hand, amplitude, seconds});
+}
 // Seconds from a pad read to the display of the frame it starts, measured by the frame thread.
 std::atomic<float> s_latency{0.045f};
 
@@ -170,11 +186,6 @@ bool ok(XrResult result, const char* what) {
     if (XR_SUCCEEDED(result)) return true;
     RBREW_LOG_ERROR("xr", "%s failed (%d)\n", what, int(result));
     return false;
-}
-
-float env_float(const char* name, float fallback) {
-    const char* v = std::getenv(name);
-    return v && *v ? float(std::atof(v)) : fallback;
 }
 
 bool load_loader() {
@@ -343,6 +354,27 @@ void apply_pulses() {
     }
 }
 
+// The left menu button: held, it opens or closes the settings menu; tapped, it is + for the game (a short press
+// sent on release, so holding never reaches the game). Returns the + state.
+bool menu_button(bool down, double now) {
+    static double held_since = -1, plus_until = -1;
+    static bool toggled = false;
+    if (down) {
+        if (held_since < 0) held_since = now;
+        if (!toggled && now - held_since >= kMenuHold) {
+            toggled = true;
+            gx2_imgui::set_menu_open(!gx2_imgui::menu_open());
+            queue_pulse(0, 0.3f, 0.04f);
+            queue_pulse(1, 0.3f, 0.04f);
+        }
+    } else {
+        if (held_since >= 0 && !toggled) plus_until = now + 0.1;
+        held_since = -1;
+        toggled = false;
+    }
+    return now < plus_until;
+}
+
 // Frame thread, once per display frame.
 void update_pad(XrTime time) {
     const bool focused = s_state == XR_SESSION_STATE_FOCUSED;
@@ -391,14 +423,14 @@ void update_pad(XrTime time) {
         frame.b = pad.b = boolean(s_bool[kB]);
         frame.x = pad.x = boolean(s_bool[kX]);
         frame.y = pad.y = boolean(s_bool[kY]);
-        frame.menu = pad.plus = boolean(s_bool[kMenu]);
+        frame.menu = pad.plus = menu_button(boolean(s_bool[kMenu]), double(time) * 1e-9);
         frame.stick_click[0] = pad.stick_l = boolean(s_bool[kStickLClick]);
         frame.stick_click[1] = pad.stick_r = boolean(s_bool[kStickRClick]);
         pad.zl = rbrew_vr::analog_button(frame.trigger[0], previous.zl);
         pad.zr = rbrew_vr::analog_button(frame.trigger[1], previous.zr);
         pad.l = rbrew_vr::analog_button(frame.squeeze[0], previous.l);
         pad.r = rbrew_vr::analog_button(frame.squeeze[1], previous.r);
-        const float deadzone = rbrew_vr::settings().stick_deadzone;
+        const float deadzone = rbrew_vr::options().body.stick_deadzone;
         pad.lx = left.x, pad.ly = left.y, pad.rx = right.x, pad.ry = right.y;
         rbrew_vr::radial_deadzone(pad.lx, pad.ly, deadzone);
         rbrew_vr::radial_deadzone(pad.rx, pad.ry, deadzone);
@@ -418,8 +450,8 @@ void update_pad(XrTime time) {
 
 void request_refresh_rate() {
     if (!x.xrRequestDisplayRefreshRateFB || !x.xrEnumerateDisplayRefreshRatesFB) return;
-    // 120 Hz shows a 60 FPS game at an even 2:1; RBREW_XR_REFRESH overrides.
-    const float wanted = env_float("RBREW_XR_REFRESH", 120.0f);
+    // 120 Hz shows a 60 FPS game at an even 2:1 (the VR menu, or RBREW_XR_REFRESH, chooses).
+    const float wanted = float(rbrew_vr::options().refresh);
     uint32_t count = 0;
     x.xrEnumerateDisplayRefreshRatesFB(s_session, 0, &count, nullptr);
     std::vector<float> rates(count);
@@ -431,12 +463,11 @@ void request_refresh_rate() {
         RBREW_LOG_INFO("xr", "display refresh %.0f Hz\n", best);
 }
 
-// The highest CPU and GPU clocks the headset grants: the recompiled game is bound by the CPU.
-// RBREW_XR_PERF=sustained asks for the level the headset can hold without heating up instead.
+// The highest CPU and GPU clocks the headset grants: the recompiled game is bound by the CPU. Without the
+// boost option (or with RBREW_XR_PERF=sustained), the level the headset can hold without heating up.
 void request_performance() {
     if (!x.xrPerfSettingsSetPerformanceLevelEXT) return;
-    const char* v = std::getenv("RBREW_XR_PERF");
-    const bool sustained = v && !std::strcmp(v, "sustained");
+    const bool sustained = !rbrew_vr::options().boost;
     const XrPerfSettingsLevelEXT level =
         sustained ? XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT : XR_PERF_SETTINGS_LEVEL_BOOST_EXT;
     const bool cpu = ok(x.xrPerfSettingsSetPerformanceLevelEXT(s_session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, level),
@@ -624,7 +655,7 @@ private:
         if (ok(x.xrReleaseSwapchainImage(chain.handle, &info), "xrReleaseSwapchainImage") && written)
             chain.released = true;
     }
-    static constexpr int kMax = 4;
+    static constexpr int kMax = 6;
     Swapchain* m_chains[kMax]{};
     int m_count = 0;
     VkCommandBuffer m_cb = VK_NULL_HANDLE;
@@ -691,7 +722,8 @@ struct Layers {
     XrCompositionLayerProjectionView views[2]{};
     XrCompositionLayerQuad wrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad gauge[2]{};
-    const XrCompositionLayerBaseHeader* list[5] = {};
+    XrCompositionLayerQuad menu{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    const XrCompositionLayerBaseHeader* list[6] = {};
     uint32_t count = 0;
     void add(const void* layer) { list[count++] = static_cast<const XrCompositionLayerBaseHeader*>(layer); }
 };
@@ -730,7 +762,9 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
         // The game rendered this image from `head` with a symmetric frustum: both eyes see it at that
         // pose (no stereo depth yet), and the compositor reprojects it to each display frame.
         const float half_y = 0.5f * rbrew_vr::fovy() * 3.14159265f / 180.0f;
-        const float half_x = std::atan(std::tan(half_y) * float(width) / float(height));
+        // The square view (or any aspect the game's projection was given) stretches the image back here.
+        const float aspect = c.aspect > 0 ? c.aspect : float(width) / float(height);
+        const float half_x = std::atan(std::tan(half_y) * aspect);
         for (XrCompositionLayerProjectionView& view : layers.views) {
             view = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
             view.pose = to_xr(c.head);
@@ -743,10 +777,9 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
         layers.projection.views = layers.views;
         layers.add(&layers.projection);
     } else {
-        // A 16:9 screen in front of the starting head position, at eye height.
-        // RBREW_XR_SCREEN_WIDTH / _DISTANCE (metres) size it.
-        static const float screen_width = env_float("RBREW_XR_SCREEN_WIDTH", 2.4f);
-        static const float distance = env_float("RBREW_XR_SCREEN_DISTANCE", 2.2f);
+        // A 16:9 screen in front of the starting head position, at eye height, sized by the VR options.
+        const rbrew_vr::Options options = rbrew_vr::options();
+        const float screen_width = options.screen_width, distance = options.screen_distance;
         XrCompositionLayerQuad& quad = layers.quad;
         quad.next = quad_settings();
         quad.space = s_space;
@@ -759,7 +792,7 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
         layers.add(&quad);
         return;
     }
-    const bool left_handed = rbrew_vr::settings().left_handed;
+    const bool left_handed = rbrew_vr::options().body.left_handed;
     const rbrew_vr::Hand weapon = left_handed ? rbrew_vr::kLeft : rbrew_vr::kRight;
     const rbrew_vr::Hand off = left_handed ? rbrew_vr::kRight : rbrew_vr::kLeft;
     // The GamePad screen on the wrist, while the player looks at it.
@@ -776,6 +809,87 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
         layers.add(&quad);
     }
     if (c.gauge) add_gauge(layers, hands.grip[weapon], weapon == rbrew_vr::kRight, c.ink);
+}
+
+// --- Settings menu panel (frame thread) ---------------------------------------------------------------------------
+
+struct Panel {
+    bool placed = false;
+    rbrew_vr::Pose pose;       // centre, +Z towards the player
+    float height = kMenuWidth; // metres, from the menu image (set under the queue lock)
+    bool down[2] = {};         // trigger per hand, as a mouse button
+};
+Panel s_panel;
+
+// While the menu is up: placed in front of the head when it opens (level, at the head's yaw), pointed at by the
+// controllers' aim rays; the trigger clicks and the stick scrolls.
+void update_panel(const rbrew_vr::Frame& f, double dt) {
+    const bool open = gx2_imgui::menu_open() || gx2_imgui::startup_login_active();
+    s_menu_open = open;
+    if (!open) {
+        s_panel = {};
+        std::lock_guard lock(s_pointer_mutex);
+        s_pointer = {};
+        return;
+    }
+    if (!s_panel.placed && f.head.valid) {
+        const rbrew_vr::Vec3 forward = f.head.forward();
+        const rbrew_vr::Vec3 ahead = rbrew_vr::normalized({forward.x, 0, forward.z});
+        s_panel.pose.position = f.head.position + ahead * 0.9f + rbrew_vr::Vec3{0, -0.1f, 0};
+        s_panel.pose.orientation = rbrew_vr::yaw_rotation(rbrew_vr::yaw_of(ahead));
+        s_panel.pose.valid = s_panel.placed = true;
+    }
+    if (!s_panel.placed) return;
+    const rbrew_vr::Vec3 centre = s_panel.pose.position;
+    const rbrew_vr::Vec3 normal = rbrew_vr::rotate(s_panel.pose.orientation, {0, 0, 1});
+    const rbrew_vr::Vec3 right = rbrew_vr::rotate(s_panel.pose.orientation, {1, 0, 0});
+    const rbrew_vr::Vec3 up = rbrew_vr::rotate(s_panel.pose.orientation, {0, 1, 0});
+    const int weapon = rbrew_vr::options().body.left_handed ? 0 : 1;
+    MenuPointer pointer;
+    for (int hand : {weapon, 1 - weapon}) {
+        const rbrew_vr::Pose& aim = f.aim[hand];
+        const bool was_down = s_panel.down[hand];
+        s_panel.down[hand] = rbrew_vr::analog_button(f.trigger[hand], was_down);
+        if (pointer.inside || !aim.valid) continue;
+        const rbrew_vr::Vec3 direction = aim.forward();
+        const float denom = rbrew_vr::dot(direction, normal);
+        if (denom > -1e-3f) continue;
+        const float t = rbrew_vr::dot(centre - aim.position, normal) / denom;
+        const rbrew_vr::Vec3 hit = aim.position + direction * t;
+        const float u = rbrew_vr::dot(hit - centre, right) / kMenuWidth + 0.5f;
+        const float v = 0.5f - rbrew_vr::dot(hit - centre, up) / s_panel.height;
+        if (t <= 0 || u < 0 || u > 1 || v < 0 || v > 1) continue;
+        pointer = {true, u, v, s_panel.down[hand], float(f.stick_y[hand] * 12.0 * dt)};
+        if (s_panel.down[hand] && !was_down) queue_pulse(hand, 0.15f, 0.015f);
+    }
+    std::lock_guard lock(s_pointer_mutex);
+    const float wheel = s_pointer.wheel + pointer.wheel;
+    s_pointer = pointer;
+    s_pointer.wheel = wheel;
+}
+
+void add_menu(Layers& layers) {
+    if (!s_content.menu || !s_menu.ready() || !s_panel.placed) return;
+    s_panel.height = kMenuWidth * float(s_menu.height) / float(s_menu.width);
+    XrCompositionLayerQuad& quad = layers.menu;
+    quad.next = quad_settings();
+    quad.space = s_space;
+    quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    quad.subImage.swapchain = s_menu.handle;
+    quad.subImage.imageRect = {{0, 0}, {int32_t(s_menu.width), int32_t(s_menu.height)}};
+    quad.pose = to_xr(s_panel.pose);
+    quad.size = {kMenuWidth, s_panel.height};
+    layers.add(&quad);
+}
+
+// A change in the VR menu that the session must be told about.
+void apply_options() {
+    static uint32_t applied = 0;
+    const uint32_t generation = rbrew_vr::options_generation();
+    if (generation == applied) return;
+    applied = generation;
+    request_refresh_rate();
+    request_performance();
 }
 
 // Under the queue lock, once the layers of a new guest frame were built: the frame is shown, and the first
@@ -813,16 +927,19 @@ void frame_loop() {
             if (!ok(x.xrBeginFrame(s_session, &begin_info), "xrBeginFrame")) continue;
         }
         s_rendering = bool(state.shouldRender);
+        apply_options();
         update_pad(state.predictedDisplayTime);
         rbrew_vr::Frame hands;
         {
             std::lock_guard lock(s_pad_mutex);
             hands = s_frame;
         }
+        update_panel(hands, double(state.predictedDisplayPeriod) * 1e-9);
         std::lock_guard lock(gx2vk::queue_mutex());
         Layers layers;
         build_layers(layers, state, hands);
         if (layers.count) mark_shown(state);
+        if (state.shouldRender) add_menu(layers);
         XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
         end.displayTime = state.predictedDisplayTime;
         end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1001,7 +1118,8 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
     if (!s_running.load()) return true; // not visible: nothing to show
     rbrew_vr::Pose head;
     double sampled = 0;
-    const bool first_person = rbrew_vr::enabled() && rbrew_vr::rendered_head(head, sampled);
+    float aspect = 0;
+    const bool first_person = rbrew_vr::enabled() && rbrew_vr::rendered_head(head, sampled, aspect);
     const SourceImage pad = s_gamepad_source;
     const bool wrist = first_person && pad.image && rbrew_vr::wrist_map_visible();
     float ink = 0;
@@ -1032,6 +1150,10 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
             record_copy(batch.cmd(), pad.image, target, pad.width, pad.height);
     wrist_shown = wrist;
     const bool gauge_ready = gauge && update_gauge(batch, ink);
+    const SourceImage menu = s_menu_source;
+    if (menu.image && ensure_swapchain(s_menu, menu.format, menu.width, menu.height))
+        if (const VkImage target = batch.acquire(s_menu))
+            record_copy(batch.cmd(), menu.image, target, menu.width, menu.height);
     batch.finish();
 
     Content& c = s_content;
@@ -1040,7 +1162,9 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
         c.first_person = first_person;
         c.head = head;
         c.sampled = sampled;
+        c.aspect = aspect;
     }
+    c.menu = menu.image != VK_NULL_HANDLE;
     c.wrist = wrist;
     c.gauge = gauge_ready;
     c.ink = ink;
@@ -1051,11 +1175,31 @@ void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t 
     s_gamepad_source = {image, format, width, height};
 }
 
+void set_menu_image(VkImage image, VkFormat format, uint32_t width, uint32_t height) {
+    s_menu_source = {image, format, width, height};
+}
+
+MenuPointer menu_pointer() {
+    std::lock_guard lock(s_pointer_mutex);
+    const MenuPointer pointer = s_pointer;
+    s_pointer.wheel = 0;
+    return pointer;
+}
+
 bool read_frame(rbrew_vr::Frame& frame) {
     {
         std::lock_guard lock(s_pad_mutex);
         if (!s_pad_valid) return false;
         frame = s_frame;
+    }
+    if (s_menu_open.load()) {
+        // The controllers drive the menu: the head still looks around, the game gets no buttons.
+        const rbrew_vr::Frame tracked = frame;
+        frame = {};
+        frame.head = tracked.head;
+        frame.grip[0] = tracked.grip[0], frame.grip[1] = tracked.grip[1];
+        frame.aim[0] = tracked.aim[0], frame.aim[1] = tracked.aim[1];
+        frame.time = tracked.time, frame.sampled = tracked.sampled;
     }
     // The poses for when the frame started by this read reaches the display.
     XrTime now = 0;
@@ -1068,11 +1212,11 @@ bool read_frame(rbrew_vr::Frame& frame) {
 }
 
 void vibrate(int hand, float amplitude, float seconds) {
-    std::lock_guard lock(s_pad_mutex);
-    if (s_session_ready.load() && s_pulses.size() < 16) s_pulses.push_back({hand, amplitude, seconds});
+    if (s_session_ready.load()) queue_pulse(hand, amplitude, seconds);
 }
 
 bool read_pad(Pad& pad) {
+    if (s_menu_open.load()) return false;
     std::lock_guard lock(s_pad_mutex);
     if (!s_pad_valid) return false;
     pad = s_pad;
@@ -1095,6 +1239,7 @@ void shutdown() {
     destroy_swapchain(s_gamepad);
     destroy_swapchain(s_gauge_back);
     destroy_swapchain(s_gauge_fill);
+    destroy_swapchain(s_menu);
     s_gauge_back_color = s_gauge_fill_color = -1;
     s_content = {};
     s_shown_serial = 0;
@@ -1155,6 +1300,10 @@ bool read_frame(rbrew_vr::Frame&) {
     return false;
 }
 void vibrate(int, float, float) {}
+void set_menu_image(VkImage, VkFormat, uint32_t, uint32_t) {}
+MenuPointer menu_pointer() {
+    return {};
+}
 void register_thread(ThreadKind) {}
 void shutdown() {}
 } // namespace gx2xr

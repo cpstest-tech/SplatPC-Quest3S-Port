@@ -7,13 +7,18 @@
 //
 // On with an OpenXR session unless RBREW_VR_VIEW=theater. Settings: docs/android-runtime.md.
 #pragma once
-#include "vr_body.h"
+#include "vr_options.h"
 #include <cstdint>
 
 namespace rbrew_vr {
 
 bool enabled();
-const Settings& settings();
+
+// The player's options (vr_options.h), any thread. set_options() applies them at once (the view mode at the next
+// start); `save` also writes vr.ini. The generation changes with every set_options().
+Options options();
+void set_options(const Options& options, bool save);
+uint32_t options_generation();
 
 // Game thread, each pad read: the body on the latest tracking sample. False: no tracking this read.
 bool pad_read(Intent& out);
@@ -25,10 +30,14 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
 
 // Vertical field of view the game renders with in first person (degrees).
 float fovy();
+// Camera hook (game thread): the aspect to give the game's projection (the square view, or the game's own), and
+// the aspect it holds this frame, shown with the next view.
+float render_aspect(float game_aspect);
+void note_render_aspect(float aspect);
 
 // Render thread: the head pose (OpenXR LOCAL space) the last view was built from, for the projection layer,
-// and when it was read (Frame::sampled).
-bool rendered_head(Pose& head, double& sampled);
+// when it was read (Frame::sampled), and the projection aspect it was rendered with (0 = not known).
+bool rendered_head(Pose& head, double& sampled, float& aspect);
 // Render thread: the wrist map is shown (the frame thread places it on the off-hand grip, vr_body.h WristMap).
 bool wrist_map_visible();
 // Render thread: the ink tank level (0..1) once found; the frame thread places the gauge (vr_body.h gauge_pose).
