@@ -1039,7 +1039,16 @@ static bool defer_bound_clear(bool color, bool depth, bool stencil) {
     for (auto* t : fb.colors) {
         if (!t) continue;
         if (!(t->image.desc.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) || !whole(t->image)) return false;
-        if (t->fmt.attachment != t->image.desc.format) return false;
+        // An sRGB view encodes the value; a transfer clear of the UNORM image
+        // would not. They agree for 0 and 1 (gx2vk::take_deferred_clear).
+        if (t->fmt.attachment != t->image.desc.format) {
+            const bool srgb_pair =
+                (t->fmt.attachment == VK_FORMAT_R8G8B8A8_SRGB && t->image.desc.format == VK_FORMAT_R8G8B8A8_UNORM) ||
+                (t->fmt.attachment == VK_FORMAT_B8G8R8A8_SRGB && t->image.desc.format == VK_FORMAT_B8G8R8A8_UNORM);
+            if (!color || !srgb_pair) return false;
+            for (unsigned c = 0; c < 3; ++c)
+                if (S.raster.clear_color[c] != 0.0f && S.raster.clear_color[c] != 1.0f) return false;
+        }
         any |= color;
     }
     VkImageAspectFlags aspect = 0;

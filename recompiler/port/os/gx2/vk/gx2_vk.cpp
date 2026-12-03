@@ -2216,6 +2216,21 @@ void record_clear(VkImage image, VkImageAspectFlags aspect, const VkClearValue& 
     else
         vkCmdClearDepthStencilImage(cmd(), image, VK_IMAGE_LAYOUT_GENERAL, &value.depthStencil, 1, &range);
 }
+// sRGB view of a UNORM image: a load-op clear goes through the view's encode,
+// a transfer clear writes the image's raw values. Both agree for 0 and 1.
+bool srgb_view_of(VkFormat view, VkFormat image) {
+    switch (view) {
+    case VK_FORMAT_R8G8B8A8_SRGB: return image == VK_FORMAT_R8G8B8A8_UNORM;
+    case VK_FORMAT_B8G8R8A8_SRGB: return image == VK_FORMAT_B8G8R8A8_UNORM;
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return image == VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+    default: return false;
+    }
+}
+bool encode_invariant(const VkClearColorValue& color) {
+    for (unsigned c = 0; c < 3; ++c)
+        if (color.float32[c] != 0.0f && color.float32[c] != 1.0f) return false;
+    return true;
+}
 void forget_deferred_clear(VkImage image) {
     std::erase_if(s_deferred_clears, [image](const DeferredClear& c) { return c.image == image; });
 }
@@ -2288,7 +2303,8 @@ bool take_deferred_clear(const Image& image, uint32_t width, uint32_t height, Vk
     // clears in the view's format (sRGB views would encode the value).
     if (d.type != VK_IMAGE_TYPE_2D || d.levels != 1 || d.layers != 1 || d.depth != 1 || d.width != width ||
         d.height != height || (it->aspect & ~attached) ||
-        (view_format != VK_FORMAT_UNDEFINED && view_format != d.format))
+        (view_format != VK_FORMAT_UNDEFINED && view_format != d.format &&
+         !(srgb_view_of(view_format, d.format) && encode_invariant(it->value.color))))
         return false;
     aspect = it->aspect;
     value = it->value;
