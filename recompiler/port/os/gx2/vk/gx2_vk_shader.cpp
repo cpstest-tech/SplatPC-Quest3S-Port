@@ -1,4 +1,5 @@
 #include "../../../runtime/rbrew_diagnostics.h"
+#include "../../../runtime/host_thread_role.h"
 #include "../../../runtime/texture_diagnostics.h"
 #include "gx2_vk_shader.h"
 #include "gx2_cache_io.h"
@@ -11,9 +12,12 @@
 #include <fstream>
 #include <unordered_map>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <future>
 #include <mutex>
 #include <optional>
+#include <thread>
 namespace gx2vk {
 namespace {
 std::atomic<bool> s_glslang{false};
@@ -34,7 +38,28 @@ struct ModuleKeyHash {
 };
 std::unordered_map<ModuleKey, std::shared_future<VkShaderModule>, ModuleKeyHash> s_modules;
 std::mutex s_module_mutex, s_glslang_mutex, s_pipeline_mutex;
+std::mutex s_flush_mutex; // one writer of pipelines.bin at a time
 VkPipelineCache s_pipeline_cache = VK_NULL_HANDLE;
+std::atomic<uint64_t> s_pipeline_cache_uses{0}; // about one per pipeline creation
+// Saves the pipeline cache once creations pause. Android ends the process
+// from the system menu without a window close, so a save only at close lost
+// every pipeline the driver built and each launch rebuilt them at draw time.
+struct CacheAutosave {
+    std::thread thread;
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool stop = false;
+    void join() {
+        if (!thread.joinable()) return;
+        {
+            std::lock_guard lock(mutex);
+            stop = true;
+        }
+        wake.notify_all();
+        thread.join();
+    }
+    ~CacheAutosave() { join(); } // exit() without shader_shutdown()
+} s_autosave;
 std::atomic<uint64_t> s_compiles{0}, s_disk_hits{0};
 // Bump when the compiler, its options or the emitted conventions change, so
 // stale on-disk SPIR-V can never satisfy a new key.
@@ -263,7 +288,34 @@ VkShaderModule shader_module(VkShaderStageFlagBits stage, const std::string& sou
     }
 }
 
+namespace {
+void autosave_loop() {
+    using namespace std::chrono_literals;
+    rbrew_set_thread_role(RbrewThreadRole::Background);
+    uint64_t saved = s_pipeline_cache_uses.load(std::memory_order_relaxed), seen = saved;
+    auto changed_at = std::chrono::steady_clock::now();
+    std::unique_lock lock(s_autosave.mutex);
+    while (!s_autosave.wake.wait_for(lock, 5s, [] { return s_autosave.stop; })) {
+        const uint64_t uses = s_pipeline_cache_uses.load(std::memory_order_relaxed);
+        const auto now = std::chrono::steady_clock::now();
+        if (uses != seen) {
+            seen = uses;
+            changed_at = now;
+            continue;
+        }
+        // Wait for 10 s without new pipelines: a save during a compile burst
+        // would compete with it and be stale right away.
+        if (seen == saved || now - changed_at < 10s) continue;
+        lock.unlock();
+        shader_cache_flush();
+        lock.lock();
+        saved = seen;
+    }
+}
+} // namespace
+
 VkPipelineCache pipeline_cache() {
+    s_pipeline_cache_uses.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lock(s_pipeline_mutex);
     if (s_pipeline_cache) return s_pipeline_cache;
     std::vector<char> data;
@@ -280,16 +332,27 @@ VkPipelineCache pipeline_cache() {
         info.pInitialData = nullptr;
         vkCreatePipelineCache(device(), &info, nullptr, &s_pipeline_cache);
     }
+    if (s_pipeline_cache && !s_cache_dir.empty() && !s_autosave.thread.joinable()) {
+        s_autosave.stop = false;
+        s_autosave.thread = std::thread(autosave_loop);
+    }
     return s_pipeline_cache;
 }
 
 void shader_cache_flush() {
-    std::lock_guard lock(s_pipeline_mutex);
-    if (s_cache_dir.empty() || !s_pipeline_cache) return;
+    // Serialising and writing the cache takes a while: s_pipeline_mutex is
+    // held only to read the handle, so draws needing pipeline_cache() go on.
+    std::lock_guard flush(s_flush_mutex);
+    VkPipelineCache cache;
+    {
+        std::lock_guard lock(s_pipeline_mutex);
+        if (s_cache_dir.empty() || !s_pipeline_cache) return;
+        cache = s_pipeline_cache;
+    }
     size_t size = 0;
-    if (vkGetPipelineCacheData(device(), s_pipeline_cache, &size, nullptr) != VK_SUCCESS || !size) return;
+    if (vkGetPipelineCacheData(device(), cache, &size, nullptr) != VK_SUCCESS || !size) return;
     std::vector<char> data(size);
-    const auto result = vkGetPipelineCacheData(device(), s_pipeline_cache, &size, data.data());
+    const auto result = vkGetPipelineCacheData(device(), cache, &size, data.data());
     // Pipeline creation may grow this internally synchronized cache between
     // the size query and the read. Vulkan explicitly permits reusing the
     // valid snapshot returned with VK_INCOMPLETE; do not discard it.
@@ -307,6 +370,7 @@ void shader_cache_flush() {
 }
 
 void shader_shutdown() {
+    s_autosave.join();
     if (device()) {
         shader_cache_flush();
         for (auto& [key, module] : s_modules) {

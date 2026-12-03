@@ -28,6 +28,7 @@ RbrewWriteTrackerStats rbrew_write_tracker_stats() {
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace {
@@ -61,9 +62,18 @@ std::array<FaultHistory, 64> s_fault_history{};
 
 // The fault handler takes this lock too, so it must stay a plain spin lock
 // (async-signal-safe). Holders never touch guest memory while holding it.
+// A holder that lost its core (a background thread on a small core, in the
+// middle of mprotect) is not helped by sched_yield from higher priority
+// threads: after a short spin, waiters sleep so that it can run.
 void lock() noexcept {
-    for (unsigned n = 1; s_lock.exchange(true, std::memory_order_acquire); ++n)
-        if (n % 128 == 0) sched_yield();
+    for (unsigned n = 1; s_lock.exchange(true, std::memory_order_acquire); ++n) {
+        if (n < 1024) {
+            if (n % 128 == 0) sched_yield();
+        } else {
+            const timespec pause{0, 20000}; // 20 us; nanosleep is async-signal-safe
+            nanosleep(&pause, nullptr);
+        }
+    }
 }
 void unlock() noexcept {
     s_lock.store(false, std::memory_order_release);

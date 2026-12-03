@@ -4,6 +4,7 @@
 #include "gx2_guest_memory.h"
 #include "../os/gx2/gx2_env_light.h" // online_mode()
 #include "../runtime/camtrace.h"
+#include "../runtime/host_thread_role.h"
 #include "camera_nan_guard.h"
 #include "player_nan_guard.h"
 #include "mouse_camera.h"
@@ -44,13 +45,23 @@ struct FovSearch {
     uint32_t field = 0;
     float original = 0;
 };
-FovSearch find_fov(const uint8_t* mem) {
+// A search reads every resident heap page (hundreds of MB on the Quest).
+// Bumping the generation cancels the running one within about 1 MB of reads,
+// so dropping it never makes the game thread wait for the whole scan.
+std::atomic<uint32_t> s_fov_generation{0};
+bool fov_cancelled(uint32_t generation, uint32_t address) {
+    return (address & 0xFFFFF) == 0 && s_fov_generation.load(std::memory_order_relaxed) != generation;
+}
+FovSearch find_fov(const uint8_t* mem, uint32_t generation) {
+    rbrew_set_thread_role(RbrewThreadRole::Background);
     struct Proj {
         float near_, far_, fovy;
     };
     std::vector<Proj> projections;
+    bool cancelled = false;
     for_each_resident_heap_region(mem, [&](uint32_t lo, uint32_t hi) {
-        for (uint32_t a = lo; a + 28 <= hi; a += 4) {
+        for (uint32_t a = lo; a + 28 <= hi && !cancelled; a += 4) {
+            if (fov_cancelled(generation, a)) cancelled = true;
             const float n = rf(mem, a), f = rf(mem, a + 4), y = rf(mem, a + 8);
             if (!(n > 0.05f && n < 100.f && f > n * 100.f && f < 1e6f && y > 0.4f && y < 2.0f)) continue;
             if (std::abs(rf(mem, a + 12) - std::sin(y * 0.5f)) > 1e-3f &&
@@ -60,9 +71,10 @@ FovSearch find_fov(const uint8_t* mem) {
         }
     });
     FovSearch best;
-    if (projections.empty()) return best;
+    if (projections.empty() || cancelled) return best;
     for_each_resident_heap_region(mem, [&](uint32_t lo, uint32_t hi) {
-        for (uint32_t a = lo; a + 12 <= hi && !best.field; a += 4) {
+        for (uint32_t a = lo; a + 12 <= hi && !best.field && !cancelled; a += 4) {
+            if (fov_cancelled(generation, a)) cancelled = true;
             const float d = rf(mem, a);
             if (!(d >= 30.f && d <= 100.f)) continue;
             const float n = rf(mem, a + 4), f = rf(mem, a + 8);
@@ -73,7 +85,7 @@ FovSearch find_fov(const uint8_t* mem) {
                 }
         }
     });
-    return best;
+    return cancelled ? FovSearch{} : best;
 }
 // Spawn hack. The player camera keeps the character's position at
 // eye - 0x1C; the player object holds it several times (current,
@@ -122,12 +134,19 @@ std::vector<uint32_t> player_copies(uint8_t* mem, uint32_t base, const float* p)
     return out;
 }
 
+// Cancelled searches still finishing: a std::async future blocks in its
+// destructor, so they are kept here until ready instead of being dropped.
+std::vector<std::future<FovSearch>> s_fov_abandoned;
 struct FovDriver {
     std::future<FovSearch> job;
     FovSearch found;
     bool ready = false;
     float written = 0;
     void reset() {
+        if (job.valid()) {
+            s_fov_generation.fetch_add(1, std::memory_order_relaxed);
+            s_fov_abandoned.push_back(std::move(job));
+        }
         job = {};
         found = {};
         ready = false;
@@ -529,9 +548,18 @@ void camera_frame(const CameraFrameContext& context) {
     {
         FovDriver& c = s_fov;
         const bool want = context.camera_scene && settings.camera_fov != 55;
+        std::erase_if(s_fov_abandoned,
+                      [](auto& job) { return job.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+        // A failed search waits 5, 10, 20, then 40 s before the next one: each
+        // reads the whole heap on a core the game could use.
+        static std::chrono::steady_clock::time_point retry_at{};
+        static int failures = 0;
+        const auto now = std::chrono::steady_clock::now();
         if (!context.camera_scene || context.world_frames < 2) {
             c.reset();
             s_main_cameras = {};
+            retry_at = {};
+            failures = 0;
         } else {
             if (c.ready && !c.valid(mem)) c.reset();
             bool need = want || settings.camera_distance != 100 || settings.camera_height != 0 || s_fly.load() ||
@@ -542,15 +570,15 @@ void camera_frame(const CameraFrameContext& context) {
             // Elsewhere the search reads every resident heap page: only first-person VR needs it.
             need = need && rbrew_vr::enabled();
 #endif
-            static uint64_t retry_at = 0; // a failed search waits 5 s before the next one
-            if (context.world_frames < 2) retry_at = 0;
-            if (need && !c.ready && !c.job.valid() && context.world_frames > 15 && context.world_frames >= retry_at)
-                c.job = std::async(std::launch::async, find_fov, static_cast<const uint8_t*>(mem));
+            if (need && !c.ready && !c.job.valid() && context.world_frames > 15 && now >= retry_at)
+                c.job = std::async(std::launch::async, find_fov, static_cast<const uint8_t*>(mem),
+                                   s_fov_generation.load(std::memory_order_relaxed));
             if (c.job.valid() && c.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 c.found = c.job.get();
                 c.job = {};
                 c.ready = c.found.field != 0;
-                if (!c.ready) retry_at = context.world_frames + 90;
+                failures = c.ready ? 0 : std::min(failures + 1, 4);
+                if (!c.ready) retry_at = now + std::chrono::seconds(5 << (failures - 1));
                 RBREW_LOG_INFO("camera", "field of view %s at %08X (%.1f degrees)", c.ready ? "found" : "not found",
                                c.found.field, c.found.original);
             }

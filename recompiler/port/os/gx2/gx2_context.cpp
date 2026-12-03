@@ -212,6 +212,19 @@ void gx2_render_wait_cache_writes(uint32_t timeout_ms);
     std::_Exit(0);
 }
 
+// Android pauses or ends the app from the system menu without SDL_QUIT. SDL
+// calls this on the thread delivering the event (the activity's, while the
+// render thread may still run): save the shader caches there.
+static int gx2_app_event_watch(void*, SDL_Event* event) {
+    switch (event->type) {
+    case SDL_APP_WILLENTERBACKGROUND:
+    case SDL_APP_TERMINATING:
+    case SDL_APP_LOWMEMORY: gx2_render_wait_cache_writes(1500); break;
+    default: break;
+    }
+    return 0;
+}
+
 // Keep the window responsive before the game presents its first frame:
 // process OS messages on the owning thread (at most every 50 ms). SDL events
 // stay queued for GX2SwapScanBuffers; only a close request is acted on here.
@@ -290,6 +303,7 @@ static bool gx2_platform_open_window() {
 #endif
     gx2_native_set_context(s_window, nullptr);
     s_window_thread = SDL_ThreadID();
+    SDL_AddEventWatch(gx2_app_event_watch, nullptr);
     if (!std::getenv("RBREW_VK_CACHE_DIR")) {
         // Stable SPIR-V / pipeline cache next to the executable.
         if (char* base = SDL_GetBasePath()) {
