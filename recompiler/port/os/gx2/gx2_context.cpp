@@ -34,8 +34,8 @@
 #endif
 #if RBREW_GAME_REVISION == 288
 #include "../../hooks/plaza_frame_rate.h"
-#include "../../hooks/vr_first_person.h"
 #endif
+#include "../../hooks/vr_first_person.h"
 #include "../../runtime/native_control_defaults.h"
 #include "../../runtime/discord_rpc.h"
 #include "../../runtime/mod_loader.h"
