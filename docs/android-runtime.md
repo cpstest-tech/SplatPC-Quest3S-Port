@@ -87,6 +87,32 @@ With `log.tag.SplatPCPerf` at `DEBUG`, every two seconds the log also prints per
 
 The Android CI workflow cross-compiles the runtime and native tests for `arm64-v8a` with the pinned NDK. It also builds the runtime with logging compiled out, as in the APK. `build-android-game-apk.sh` regenerates the game's C++ whenever the recompiler binary, the manifests or the RPX change.
 
+## VR (theater mode)
+
+`VR=1 scripts/build-android-game-apk.sh /path/to/Gambit.rpx` builds `build/quest/splatoon-vr.apk`. It has the same package as the flat build, so saves and settings carry over, and installing one replaces the other. Its manifest (`android/game/AndroidManifest.vr.xml`) declares a Quest VR app and carries the `rbrew.vr` meta-data, which makes `SplatoonActivity` set `RBREW_XR=1`.
+
+With `RBREW_XR=1`, `os/gx2/vk/gx2_xr` loads the OpenXR loader and creates the Vulkan instance and device through `XR_KHR_vulkan_enable2` on the headset's GPU. The OpenXR session runs on the render thread, the only thread that submits to the shared queue. Every guest TV frame is copied byte for byte into an sRGB swapchain image and shown as a quad layer in the `LOCAL` space. The compositor draws it, so head motion stays at the display rate whatever the game's frame rate. Any failure before the session is created falls back to flat presentation.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `RBREW_XR_SCREEN_DISTANCE` | 2.2 | Screen distance in metres, at the starting eye height |
+| `RBREW_XR_SCREEN_WIDTH` | 2.4 | Screen width in metres; the height follows the image |
+| `RBREW_XR_REFRESH` | 120 | Highest display refresh rate requested (`XR_FB_display_refresh_rate`) |
+
+The Touch controllers drive the GamePad alongside any other controller.
+
+| Touch | GamePad |
+|---|---|
+| A, B (right), X, Y (left) | A, B, X, Y |
+| Left and right trigger | ZL, ZR |
+| Left and right grip | L, R |
+| Left menu button | + |
+| Thumbsticks and their clicks | Sticks, L3 and R3 |
+
+The OpenXR headers and the arm64 loader come from the pinned Khronos package `org.khronos.openxr:openxr_loader_for_android:1.1.65`, fetched and checksum-verified by `build-android-runtime.sh`. The runtime is built with `RBREW_OPENXR_INCLUDE_DIR`; without it the module compiles to stubs.
+
+Not done yet: stereo rendering (multiview with an offset camera, or reprojection from depth), the ESC menu and overlays inside the headset, head-driven gyro aiming and Application SpaceWarp. Theater mode has not been run on a headset yet.
+
 ## Architecture and remaining work
 
 - The Linux host recompiler loads and relocates Wii U RPX/RPL images and emits C++. The Android test build links `gambit_runtime`, the library implementing memory, threads, files, audio, input, and GX2 services. The generated-C++ game target is disabled in this build.
