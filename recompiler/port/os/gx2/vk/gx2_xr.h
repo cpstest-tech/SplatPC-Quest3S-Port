@@ -6,9 +6,14 @@
 // The GamePad image is a quad on the off-hand wrist (the map).
 // Theater mode (RBREW_VR_VIEW=theater): the TV image on a virtual screen, a
 // quad layer the compositor draws. The Vulkan
-// instance and device are created through XR_KHR_vulkan_enable2, the session
-// runs on the render thread (the only thread that submits), and the Touch
-// controllers feed the GamePad.
+// instance and device are created through XR_KHR_vulkan_enable2, and the
+// Touch controllers feed the GamePad.
+//
+// Threads: the session's frame loop (wait, begin, input, layers, end) runs on
+// its own thread at the display rate, so the game is never held by the
+// headset's frame timing and the wrist layers follow the hands at the display
+// rate. The render thread only copies each guest frame into the swapchains.
+// Both hold gx2vk::queue_mutex() around anything that may use the queue.
 //
 // Built only on Android with OpenXR headers (RBREW_OPENXR). Requested with
 // RBREW_XR=1, which the VR APK's activity sets; anything that fails falls
@@ -42,7 +47,8 @@ bool active();
 
 // Render thread, once per presented guest frame: copies [0, width) x
 // [0, height) of `source` (sRGB-encoded bytes in a UNORM image, GENERAL
-// layout) onto the virtual screen and submits the frame.
+// layout) into the screen swapchain; the frame thread shows it from its
+// next display frame on.
 bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height);
 // Render thread, before present(): the GamePad image (same layout and byte
 // rules as `source`) for the wrist map; a null image hides it.
@@ -56,11 +62,18 @@ struct Pad {
 };
 // Touch controller state (any thread). False when no session is focused.
 bool read_pad(Pad& pad);
-// Head and hand poses with velocities (LOCAL space) and the raw controller
-// values of the last displayed frame (any thread). False when not focused.
+// Head and hand poses with velocities (LOCAL space), predicted for when a
+// frame started now reaches the display (the measured read-to-display
+// latency), and the raw controller values (any thread). False when not
+// focused.
 bool read_frame(rbrew_vr::Frame& frame);
 // A haptic pulse on a controller (0 left, 1 right), amplitude 0..1 (any thread).
 void vibrate(int hand, float amplitude, float seconds);
+
+// The calling thread's part in a frame, for the runtime's scheduling
+// (XR_KHR_android_thread_settings): kept until a session exists.
+enum class ThreadKind { ApplicationMain, ApplicationWorker, RendererMain, RendererWorker };
+void register_thread(ThreadKind kind);
 
 void shutdown();
 

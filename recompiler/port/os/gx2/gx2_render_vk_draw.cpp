@@ -24,6 +24,7 @@
 #include "vk/gx2_render_vk_state.h"
 #include "vk/gx2_vk_shader.h"
 #include "vk/gx2_compile_queue.h"
+#include "vk/gx2_xr.h"
 #include "vk/gx2_last_lookup.h"
 #include "../os_common.h"
 #include <algorithm>
@@ -1885,6 +1886,7 @@ private:
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #else
         rbrew_set_thread_role(RbrewThreadRole::Frame);
+        gx2xr::register_thread(gx2xr::ThreadKind::RendererWorker);
 #endif
         for (;;) {
             std::shared_ptr<TranslateJob> job;

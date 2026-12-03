@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,9 @@ VkInstance instance();
 VkPhysicalDevice physical_device();
 VkDevice device();
 VkQueue queue();
+// External synchronization of the queue: every submission, and the OpenXR calls that may use it from the
+// headset's frame thread (gx2_xr.cpp). Recursive: the render thread submits while it holds it for OpenXR.
+std::recursive_mutex& queue_mutex();
 uint32_t queue_family();
 // Validation messages of severity error seen since init (tests require 0).
 uint64_t validation_error_count();

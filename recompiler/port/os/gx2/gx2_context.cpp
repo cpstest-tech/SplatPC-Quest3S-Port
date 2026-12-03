@@ -36,6 +36,7 @@
 #include "../../hooks/plaza_frame_rate.h"
 #endif
 #include "../../hooks/vr_first_person.h"
+#include "vk/gx2_xr.h"
 #include "../../runtime/native_control_defaults.h"
 #include "../../runtime/discord_rpc.h"
 #include "../../runtime/mod_loader.h"
@@ -1232,6 +1233,7 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
 #if !defined(_WIN32)
     static thread_local const bool s_frame_role = [] {
         rbrew_set_thread_role(RbrewThreadRole::Frame);
+        gx2xr::register_thread(gx2xr::ThreadKind::ApplicationMain);
         return true;
     }();
     (void)s_frame_role;

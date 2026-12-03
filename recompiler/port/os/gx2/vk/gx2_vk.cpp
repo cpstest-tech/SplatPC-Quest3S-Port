@@ -53,6 +53,7 @@ VkDebugUtilsMessengerEXT s_messenger = VK_NULL_HANDLE;
 VkPhysicalDevice s_physical = VK_NULL_HANDLE;
 VkDevice s_device = VK_NULL_HANDLE;
 VkQueue s_queue = VK_NULL_HANDLE;
+std::recursive_mutex s_queue_lock;
 uint32_t s_queue_family = 0;
 VkSurfaceKHR s_surface = VK_NULL_HANDLE;
 VkPhysicalDeviceMemoryProperties s_memory{};
@@ -489,7 +490,12 @@ bool create_swapchain(VkExtent2D drawable) {
 }
 
 bool recreate_swapchain(VkExtent2D drawable) {
-    return drawable.width && drawable.height && vkQueueWaitIdle(s_queue) == VK_SUCCESS && create_swapchain(drawable);
+    if (!drawable.width || !drawable.height) return false;
+    {
+        std::lock_guard lock(s_queue_lock);
+        if (vkQueueWaitIdle(s_queue) != VK_SUCCESS) return false;
+    }
+    return create_swapchain(drawable);
 }
 
 bool needs_swapchain_recreation(VkResult result) {
@@ -695,6 +701,7 @@ void recorder() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); // same as the render thread it serves
 #else
     rbrew_set_thread_role(RbrewThreadRole::Frame);
+    gx2xr::register_thread(gx2xr::ThreadKind::RendererWorker);
 #endif
     Ring& r = *s_ring;
     uint64_t tail = r.tail.load(std::memory_order_relaxed);
@@ -1725,14 +1732,17 @@ void shutdown() {
     record::stop();
     s_format_properties.clear();
     if (!s_device) return;
+    {
+        std::lock_guard queue_lock(s_queue_lock); // the headset's frame thread may still run
 #ifdef RBREW_TEXTURE_DIAGNOSTICS
-    const auto diagnostic_wait = vkDeviceWaitIdle(s_device);
-    s_diagnostic_shutdown_idle = diagnostic_wait == VK_SUCCESS;
-    txdiag::event("device_shutdown_wait", "\"result\":%d", int(diagnostic_wait));
+        const auto diagnostic_wait = vkDeviceWaitIdle(s_device);
+        s_diagnostic_shutdown_idle = diagnostic_wait == VK_SUCCESS;
+        txdiag::event("device_shutdown_wait", "\"result\":%d", int(diagnostic_wait));
 #else
-    vkDeviceWaitIdle(s_device);
+        vkDeviceWaitIdle(s_device);
 #endif
-    gx2xr::shutdown(); // the session goes before the device it uses
+    }
+    gx2xr::shutdown(); // the session (and its frame thread) goes before the device it uses
     gx2_imgui::shutdown();
     poll_completed();
     while (!s_deferred.empty()) {
@@ -1818,6 +1828,9 @@ VkDevice device() {
 }
 VkQueue queue() {
     return s_queue;
+}
+std::recursive_mutex& queue_mutex() {
+    return s_queue_lock;
 }
 uint32_t queue_family() {
     return s_queue_family;
@@ -2161,7 +2174,11 @@ uint64_t submit_with(const VkSemaphore* wait, VkPipelineStageFlags2 wait_stage, 
         if (flushed != VK_SUCCESS) RBREW_LOG_ERROR("vk", "upload flush failed (%d)\n", int(flushed));
         s_upload_flushes.clear();
     }
-    const VkResult result = vkQueueSubmit2(s_queue, 1, &submit, VK_NULL_HANDLE);
+    VkResult result;
+    {
+        std::lock_guard queue_lock(s_queue_lock);
+        result = vkQueueSubmit2(s_queue, 1, &submit, VK_NULL_HANDLE);
+    }
     TXDIAG(txdiag::count(txdiag::Submissions); txdiag::journal().serial = s_next_serial;
            txdiag::journal().completed = s_completed; if (result != VK_SUCCESS || txdiag::sample("submit", 0))
                txdiag::event("submit", "\"submitted\":%llu,\"command_buffers\":%u,\"result\":%d", serial, cb_count,
@@ -3002,7 +3019,10 @@ bool present(Image& source, uint32_t width, uint32_t height) {
     present.swapchainCount = 1;
     present.pSwapchains = &s_swapchain.swapchain;
     present.pImageIndices = &index;
-    result = vkQueuePresentKHR(s_queue, &present);
+    {
+        std::lock_guard queue_lock(s_queue_lock);
+        result = vkQueuePresentKHR(s_queue, &present);
+    }
     ++s_presents;
     const bool recreate = needs_swapchain_recreation(result);
     // Heartbeat in the diagnostics event log: shows whether the window still

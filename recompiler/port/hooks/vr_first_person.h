@@ -26,13 +26,14 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
 // Vertical field of view the game renders with in first person (degrees).
 float fovy();
 
-// Render thread: the head pose (OpenXR LOCAL space) the last view was built from, for the projection layer.
-bool rendered_head(Pose& head);
-// Render thread: the wrist map's pose while it is shown.
-bool wrist_map(Pose& pose);
-// Render thread: the ink gauge on the weapon-hand wrist, once the ink tank was found (level 0..1).
+// Render thread: the head pose (OpenXR LOCAL space) the last view was built from, for the projection layer,
+// and when it was read (Frame::sampled).
+bool rendered_head(Pose& head, double& sampled);
+// Render thread: the wrist map is shown (the frame thread places it on the off-hand grip, vr_body.h WristMap).
+bool wrist_map_visible();
+// Render thread: the ink tank level (0..1) once found; the frame thread places the gauge (vr_body.h gauge_pose).
 inline constexpr float kGaugeWidth = 0.06f, kGaugeHeight = 0.008f;
-bool ink_gauge(Pose& pose, float& level);
+bool ink_level(float& level);
 
 // Game thread, after the local player's update (guest 0264FF04): learns the ink tank and the special gauge
 // (vr_game_probe.h) and drives their haptics and the gauge.

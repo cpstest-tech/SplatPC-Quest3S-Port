@@ -17,6 +17,7 @@
 #include "gx2_render.h"
 #include "gx2_write_watch.h"
 #include "../../runtime/host_thread_role.h"
+#include "vk/gx2_xr.h"
 #include "gx2_frame_interp.h"
 #include "../os_common.h"
 #include "../../runtime/host_sleep.h"
@@ -118,6 +119,7 @@ void render_thread() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 #else
     rbrew_set_thread_role(RbrewThreadRole::Frame);
+    gx2xr::register_thread(gx2xr::ThreadKind::RendererWorker);
 #endif
     s_running = true;
     s_started = true;

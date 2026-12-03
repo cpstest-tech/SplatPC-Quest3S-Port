@@ -88,7 +88,7 @@ static void bomb() {
     while (out.hold && updates < 10) {
         out = b.update(false, hand, 0.1 + 0.01 * ++updates, s);
     }
-    check(!out.hold && updates <= 4, "the bomb leaves within a few updates");
+    check(!out.hold && updates >= 4 && updates <= 6, "the bomb leaves about 50 ms after the hand");
     out = b.update(false, hand, 0.3, s);
     check(!out.hold && !out.aim, "idle again");
 
@@ -107,15 +107,75 @@ static void wrist_map() {
     const Pose wrist = at({0, 1.2f, -0.3f}, palm_down);
     const Pose head = at({0, 1.6f, -0.3f});
     Pose pointer = at({0, 1.4f, -0.23f}, from_basis({1, 0, 0}, {0, 0, -1}, {0, 1, 0})); // pointing down
-    auto out = m.update(wrist, head, pointer, 0.0f, true, s);
+    auto out = m.update(wrist, head, pointer, false, true, s);
     check(out.visible, "the watch face turned to the eyes shows the map");
     check(out.pointed && !out.touched, "the other hand points at it");
     check(near(out.u, 0.5f, 0.05f), "pointing at the middle");
-    out = m.update(wrist, head, pointer, 1.0f, true, s);
+    out = m.update(wrist, head, pointer, true, true, s);
     check(out.touched, "the trigger touches");
     const Pose turned_away = at({0, 1.2f, -0.3f}, from_basis({0, 1, 0}, {-1, 0, 0}, {0, 0, 1}));
-    out = m.update(turned_away, head, pointer, 0.0f, true, s);
+    out = m.update(turned_away, head, pointer, false, true, s);
     check(!out.visible, "lowered or turned away: hidden");
+
+    const Pose screen = WristMap::screen_pose(wrist, true);
+    const Vec3 face = rotate(screen.orientation, {0, 0, 1});
+    check(screen.valid && face.y > 0.99f, "the screen pose faces out of the back of the wrist");
+    const Pose gauge = gauge_pose(at({0, 1.2f, -0.3f}, from_basis({0, 1, 0}, {-1, 0, 0}, {0, 0, 1})), true);
+    check(gauge.valid && rotate(gauge.orientation, {0, 0, 1}).y > 0.99f, "the gauge lies on the back of the hand");
+}
+
+static void sticks_and_triggers() {
+    float x = 0.08f, y = 0.05f;
+    radial_deadzone(x, y, 0.12f);
+    check(x == 0 && y == 0, "drift inside the deadzone is centred");
+    x = 1.0f, y = 0.0f;
+    radial_deadzone(x, y, 0.12f);
+    check(near(x, 1.0f), "the edge still reaches 1");
+    x = 0.56f, y = 0.0f;
+    radial_deadzone(x, y, 0.12f);
+    check(near(x, 0.5f), "rescaled past the deadzone");
+
+    check(!analog_button(0.5f, false) && analog_button(0.6f, false), "pressed above 0.55");
+    check(analog_button(0.4f, true) && !analog_button(0.3f, true), "released below 0.35");
+
+    DirectionFilter filter;
+    Vec3 v = filter.update({0, 0, -1}, 0.0, 1.5f, 6.0f);
+    check(near(v.z, -1), "the first sample passes");
+    // Tremor: a 0.3 degree jitter is mostly removed.
+    float worst = 0;
+    for (int i = 1; i < 120; ++i) {
+        const float jitter = (i & 1) ? 0.005f : -0.005f;
+        v = filter.update(normalized({jitter, 0, -1}), i / 60.0, 1.5f, 6.0f);
+        worst = std::fmax(worst, std::fabs(v.x));
+    }
+    check(worst < 0.002f, "tremor is smoothed");
+    // A fast flick follows within a few frames.
+    double t = 2.0;
+    for (int i = 0; i < 6; ++i) v = filter.update(normalized({1, 0, -1}), t += 1 / 60.0, 1.5f, 6.0f);
+    check(v.x > 0.6f, "a flick passes through");
+    Vec3 off = filter.update({0, 1, 0}, t + 1 / 60.0, 0.0f, 6.0f);
+    check(near(off.y, 1), "cutoff 0 turns the filter off");
+
+    Settings s;
+    Body b;
+    Frame f;
+    f.head = at({0, 0, 0});
+    f.aim[kRight] = at({0.2f, -0.3f, -0.3f});
+    f.trigger[kRight] = 0.6f;
+    Intent in = b.update(f, s);
+    check(in.fire, "a firm press fires");
+    f.trigger[kRight] = 0.45f;
+    f.time += 0.011;
+    in = b.update(f, s);
+    check(in.fire, "easing off half way keeps firing");
+    f.trigger[kRight] = 0.2f;
+    f.time += 0.011;
+    in = b.update(f, s);
+    check(!in.fire, "letting go stops");
+    f.stick_x[kLeft] = 0.1f;
+    f.time += 0.011;
+    in = b.update(f, s);
+    check(in.move_x == 0, "a drifting move stick stands still");
 }
 
 static void body() {
@@ -223,6 +283,7 @@ int main() {
         swing();
         bomb();
         wrist_map();
+        sticks_and_triggers();
         body();
         gauge_probe();
     } catch (const std::exception& e) {

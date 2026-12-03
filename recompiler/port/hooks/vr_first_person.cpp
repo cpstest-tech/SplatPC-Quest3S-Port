@@ -45,14 +45,13 @@ struct ViewSettings {
     float squid_ratio = 0.35f; // squid eye height, as a share of the character's
     float lean_radius = 0.4f;  // head motion away from the play centre before it stops (metres)
     float eye_forward = 0.1f;  // view this far ahead of the head (metres), out of the character's own head
-    float aim_gain = 0.6f;     // share of the aim error the game camera turns by per frame
+    float aim_gain = 0.85f;    // share of the aim error the game camera turns by per frame
 };
 
 struct State {
     Settings body_settings;
     ViewSettings view;
     Body body;
-    bool initialised = false;
 
     // Game thread.
     Frame frame;
@@ -75,42 +74,48 @@ struct State {
 
     // Render thread reads these.
     std::mutex shared;
-    Pose gauge_pose;
-    bool gauge_valid = false;
     float ink_level = -1; // -1: the ink tank is not known yet
     Pose rendered_head;
+    double rendered_sampled = 0;
     bool rendered = false;
-    Pose map_pose;
     bool map_visible = false;
 };
 
+void load_settings(State& s) {
+    Settings& b = s.body_settings;
+    b.gestures = env_bool("RBREW_VR_GESTURES", true);
+    b.left_handed = env_bool("RBREW_VR_LEFT_HANDED", false);
+    b.weapon = weapon_from_env();
+    b.crouch_enter = env_float("RBREW_VR_CROUCH_ENTER", b.crouch_enter);
+    b.crouch_exit = std::min(env_float("RBREW_VR_CROUCH_EXIT", b.crouch_exit), b.crouch_enter);
+    b.crouch_dwell = env_float("RBREW_VR_CROUCH_DWELL", b.crouch_dwell);
+    b.snap_turn = env_float("RBREW_VR_SNAP_TURN", b.snap_turn);
+    b.smooth_turn = env_float("RBREW_VR_SMOOTH_TURN", b.smooth_turn);
+    b.throw_speed = env_float("RBREW_VR_THROW_SPEED", b.throw_speed);
+    b.flick_speed = env_float("RBREW_VR_FLICK_SPEED", b.flick_speed);
+    b.paint_drop = env_float("RBREW_VR_PAINT_DROP", b.paint_drop);
+    b.wrist_view = env_float("RBREW_VR_WRIST_VIEW", b.wrist_view);
+    b.charge_seconds = env_float("RBREW_VR_CHARGE_SECONDS", b.charge_seconds);
+    b.stick_deadzone = std::clamp(env_float("RBREW_VR_DEADZONE", b.stick_deadzone), 0.0f, 0.5f);
+    b.aim_smooth = std::max(env_float("RBREW_VR_AIM_SMOOTH", b.aim_smooth), 0.0f);
+    b.aim_beta = std::max(env_float("RBREW_VR_AIM_BETA", b.aim_beta), 0.0f);
+    ViewSettings& v = s.view;
+    v.fovy = std::clamp(env_float("RBREW_VR_FOVY", v.fovy), 60.0f, 110.0f);
+    v.user_eye = std::max(env_float("RBREW_VR_USER_EYE", v.user_eye), 0.8f);
+    v.eye_units = env_float("RBREW_VR_EYE_UNITS", v.eye_units);
+    v.squid_ratio = env_float("RBREW_VR_SQUID_EYE", v.squid_ratio);
+    v.lean_radius = env_float("RBREW_VR_LEAN", v.lean_radius);
+    v.eye_forward = env_float("RBREW_VR_EYE_FORWARD", v.eye_forward);
+    v.aim_gain = std::clamp(env_float("RBREW_VR_AIM_GAIN", v.aim_gain), 0.1f, 1.0f);
+}
+
+// Read by the game, render and frame threads: built once, thread-safe.
 State& state() {
-    static State s;
-    if (!s.initialised) {
-        s.initialised = true;
-        Settings& b = s.body_settings;
-        b.gestures = env_bool("RBREW_VR_GESTURES", true);
-        b.left_handed = env_bool("RBREW_VR_LEFT_HANDED", false);
-        b.weapon = weapon_from_env();
-        b.crouch_enter = env_float("RBREW_VR_CROUCH_ENTER", b.crouch_enter);
-        b.crouch_exit = std::min(env_float("RBREW_VR_CROUCH_EXIT", b.crouch_exit), b.crouch_enter);
-        b.crouch_dwell = env_float("RBREW_VR_CROUCH_DWELL", b.crouch_dwell);
-        b.snap_turn = env_float("RBREW_VR_SNAP_TURN", b.snap_turn);
-        b.smooth_turn = env_float("RBREW_VR_SMOOTH_TURN", b.smooth_turn);
-        b.throw_speed = env_float("RBREW_VR_THROW_SPEED", b.throw_speed);
-        b.flick_speed = env_float("RBREW_VR_FLICK_SPEED", b.flick_speed);
-        b.paint_drop = env_float("RBREW_VR_PAINT_DROP", b.paint_drop);
-        b.wrist_view = env_float("RBREW_VR_WRIST_VIEW", b.wrist_view);
-        b.charge_seconds = env_float("RBREW_VR_CHARGE_SECONDS", b.charge_seconds);
-        ViewSettings& v = s.view;
-        v.fovy = std::clamp(env_float("RBREW_VR_FOVY", v.fovy), 60.0f, 110.0f);
-        v.user_eye = std::max(env_float("RBREW_VR_USER_EYE", v.user_eye), 0.8f);
-        v.eye_units = env_float("RBREW_VR_EYE_UNITS", v.eye_units);
-        v.squid_ratio = env_float("RBREW_VR_SQUID_EYE", v.squid_ratio);
-        v.lean_radius = env_float("RBREW_VR_LEAN", v.lean_radius);
-        v.eye_forward = env_float("RBREW_VR_EYE_FORWARD", v.eye_forward);
-        v.aim_gain = std::clamp(env_float("RBREW_VR_AIM_GAIN", v.aim_gain), 0.1f, 1.0f);
-    }
+    static State& s = *[] {
+        State* created = new State;
+        load_settings(*created);
+        return created;
+    }();
     return s;
 }
 
@@ -157,21 +162,8 @@ bool pad_read(Intent& out) {
     s.special = out.special;
     s.now = s.frame.time;
     {
-        // The gauge lies on the back of the weapon-hand wrist, along the forearm's side.
-        const Hand weapon = s.body_settings.left_handed ? kLeft : kRight;
-        const Pose& grip = s.frame.grip[weapon];
         std::lock_guard lock(s.shared);
         s.map_visible = out.map.visible;
-        s.map_pose = out.map.pose;
-        s.gauge_valid = grip.valid;
-        if (grip.valid) {
-            const Vec3 back = rotate(grip.orientation, {weapon == kRight ? 1.0f : -1.0f, 0, 0});
-            const Vec3 along = rotate(grip.orientation, {0, 0, -1});
-            const Vec3 right = cross(along, back);
-            s.gauge_pose.position = grip.position + back * 0.035f + along * -0.09f;
-            s.gauge_pose.orientation = from_basis(right, along, back);
-            s.gauge_pose.valid = true;
-        }
     }
     s.aim_valid = out.aim;
     s.aim_direction = out.aim_direction;
@@ -254,31 +246,30 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
 
     std::lock_guard lock(s.shared);
     s.rendered_head = f.head;
+    s.rendered_sampled = f.sampled;
     s.rendered = true;
     return true;
 }
 
-bool rendered_head(Pose& head) {
+bool rendered_head(Pose& head, double& sampled) {
     State& s = state();
     std::lock_guard lock(s.shared);
     if (!s.rendered) return false;
     head = s.rendered_head;
+    sampled = s.rendered_sampled;
     return true;
 }
 
-bool wrist_map(Pose& pose) {
+bool wrist_map_visible() {
     State& s = state();
     std::lock_guard lock(s.shared);
-    if (!s.map_visible) return false;
-    pose = s.map_pose;
-    return true;
+    return s.map_visible;
 }
 
-bool ink_gauge(Pose& pose, float& level) {
+bool ink_level(float& level) {
     State& s = state();
     std::lock_guard lock(s.shared);
-    if (!s.gauge_valid || s.ink_level < 0) return false;
-    pose = s.gauge_pose;
+    if (s.ink_level < 0) return false;
     level = s.ink_level;
     return true;
 }

@@ -3,24 +3,32 @@
 #if defined(__ANDROID__) && defined(RBREW_OPENXR)
 #include "gx2_vk.h"
 #include "../../../hooks/vr_first_person.h"
+#include "../../../runtime/host_thread_role.h"
 #include "../../../runtime/rbrew_diagnostics.h"
 #include <SDL.h>
 #include <SDL_system.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <pthread.h>
+#include <unistd.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <initializer_list>
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define XR_NO_PROTOTYPES
 #define XR_USE_PLATFORM_ANDROID
 #define XR_USE_GRAPHICS_API_VULKAN
+#define XR_USE_TIMESPEC
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
@@ -73,23 +81,35 @@ struct Api {
 #define RBREW_XR_DECLARE(name) PFN_##name name = nullptr;
     RBREW_XR_FUNCTIONS(RBREW_XR_DECLARE)
 #undef RBREW_XR_DECLARE
+    // Optional extensions: null when the runtime lacks them.
     PFN_xrRequestDisplayRefreshRateFB xrRequestDisplayRefreshRateFB = nullptr;
     PFN_xrEnumerateDisplayRefreshRatesFB xrEnumerateDisplayRefreshRatesFB = nullptr;
+    PFN_xrPerfSettingsSetPerformanceLevelEXT xrPerfSettingsSetPerformanceLevelEXT = nullptr;
+    PFN_xrSetAndroidApplicationThreadKHR xrSetAndroidApplicationThreadKHR = nullptr;
+    PFN_xrConvertTimespecTimeToTimeKHR xrConvertTimespecTimeToTimeKHR = nullptr;
 } x;
+
+struct Extensions {
+    bool refresh = false, perf = false, threads = false, timespec = false, layer_settings = false;
+} s_ext;
 
 XrInstance s_instance = XR_NULL_HANDLE;
 XrSystemId s_system = XR_NULL_SYSTEM_ID;
 XrSession s_session = XR_NULL_HANDLE;
 XrSpace s_space = XR_NULL_HANDLE;
-XrSessionState s_state = XR_SESSION_STATE_UNKNOWN;
-bool s_running = false, s_refresh_ext = false;
+XrSessionState s_state = XR_SESSION_STATE_UNKNOWN; // frame thread
+std::atomic<bool> s_running{false}, s_stop{false};
+std::thread s_frame_thread;
 jobject s_activity = nullptr;
 
+// Swapchains are written by the render thread and shown by the frame thread, both under gx2vk::queue_mutex().
 struct Swapchain {
     XrSwapchain handle = XR_NULL_HANDLE;
     std::vector<XrSwapchainImageVulkan2KHR> images;
     VkFormat format = VK_FORMAT_UNDEFINED, source_format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0;
+    bool released = false; // an image was written: layers may show it
+    bool ready() const { return handle && released; }
 };
 Swapchain s_screen, s_gamepad;
 // Ink gauge: a dark back and a coloured fill, each a small solid swapchain cleared only when its colour changes.
@@ -100,6 +120,21 @@ struct SourceImage {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0;
 } s_gamepad_source;
+
+// What the render thread last put in the swapchains, for the frame thread's layers (under gx2vk::queue_mutex()).
+struct Content {
+    uint64_t serial = 0; // one per guest frame copied
+    bool first_person = false;
+    rbrew_vr::Pose head; // the pose the screen image was rendered from
+    double sampled = 0;  // when that pose was read (seconds, XrTime clock)
+    bool wrist = false;  // the wrist map is shown
+    bool gauge = false;
+    float ink = 0;
+} s_content;
+// The serial the frame thread last handed to the compositor (under gx2vk::queue_mutex()), and whether it is
+// rendering at all.
+uint64_t s_shown_serial = 0;
+std::atomic<bool> s_rendering{false};
 
 XrActionSet s_actions = XR_NULL_HANDLE;
 enum BoolAction { kA, kB, kX, kY, kMenu, kStickLClick, kStickRClick, kBoolCount };
@@ -119,6 +154,17 @@ struct PendingPulse {
     float amplitude, seconds;
 };
 std::vector<PendingPulse> s_pulses; // under s_pad_mutex
+// Seconds from a pad read to the display of the frame it starts, measured by the frame thread.
+std::atomic<float> s_latency{0.045f};
+
+struct RegisteredThread {
+    pid_t tid;
+    ThreadKind kind;
+    bool applied;
+};
+std::mutex s_threads_mutex;
+std::vector<RegisteredThread> s_threads;
+std::atomic<bool> s_session_ready{false};
 
 bool ok(XrResult result, const char* what) {
     if (XR_SUCCEEDED(result)) return true;
@@ -148,17 +194,20 @@ bool load_loader() {
     return x.xrInitializeLoaderKHR && x.xrEnumerateInstanceExtensionProperties && x.xrCreateInstance;
 }
 
+template <class Function> void load_optional(bool enabled, const char* name, Function& function) {
+    if (enabled) x.xrGetInstanceProcAddr(s_instance, name, reinterpret_cast<PFN_xrVoidFunction*>(&function));
+}
+
 void load_instance_functions() {
 #define RBREW_XR_LOAD(name)                                                                                            \
     if (!x.name) x.xrGetInstanceProcAddr(s_instance, #name, reinterpret_cast<PFN_xrVoidFunction*>(&x.name));
     RBREW_XR_FUNCTIONS(RBREW_XR_LOAD)
 #undef RBREW_XR_LOAD
-    if (s_refresh_ext) {
-        x.xrGetInstanceProcAddr(s_instance, "xrRequestDisplayRefreshRateFB",
-                                reinterpret_cast<PFN_xrVoidFunction*>(&x.xrRequestDisplayRefreshRateFB));
-        x.xrGetInstanceProcAddr(s_instance, "xrEnumerateDisplayRefreshRatesFB",
-                                reinterpret_cast<PFN_xrVoidFunction*>(&x.xrEnumerateDisplayRefreshRatesFB));
-    }
+    load_optional(s_ext.refresh, "xrRequestDisplayRefreshRateFB", x.xrRequestDisplayRefreshRateFB);
+    load_optional(s_ext.refresh, "xrEnumerateDisplayRefreshRatesFB", x.xrEnumerateDisplayRefreshRatesFB);
+    load_optional(s_ext.perf, "xrPerfSettingsSetPerformanceLevelEXT", x.xrPerfSettingsSetPerformanceLevelEXT);
+    load_optional(s_ext.threads, "xrSetAndroidApplicationThreadKHR", x.xrSetAndroidApplicationThreadKHR);
+    load_optional(s_ext.timespec, "xrConvertTimespecTimeToTimeKHR", x.xrConvertTimespecTimeToTimeKHR);
 }
 
 XrPath path(const char* text) {
@@ -252,6 +301,22 @@ rbrew_vr::Pose locate(XrSpace space, XrTime time) {
     return pose;
 }
 
+// Head and hands at `time` (xrLocateSpace may run on any thread).
+void locate_poses(rbrew_vr::Frame& frame, XrTime time) {
+    frame.head = locate(s_view_space, time);
+    for (int hand = 0; hand < 2; ++hand) {
+        frame.grip[hand] = locate(s_grip_space[hand], time);
+        frame.aim[hand] = locate(s_aim_space[hand], time);
+    }
+}
+
+bool xr_now(XrTime& now) {
+    if (!x.xrConvertTimespecTimeToTimeKHR) return false;
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return XR_SUCCEEDED(x.xrConvertTimespecTimeToTimeKHR(s_instance, &ts, &now));
+}
+
 XrPosef to_xr(const rbrew_vr::Pose& pose) {
     XrPosef p;
     p.position = {pose.position.x, pose.position.y, pose.position.z};
@@ -278,8 +343,10 @@ void apply_pulses() {
     }
 }
 
+// Frame thread, once per display frame.
 void update_pad(XrTime time) {
     const bool focused = s_state == XR_SESSION_STATE_FOCUSED;
+    static Pad previous; // the theater pad's analog buttons, for their hysteresis
     Pad pad;
     rbrew_vr::Frame frame;
     if (focused && s_actions) {
@@ -311,45 +378,35 @@ void update_pad(XrTime time) {
                        ? state.currentState
                        : XrVector2f{0, 0};
         };
-        pad.a = boolean(s_bool[kA]);
-        pad.b = boolean(s_bool[kB]);
-        pad.x = boolean(s_bool[kX]);
-        pad.y = boolean(s_bool[kY]);
-        pad.plus = boolean(s_bool[kMenu]);
-        pad.stick_l = boolean(s_bool[kStickLClick]);
-        pad.stick_r = boolean(s_bool[kStickRClick]);
-        pad.zl = value(s_float[kTriggerL]) > 0.5f;
-        pad.zr = value(s_float[kTriggerR]) > 0.5f;
-        pad.l = value(s_float[kGripL]) > 0.5f;
-        pad.r = value(s_float[kGripR]) > 0.5f;
-        const XrVector2f left = stick(s_stick[kStickL]), right = stick(s_stick[kStickR]);
-        pad.lx = left.x;
-        pad.ly = left.y;
-        pad.rx = right.x;
-        pad.ry = right.y;
-
-        frame.time = double(time) * 1e-9;
-        frame.head = locate(s_view_space, time);
-        for (int hand = 0; hand < 2; ++hand) {
-            frame.grip[hand] = locate(s_grip_space[hand], time);
-            frame.aim[hand] = locate(s_aim_space[hand], time);
-        }
         frame.trigger[0] = value(s_float[kTriggerL]);
         frame.trigger[1] = value(s_float[kTriggerR]);
         frame.squeeze[0] = value(s_float[kGripL]);
         frame.squeeze[1] = value(s_float[kGripR]);
+        const XrVector2f left = stick(s_stick[kStickL]), right = stick(s_stick[kStickR]);
         frame.stick_x[0] = left.x;
         frame.stick_y[0] = left.y;
         frame.stick_x[1] = right.x;
         frame.stick_y[1] = right.y;
-        frame.a = pad.a;
-        frame.b = pad.b;
-        frame.x = pad.x;
-        frame.y = pad.y;
-        frame.menu = pad.plus;
-        frame.stick_click[0] = pad.stick_l;
-        frame.stick_click[1] = pad.stick_r;
+        frame.a = pad.a = boolean(s_bool[kA]);
+        frame.b = pad.b = boolean(s_bool[kB]);
+        frame.x = pad.x = boolean(s_bool[kX]);
+        frame.y = pad.y = boolean(s_bool[kY]);
+        frame.menu = pad.plus = boolean(s_bool[kMenu]);
+        frame.stick_click[0] = pad.stick_l = boolean(s_bool[kStickLClick]);
+        frame.stick_click[1] = pad.stick_r = boolean(s_bool[kStickRClick]);
+        pad.zl = rbrew_vr::analog_button(frame.trigger[0], previous.zl);
+        pad.zr = rbrew_vr::analog_button(frame.trigger[1], previous.zr);
+        pad.l = rbrew_vr::analog_button(frame.squeeze[0], previous.l);
+        pad.r = rbrew_vr::analog_button(frame.squeeze[1], previous.r);
+        const float deadzone = rbrew_vr::settings().stick_deadzone;
+        pad.lx = left.x, pad.ly = left.y, pad.rx = right.x, pad.ry = right.y;
+        rbrew_vr::radial_deadzone(pad.lx, pad.ly, deadzone);
+        rbrew_vr::radial_deadzone(pad.rx, pad.ry, deadzone);
+
+        frame.time = frame.sampled = double(time) * 1e-9;
+        locate_poses(frame, time);
     }
+    previous = pad;
     {
         std::lock_guard lock(s_pad_mutex);
         s_pad = pad;
@@ -374,6 +431,43 @@ void request_refresh_rate() {
         RBREW_LOG_INFO("xr", "display refresh %.0f Hz\n", best);
 }
 
+// The highest CPU and GPU clocks the headset grants: the recompiled game is bound by the CPU.
+// RBREW_XR_PERF=sustained asks for the level the headset can hold without heating up instead.
+void request_performance() {
+    if (!x.xrPerfSettingsSetPerformanceLevelEXT) return;
+    const char* v = std::getenv("RBREW_XR_PERF");
+    const bool sustained = v && !std::strcmp(v, "sustained");
+    const XrPerfSettingsLevelEXT level =
+        sustained ? XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT : XR_PERF_SETTINGS_LEVEL_BOOST_EXT;
+    const bool cpu = ok(x.xrPerfSettingsSetPerformanceLevelEXT(s_session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, level),
+                        "xrPerfSettingsSetPerformanceLevelEXT(CPU)");
+    const bool gpu = ok(x.xrPerfSettingsSetPerformanceLevelEXT(s_session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, level),
+                        "xrPerfSettingsSetPerformanceLevelEXT(GPU)");
+    if (cpu || gpu) RBREW_LOG_INFO("xr", "performance level %s\n", sustained ? "sustained high" : "boost");
+}
+
+XrAndroidThreadTypeKHR android_thread_type(ThreadKind kind) {
+    switch (kind) {
+    case ThreadKind::ApplicationMain: return XR_ANDROID_THREAD_TYPE_APPLICATION_MAIN_KHR;
+    case ThreadKind::ApplicationWorker: return XR_ANDROID_THREAD_TYPE_APPLICATION_WORKER_KHR;
+    case ThreadKind::RendererMain: return XR_ANDROID_THREAD_TYPE_RENDERER_MAIN_KHR;
+    case ThreadKind::RendererWorker: return XR_ANDROID_THREAD_TYPE_RENDERER_WORKER_KHR;
+    }
+    return XR_ANDROID_THREAD_TYPE_APPLICATION_WORKER_KHR;
+}
+
+// Hands the registered threads to the runtime, which schedules them on the fast cores.
+void apply_threads() {
+    if (!s_session_ready.load() || !x.xrSetAndroidApplicationThreadKHR) return;
+    std::lock_guard lock(s_threads_mutex);
+    for (RegisteredThread& thread : s_threads) {
+        if (thread.applied) continue;
+        thread.applied = true; // a refusal is not retried
+        ok(x.xrSetAndroidApplicationThreadKHR(s_session, android_thread_type(thread.kind), uint32_t(thread.tid)),
+           "xrSetAndroidApplicationThreadKHR");
+    }
+}
+
 void poll_events() {
     XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
     while (x.xrPollEvent(s_instance, &event) == XR_SUCCESS) {
@@ -383,11 +477,20 @@ void poll_events() {
             if (s_state == XR_SESSION_STATE_READY && !s_running) {
                 XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO};
                 begin.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-                s_running = ok(x.xrBeginSession(s_session, &begin), "xrBeginSession");
-                if (s_running) request_refresh_rate();
+                bool begun = false;
+                {
+                    std::lock_guard lock(gx2vk::queue_mutex());
+                    begun = ok(x.xrBeginSession(s_session, &begin), "xrBeginSession");
+                }
+                if (begun) {
+                    request_refresh_rate();
+                    request_performance();
+                    s_running = true;
+                }
             } else if (s_state == XR_SESSION_STATE_STOPPING && s_running) {
-                x.xrEndSession(s_session);
                 s_running = false;
+                std::lock_guard lock(gx2vk::queue_mutex());
+                x.xrEndSession(s_session);
             }
         }
         event = {XR_TYPE_EVENT_DATA_BUFFER};
@@ -461,63 +564,89 @@ void image_barrier(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkImag
     vkCmdPipelineBarrier2(cb, &dependency);
 }
 
-bool copy_to_swapchain(Swapchain& chain, VkImage source) {
-    uint32_t index = 0;
-    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    if (!ok(x.xrAcquireSwapchainImage(chain.handle, &acquire, &index), "xrAcquireSwapchainImage")) return false;
-    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-    wait.timeout = XR_INFINITE_DURATION;
-    const bool waited = ok(x.xrWaitSwapchainImage(chain.handle, &wait), "xrWaitSwapchainImage");
-    if (waited) {
-        gx2vk::barrier_if_dirty(); // guest writes to the source, pending clears
-        VkCommandBuffer cb = gx2vk::cmd();
-        const VkImage target = chain.images[index].image;
-        image_barrier(cb, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
-                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        VkImageCopy region{};
-        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.extent = {chain.width, chain.height, 1};
-        vkCmdCopyImage(cb, source, VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-        image_barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        // The runtime reads the image after release, in queue order.
-        gx2vk::submit(false);
-    }
-    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    ok(x.xrReleaseSwapchainImage(chain.handle, &release), "xrReleaseSwapchainImage");
-    return waited;
+void to_transfer(VkCommandBuffer cb, VkImage target) {
+    image_barrier(cb, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                  VK_ACCESS_2_TRANSFER_WRITE_BIT);
 }
 
-// Clears the next image of `chain` to one colour (linear RGB; the sRGB image encodes it).
-bool fill_swapchain(Swapchain& chain, float r, float g, float b) {
-    uint32_t index = 0;
-    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    if (!ok(x.xrAcquireSwapchainImage(chain.handle, &acquire, &index), "xrAcquireSwapchainImage")) return false;
-    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-    wait.timeout = XR_INFINITE_DURATION;
-    const bool waited = ok(x.xrWaitSwapchainImage(chain.handle, &wait), "xrWaitSwapchainImage");
-    if (waited) {
-        VkCommandBuffer cb = gx2vk::cmd();
-        const VkImage target = chain.images[index].image;
-        image_barrier(cb, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
-                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        const VkClearColorValue color{{r, g, b, 1.0f}};
-        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
-        image_barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        gx2vk::submit(false);
+// Swapchain images go back to the layout the runtime expects.
+void to_attachment(VkCommandBuffer cb, VkImage target) {
+    image_barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                  VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+}
+
+// The swapchain images written for one guest frame: recorded into one command buffer, one submission,
+// then released together (the runtime reads them after release, in queue order).
+class Batch {
+public:
+    Batch() = default;
+    Batch(const Batch&) = delete;
+    Batch& operator=(const Batch&) = delete;
+    ~Batch() { finish(); }
+
+    // The next image of `chain`, ready to be written; null when it cannot be had.
+    VkImage acquire(Swapchain& chain) {
+        if (m_count == kMax) return VK_NULL_HANDLE;
+        uint32_t index = 0;
+        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        if (!ok(x.xrAcquireSwapchainImage(chain.handle, &acquire, &index), "xrAcquireSwapchainImage"))
+            return VK_NULL_HANDLE;
+        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        wait.timeout = XR_INFINITE_DURATION;
+        if (!ok(x.xrWaitSwapchainImage(chain.handle, &wait), "xrWaitSwapchainImage")) {
+            release(chain, false);
+            return VK_NULL_HANDLE;
+        }
+        m_chains[m_count++] = &chain;
+        return chain.images[index].image;
     }
-    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    ok(x.xrReleaseSwapchainImage(chain.handle, &release), "xrReleaseSwapchainImage");
-    return waited;
+    VkCommandBuffer cmd() {
+        if (!m_cb) {
+            gx2vk::barrier_if_dirty(); // guest writes to the sources, pending clears
+            m_cb = gx2vk::cmd();
+        }
+        return m_cb;
+    }
+    void finish() {
+        if (!m_count) return;
+        if (m_cb) gx2vk::submit(false);
+        for (int i = 0; i < m_count; ++i) release(*m_chains[i], m_cb != VK_NULL_HANDLE);
+        m_count = 0;
+        m_cb = VK_NULL_HANDLE;
+    }
+
+private:
+    static void release(Swapchain& chain, bool written) {
+        XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        if (ok(x.xrReleaseSwapchainImage(chain.handle, &info), "xrReleaseSwapchainImage") && written)
+            chain.released = true;
+    }
+    static constexpr int kMax = 4;
+    Swapchain* m_chains[kMax]{};
+    int m_count = 0;
+    VkCommandBuffer m_cb = VK_NULL_HANDLE;
+};
+
+void record_copy(VkCommandBuffer cb, VkImage source, VkImage target, uint32_t width, uint32_t height) {
+    to_transfer(cb, target);
+    VkImageCopy region{};
+    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.extent = {width, height, 1};
+    vkCmdCopyImage(cb, source, VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    to_attachment(cb, target);
+}
+
+// One colour (linear RGB; the sRGB image encodes it).
+void record_fill(VkCommandBuffer cb, VkImage target, const float (&rgb)[3]) {
+    to_transfer(cb, target);
+    const VkClearColorValue color{{rgb[0], rgb[1], rgb[2], 1.0f}};
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
+    to_attachment(cb, target);
 }
 
 // The gauge's colour band: white above 30 %, amber above 10 %, red below.
@@ -525,24 +654,56 @@ int gauge_color(float level) {
     return level > 0.3f ? 0 : level > 0.1f ? 1 : 2;
 }
 
-// Adds the two gauge quads (back, then fill from the left edge) to `layers`.
-void add_gauge(XrCompositionLayerQuad (&quads)[2], const XrCompositionLayerBaseHeader** layers, uint32_t& count) {
-    rbrew_vr::Pose pose;
-    float level = 0;
-    if (!rbrew_vr::ink_gauge(pose, level)) return;
+// Render thread, under the queue lock: the gauge swapchains in their colours. False until both are ready.
+bool update_gauge(Batch& batch, float level) {
     constexpr VkFormat kFormat = VK_FORMAT_R8G8B8A8_UNORM; // shown through its sRGB format
-    if (!ensure_swapchain(s_gauge_back, kFormat, 4, 4) || !ensure_swapchain(s_gauge_fill, kFormat, 4, 4)) return;
-    if (s_gauge_back_color != 0 && fill_swapchain(s_gauge_back, 0.02f, 0.02f, 0.03f)) s_gauge_back_color = 0;
-    const int band = gauge_color(level);
+    if (!ensure_swapchain(s_gauge_back, kFormat, 4, 4) || !ensure_swapchain(s_gauge_fill, kFormat, 4, 4)) return false;
+    static const float kBack[3] = {0.02f, 0.02f, 0.03f};
     static const float kColors[3][3] = {{0.9f, 0.9f, 0.9f}, {1.0f, 0.55f, 0.05f}, {1.0f, 0.05f, 0.05f}};
-    if (band != s_gauge_fill_color &&
-        fill_swapchain(s_gauge_fill, kColors[band][0], kColors[band][1], kColors[band][2]))
-        s_gauge_fill_color = band;
-    if (s_gauge_back_color < 0 || s_gauge_fill_color < 0) return;
+    if (s_gauge_back_color != 0)
+        if (const VkImage target = batch.acquire(s_gauge_back)) {
+            record_fill(batch.cmd(), target, kBack);
+            s_gauge_back_color = 0;
+        }
+    const int band = gauge_color(level);
+    if (band != s_gauge_fill_color)
+        if (const VkImage target = batch.acquire(s_gauge_fill)) {
+            record_fill(batch.cmd(), target, kColors[band]);
+            s_gauge_fill_color = band;
+        }
+    return s_gauge_back_color >= 0 && s_gauge_fill_color >= 0;
+}
+
+// --- Frame thread -----------------------------------------------------------------------------------------------
+
+// Sharpened and supersampled by the compositor: text on the virtual screen and the map stays readable.
+XrCompositionLayerSettingsFB s_sharpen{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB, nullptr,
+                                       XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB |
+                                           XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB};
+
+const void* quad_settings() {
+    return s_ext.layer_settings ? &s_sharpen : nullptr;
+}
+
+struct Layers {
+    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    XrCompositionLayerProjectionView views[2]{};
+    XrCompositionLayerQuad wrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    XrCompositionLayerQuad gauge[2]{};
+    const XrCompositionLayerBaseHeader* list[5] = {};
+    uint32_t count = 0;
+    void add(const void* layer) { list[count++] = static_cast<const XrCompositionLayerBaseHeader*>(layer); }
+};
+
+// The two gauge quads (back, then fill from the left edge) on the weapon-hand grip.
+void add_gauge(Layers& layers, const rbrew_vr::Pose& grip, bool right_hand, float level) {
+    if (!grip.valid || !s_gauge_back.ready() || !s_gauge_fill.ready()) return;
+    const rbrew_vr::Pose pose = rbrew_vr::gauge_pose(grip, right_hand);
     const rbrew_vr::Vec3 right = rbrew_vr::rotate(pose.orientation, {1, 0, 0});
     const rbrew_vr::Vec3 out = rbrew_vr::rotate(pose.orientation, {0, 0, 1});
     for (int i = 0; i < 2; ++i) {
-        XrCompositionLayerQuad& quad = quads[i];
+        XrCompositionLayerQuad& quad = layers.gauge[i];
         quad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
         quad.space = s_space;
         quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -556,7 +717,118 @@ void add_gauge(XrCompositionLayerQuad (&quads)[2], const XrCompositionLayerBaseH
         }
         quad.pose = to_xr(at);
         quad.size = {width, rbrew_vr::kGaugeHeight};
-        layers[count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+        layers.add(&quad);
+    }
+}
+
+// Under the queue lock: the layers of the latest guest frame, with the wrist ones on this display frame's hands.
+void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Frame& hands) {
+    if (!state.shouldRender || !s_screen.ready()) return;
+    const Content& c = s_content;
+    const int32_t width = int32_t(s_screen.width), height = int32_t(s_screen.height);
+    if (c.first_person) {
+        // The game rendered this image from `head` with a symmetric frustum: both eyes see it at that
+        // pose (no stereo depth yet), and the compositor reprojects it to each display frame.
+        const float half_y = 0.5f * rbrew_vr::fovy() * 3.14159265f / 180.0f;
+        const float half_x = std::atan(std::tan(half_y) * float(width) / float(height));
+        for (XrCompositionLayerProjectionView& view : layers.views) {
+            view = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+            view.pose = to_xr(c.head);
+            view.fov = {-half_x, half_x, half_y, -half_y};
+            view.subImage.swapchain = s_screen.handle;
+            view.subImage.imageRect = {{0, 0}, {width, height}};
+        }
+        layers.projection.space = s_space;
+        layers.projection.viewCount = 2;
+        layers.projection.views = layers.views;
+        layers.add(&layers.projection);
+    } else {
+        // A 16:9 screen in front of the starting head position, at eye height.
+        // RBREW_XR_SCREEN_WIDTH / _DISTANCE (metres) size it.
+        static const float screen_width = env_float("RBREW_XR_SCREEN_WIDTH", 2.4f);
+        static const float distance = env_float("RBREW_XR_SCREEN_DISTANCE", 2.2f);
+        XrCompositionLayerQuad& quad = layers.quad;
+        quad.next = quad_settings();
+        quad.space = s_space;
+        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quad.subImage.swapchain = s_screen.handle;
+        quad.subImage.imageRect = {{0, 0}, {width, height}};
+        quad.pose.orientation.w = 1.0f;
+        quad.pose.position = {0.0f, 0.0f, -distance};
+        quad.size = {screen_width, screen_width * float(height) / float(width)};
+        layers.add(&quad);
+        return;
+    }
+    const bool left_handed = rbrew_vr::settings().left_handed;
+    const rbrew_vr::Hand weapon = left_handed ? rbrew_vr::kLeft : rbrew_vr::kRight;
+    const rbrew_vr::Hand off = left_handed ? rbrew_vr::kRight : rbrew_vr::kLeft;
+    // The GamePad screen on the wrist, while the player looks at it.
+    const rbrew_vr::Pose& wrist = hands.grip[off];
+    if (c.wrist && wrist.valid && s_gamepad.ready()) {
+        XrCompositionLayerQuad& quad = layers.wrist;
+        quad.next = quad_settings();
+        quad.space = s_space;
+        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quad.subImage.swapchain = s_gamepad.handle;
+        quad.subImage.imageRect = {{0, 0}, {int32_t(s_gamepad.width), int32_t(s_gamepad.height)}};
+        quad.pose = to_xr(rbrew_vr::WristMap::screen_pose(wrist, off == rbrew_vr::kLeft));
+        quad.size = {rbrew_vr::WristMap::kWidth, rbrew_vr::WristMap::kHeight};
+        layers.add(&quad);
+    }
+    if (c.gauge) add_gauge(layers, hands.grip[weapon], weapon == rbrew_vr::kRight, c.ink);
+}
+
+// Under the queue lock, once the layers of a new guest frame were built: the frame is shown, and the first
+// display frame of it measures how long its poses took to reach the display.
+void mark_shown(const XrFrameState& state) {
+    const Content& c = s_content;
+    if (c.serial == s_shown_serial) return;
+    s_shown_serial = c.serial;
+    if (!c.first_person || c.sampled <= 0) return;
+    const float sample = float(double(state.predictedDisplayTime) * 1e-9 - c.sampled);
+    if (sample <= 0.0f || sample > 0.2f) return;
+    const float latency = s_latency.load(std::memory_order_relaxed);
+    s_latency.store(latency + (sample - latency) * 0.1f, std::memory_order_relaxed);
+}
+
+void frame_loop() {
+    pthread_setname_np(pthread_self(), "xr-frame");
+    rbrew_set_thread_role(RbrewThreadRole::Frame);
+    register_thread(ThreadKind::RendererMain);
+    while (!s_stop.load()) {
+        poll_events();
+        if (!s_running.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        XrFrameWaitInfo wait_info{XR_TYPE_FRAME_WAIT_INFO};
+        XrFrameState state{XR_TYPE_FRAME_STATE};
+        if (!ok(x.xrWaitFrame(s_session, &wait_info, &state), "xrWaitFrame")) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        XrFrameBeginInfo begin_info{XR_TYPE_FRAME_BEGIN_INFO};
+        {
+            std::lock_guard lock(gx2vk::queue_mutex());
+            if (!ok(x.xrBeginFrame(s_session, &begin_info), "xrBeginFrame")) continue;
+        }
+        s_rendering = bool(state.shouldRender);
+        update_pad(state.predictedDisplayTime);
+        rbrew_vr::Frame hands;
+        {
+            std::lock_guard lock(s_pad_mutex);
+            hands = s_frame;
+        }
+        std::lock_guard lock(gx2vk::queue_mutex());
+        Layers layers;
+        build_layers(layers, state, hands);
+        if (layers.count) mark_shown(state);
+        XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+        end.displayTime = state.predictedDisplayTime;
+        end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        end.layerCount = layers.count;
+        end.layers = layers.list;
+        ok(x.xrEndFrame(s_session, &end), "xrEndFrame");
     }
 }
 
@@ -600,8 +872,18 @@ bool begin() {
     }
     std::vector<const char*> extensions{XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME,
                                         XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME};
-    s_refresh_ext = has(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
-    if (s_refresh_ext) extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+    auto optional = [&](const char* name, bool& enabled) {
+        enabled = has(name);
+        if (enabled) extensions.push_back(name);
+    };
+    optional(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME, s_ext.refresh);
+    optional(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME, s_ext.perf);
+    optional(XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME, s_ext.threads);
+    optional(XR_KHR_CONVERT_TIMESPEC_TIME_EXTENSION_NAME, s_ext.timespec);
+    optional(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME, s_ext.layer_settings);
+    RBREW_LOG_INFO("xr", "extensions: refresh %d, performance %d, threads %d, timespec %d, layer settings %d\n",
+                   int(s_ext.refresh), int(s_ext.perf), int(s_ext.threads), int(s_ext.timespec),
+                   int(s_ext.layer_settings));
 
     XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     android.applicationVM = vm;
@@ -702,6 +984,10 @@ bool create_session(VkInstance instance, VkPhysicalDevice physical, VkDevice dev
     }
     space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     ok(x.xrCreateReferenceSpace(s_session, &space, &s_view_space), "xrCreateReferenceSpace(VIEW)");
+    s_session_ready = true;
+    apply_threads();
+    s_stop = false;
+    s_frame_thread = std::thread(frame_loop);
     RBREW_LOG_INFO("xr", "OpenXR session created (%s)\n", rbrew_vr::enabled() ? "first person" : "theater mode");
     return true;
 }
@@ -712,77 +998,53 @@ bool active() {
 
 bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
     if (!s_session) return false;
-    poll_events();
-    if (!s_running) return true; // not visible: nothing to show, nothing to pace
-    XrFrameWaitInfo wait_info{XR_TYPE_FRAME_WAIT_INFO};
-    XrFrameState frame{XR_TYPE_FRAME_STATE};
-    if (!ok(x.xrWaitFrame(s_session, &wait_info, &frame), "xrWaitFrame")) return false;
-    XrFrameBeginInfo begin_info{XR_TYPE_FRAME_BEGIN_INFO};
-    if (!ok(x.xrBeginFrame(s_session, &begin_info), "xrBeginFrame")) return false;
-    update_pad(frame.predictedDisplayTime);
-
-    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-    XrCompositionLayerProjectionView views[2]{};
-    XrCompositionLayerQuad wrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    XrCompositionLayerQuad gauge[2]{};
-    const XrCompositionLayerBaseHeader* layers[4] = {};
-    uint32_t layer_count = 0;
+    if (!s_running.load()) return true; // not visible: nothing to show
     rbrew_vr::Pose head;
-    const bool first_person = rbrew_vr::enabled() && rbrew_vr::rendered_head(head);
-    if (frame.shouldRender && source && width && height && ensure_swapchain(s_screen, format, width, height) &&
-        copy_to_swapchain(s_screen, source)) {
-        if (first_person) {
-            // The game rendered this image from `head` with a symmetric frustum: both eyes see it at that
-            // pose (no stereo depth yet), and the compositor reprojects it to the display rate.
-            const float half_y = 0.5f * rbrew_vr::fovy() * 3.14159265f / 180.0f;
-            const float half_x = std::atan(std::tan(half_y) * float(width) / float(height));
-            for (XrCompositionLayerProjectionView& view : views) {
-                view = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
-                view.pose = to_xr(head);
-                view.fov = {-half_x, half_x, half_y, -half_y};
-                view.subImage.swapchain = s_screen.handle;
-                view.subImage.imageRect = {{0, 0}, {int32_t(width), int32_t(height)}};
-            }
-            projection.space = s_space;
-            projection.viewCount = 2;
-            projection.views = views;
-            layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
-        } else {
-            // A 16:9 screen in front of the starting head position, at eye height.
-            // RBREW_XR_SCREEN_WIDTH / _DISTANCE (metres) size it.
-            const float screen_width = env_float("RBREW_XR_SCREEN_WIDTH", 2.4f);
-            const float distance = env_float("RBREW_XR_SCREEN_DISTANCE", 2.2f);
-            quad.space = s_space;
-            quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-            quad.subImage.swapchain = s_screen.handle;
-            quad.subImage.imageRect = {{0, 0}, {int32_t(width), int32_t(height)}};
-            quad.pose.orientation.w = 1.0f;
-            quad.pose.position = {0.0f, 0.0f, -distance};
-            quad.size = {screen_width, screen_width * float(height) / float(width)};
-            layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
-        }
-    }
-    // The GamePad screen on the wrist, while the player looks at it.
-    rbrew_vr::Pose map;
+    double sampled = 0;
+    const bool first_person = rbrew_vr::enabled() && rbrew_vr::rendered_head(head, sampled);
     const SourceImage pad = s_gamepad_source;
-    if (frame.shouldRender && first_person && layer_count && pad.image && rbrew_vr::wrist_map(map) &&
-        ensure_swapchain(s_gamepad, pad.format, pad.width, pad.height) && copy_to_swapchain(s_gamepad, pad.image)) {
-        wrist.space = s_space;
-        wrist.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        wrist.subImage.swapchain = s_gamepad.handle;
-        wrist.subImage.imageRect = {{0, 0}, {int32_t(pad.width), int32_t(pad.height)}};
-        wrist.pose = to_xr(map);
-        wrist.size = {rbrew_vr::WristMap::kWidth, rbrew_vr::WristMap::kHeight};
-        layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&wrist);
+    const bool wrist = first_person && pad.image && rbrew_vr::wrist_map_visible();
+    float ink = 0;
+    const bool gauge = first_person && rbrew_vr::ink_level(ink);
+
+    // A swapchain image the compositor still shows cannot be acquired again: the next guest frame is written
+    // once the frame thread showed the last one (it shows one every display frame, so this rarely waits).
+    std::unique_lock lock(gx2vk::queue_mutex());
+    for (int tries = 0; s_content.serial != s_shown_serial && s_rendering.load() && tries < 20; ++tries) {
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        lock.lock();
     }
-    if (frame.shouldRender && first_person && layer_count) add_gauge(gauge, layers, layer_count);
-    XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
-    end.displayTime = frame.predictedDisplayTime;
-    end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    end.layerCount = layer_count;
-    end.layers = layers;
-    return ok(x.xrEndFrame(s_session, &end), "xrEndFrame");
+    if (s_content.serial != s_shown_serial) return false; // the headset is not taking frames: skip this one
+    Batch batch;
+    bool copied = false;
+    if (source && width && height && ensure_swapchain(s_screen, format, width, height))
+        if (const VkImage target = batch.acquire(s_screen)) {
+            record_copy(batch.cmd(), source, target, width, height);
+            copied = true;
+        }
+    // The map at half the frame rate, and at once when it appears.
+    static bool wrist_shown = false;
+    static uint32_t wrist_frames = 0;
+    if (wrist && (!wrist_shown || ++wrist_frames % 2 == 0) &&
+        ensure_swapchain(s_gamepad, pad.format, pad.width, pad.height))
+        if (const VkImage target = batch.acquire(s_gamepad))
+            record_copy(batch.cmd(), pad.image, target, pad.width, pad.height);
+    wrist_shown = wrist;
+    const bool gauge_ready = gauge && update_gauge(batch, ink);
+    batch.finish();
+
+    Content& c = s_content;
+    if (copied) {
+        ++c.serial;
+        c.first_person = first_person;
+        c.head = head;
+        c.sampled = sampled;
+    }
+    c.wrist = wrist;
+    c.gauge = gauge_ready;
+    c.ink = ink;
+    return copied;
 }
 
 void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height) {
@@ -790,15 +1052,24 @@ void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t 
 }
 
 bool read_frame(rbrew_vr::Frame& frame) {
-    std::lock_guard lock(s_pad_mutex);
-    if (!s_pad_valid) return false;
-    frame = s_frame;
+    {
+        std::lock_guard lock(s_pad_mutex);
+        if (!s_pad_valid) return false;
+        frame = s_frame;
+    }
+    // The poses for when the frame started by this read reaches the display.
+    XrTime now = 0;
+    if (!xr_now(now)) return true;
+    const XrTime target = now + XrTime(double(s_latency.load(std::memory_order_relaxed)) * 1e9);
+    locate_poses(frame, target);
+    frame.time = double(target) * 1e-9;
+    frame.sampled = double(now) * 1e-9;
     return true;
 }
 
 void vibrate(int hand, float amplitude, float seconds) {
     std::lock_guard lock(s_pad_mutex);
-    if (s_session && s_pulses.size() < 16) s_pulses.push_back({hand, amplitude, seconds});
+    if (s_session_ready.load() && s_pulses.size() < 16) s_pulses.push_back({hand, amplitude, seconds});
 }
 
 bool read_pad(Pad& pad) {
@@ -808,12 +1079,25 @@ bool read_pad(Pad& pad) {
     return true;
 }
 
+void register_thread(ThreadKind kind) {
+    {
+        std::lock_guard lock(s_threads_mutex);
+        s_threads.push_back({gettid(), kind, false});
+    }
+    apply_threads();
+}
+
 void shutdown() {
+    s_stop = true;
+    if (s_frame_thread.joinable()) s_frame_thread.join();
+    s_session_ready = false;
     destroy_swapchain(s_screen);
     destroy_swapchain(s_gamepad);
     destroy_swapchain(s_gauge_back);
     destroy_swapchain(s_gauge_fill);
     s_gauge_back_color = s_gauge_fill_color = -1;
+    s_content = {};
+    s_shown_serial = 0;
     for (XrSpace* space : {&s_view_space, &s_grip_space[0], &s_grip_space[1], &s_aim_space[0], &s_aim_space[1]}) {
         if (*space) x.xrDestroySpace(*space);
         *space = XR_NULL_HANDLE;
@@ -871,6 +1155,7 @@ bool read_frame(rbrew_vr::Frame&) {
     return false;
 }
 void vibrate(int, float, float) {}
+void register_thread(ThreadKind) {}
 void shutdown() {}
 } // namespace gx2xr
 #endif
