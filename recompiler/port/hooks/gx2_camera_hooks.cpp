@@ -7,6 +7,7 @@
 #include "camera_nan_guard.h"
 #include "player_nan_guard.h"
 #include "mouse_camera.h"
+#include "vr_first_person.h"
 #include "../os/gx2/gx2_render.h"
 #include "../runtime/port_settings.h"
 #include "../runtime/rebrewu_runtime.h"
@@ -151,7 +152,11 @@ void fov_hook(CPUState* cpu, uint32_t, HostFunc original) {
     const uint32_t field = s_fov_field.load(std::memory_order_relaxed);
     const float scale = s_fly.load(std::memory_order_relaxed) ? s_fly_fov.load(std::memory_order_relaxed) / 55.f
                                                               : s_fov_scale.load(std::memory_order_relaxed);
-    if (field && scale != 1.0f) {
+    if (field && rbrew_vr::enabled()) {
+        // First person: the headset's field of view, whatever the game asks (no scope zoom either).
+        const float deg = float(cpu->f[1]);
+        if (deg >= 20.f && deg <= 120.f && std::abs(deg - rf(cpu->mem, field)) < 0.01f) cpu->f[1] = rbrew_vr::fovy();
+    } else if (field && scale != 1.0f) {
         const float deg = float(cpu->f[1]);
         if (deg >= 20.f && deg <= 120.f && std::abs(deg - rf(cpu->mem, field)) < 0.01f) {
             cpu->f[1] = std::min(double(deg * scale), 120.0);
@@ -237,7 +242,20 @@ void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
                 rbrew_camtrace::set_camera(s_last_view.yaw, s_last_view.pitch);
             }
             Fly& f = s_fly_state;
-            if (s_fly.load(std::memory_order_relaxed)) {
+            float player[3], focus[3], vr_pos[3], vr_at[3], vr_up[3];
+            for (int i = 0; i < 3; ++i) {
+                player[i] = rf(mem, eye - 0x1C + 4 * i);
+                focus[i] = rf(mem, eye + 0x0C + 4 * i);
+            }
+            if (rbrew_vr::view(player, focus, pos, at, vr_pos, vr_at, vr_up)) {
+                // First person: the head's view; the game's camera keeps aiming (vr_first_person.h).
+                for (int i = 0; i < 3; ++i) {
+                    wf(mem, cam + 0x34 + 4 * i, vr_pos[i]);
+                    wf(mem, cam + 0x40 + 4 * i, vr_at[i]);
+                    wf(mem, cam + 0x4C + 4 * i, vr_up[i]);
+                }
+                moved = true;
+            } else if (s_fly.load(std::memory_order_relaxed)) {
                 if (!f.started) {
                     for (int i = 0; i < 3; ++i) f.pos[i] = pos[i];
                     const float dx = at[0] - pos[0], dy = at[1] - pos[1], dz = at[2] - pos[2];
@@ -305,7 +323,7 @@ void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
     // Camera wiggle: a slow hand-held drift of the real camera (yaw, pitch,
     // roll from a few incommensurate sines), not a shift of the picture.
     const float wiggle = s_wiggle.load(std::memory_order_relaxed);
-    if (wiggle > 0.f && field && cam >= kHeapBase && cam < kHeapEnd - 0x60) {
+    if (wiggle > 0.f && !rbrew_vr::enabled() && field && cam >= kHeapBase && cam < kHeapEnd - 0x60) {
         float p[3], a[3], u[3];
         for (int i = 0; i < 3; ++i) {
             p[i] = rf(mem, cam + 0x34 + 4 * i);
@@ -358,7 +376,7 @@ void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
             const float deg = rf(mem, field);
             const float scale = s_fly.load(std::memory_order_relaxed) ? s_fly_fov.load() / 55.f
                                                                       : s_fov_scale.load(std::memory_order_relaxed);
-            s_view.fovy_deg = std::min(deg * scale, 120.f);
+            s_view.fovy_deg = rbrew_vr::enabled() ? rbrew_vr::fovy() : std::min(deg * scale, 120.f);
             s_view.near_z = rf(mem, field + 4);
             s_view.far_z = rf(mem, field + 8);
             s_view.frame = s_view_clock.load(std::memory_order_relaxed);
@@ -518,8 +536,9 @@ void camera_frame(const CameraFrameContext& context) {
             if (c.ready && !c.valid(mem)) c.reset();
             const bool need = want || settings.camera_distance != 100 || settings.camera_height != 0 || s_fly.load() ||
                               s_spawn_wanted.load() || settings.camera_motion || context.shaders_on ||
-                              rbrew_camtrace::active(); // F10 trace: needs the main camera
-            static uint64_t retry_at = 0;               // a failed search waits 5 s before the next one
+                              rbrew_camtrace::active() || // F10 trace: needs the main camera
+                              rbrew_vr::enabled();        // first person replaces the main camera's view
+            static uint64_t retry_at = 0;                 // a failed search waits 5 s before the next one
             if (context.world_frames < 2) retry_at = 0;
             if (need && !c.ready && !c.job.valid() && context.world_frames > 15 && context.world_frames >= retry_at)
                 c.job = std::async(std::launch::async, find_fov, static_cast<const uint8_t*>(mem));
@@ -711,9 +730,6 @@ namespace {
 constexpr uint32_t kGyroYawFilter = 0x02661878u;
 constexpr uint32_t kGyroPitchRate = 0x02662044u;
 constexpr uint32_t kCameraAim = 0xFCu; // vertical aim of the camera, -1..1
-// Camera degrees per degree of mouse: the turn the game gave the same pad rotation at 60 frames
-// per second and neutral motion sensitivity, so the mouse feels as fast as before.
-constexpr double kCameraPerMouse = 8.0 / 3.0;
 constexpr double kCameraTurn = kCameraPerMouse * 3.14159265358979 / 180.0;
 // Camera pitch = -7.5 + 67.5 * aim degrees (measured: +60 at the top stop, -75 at the bottom).
 constexpr float kAimPerMouseDegree = float(kCameraPerMouse / 67.5);

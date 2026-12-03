@@ -1,0 +1,36 @@
+// vr_first_person.h - first-person VR on Quest: the head is the game's view, the weapon hand aims the game.
+//
+// The game keeps its own third-person camera, which decides where the character aims and shoots. Every pad
+// read turns that camera towards the weapon hand (through the mouse aim hooks); the camera hook then replaces
+// the rendered view with the head, at the character's eye height. Looking and aiming are independent.
+// The body logic (squid form, gestures, bombs, wrist map, haptics) is in vr_body.h.
+//
+// On with an OpenXR session unless RBREW_VR_VIEW=theater. Settings: docs/android-runtime.md.
+#pragma once
+#include "vr_body.h"
+
+namespace rbrew_vr {
+
+bool enabled();
+const Settings& settings();
+
+// Game thread, each pad read: the body on the latest tracking sample. False: no tracking this read.
+bool pad_read(Intent& out);
+
+// Camera hook (game thread), main camera only. `player` is the character's position, `focus` the point the
+// game camera orbits, `game_pos`/`game_at` the game's own view this frame. Writes the head's view.
+bool view(const float player[3], const float focus[3], const float game_pos[3], const float game_at[3], float pos[3],
+          float at[3], float up[3]);
+
+// Vertical field of view the game renders with in first person (degrees).
+float fovy();
+
+// Render thread: the head pose (OpenXR LOCAL space) the last view was built from, for the projection layer.
+bool rendered_head(Pose& head);
+// Render thread: the wrist map's pose while it is shown.
+bool wrist_map(Pose& pose);
+
+// A game event for the haptics (vr_body.h GameEvent); any thread.
+void notify(GameEvent event);
+
+} // namespace rbrew_vr

@@ -1,0 +1,192 @@
+// First-person VR body logic (hooks/vr_body.h): squid form, swings, bomb throws, wrist map, turning.
+#include "hooks/vr_body.h"
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+
+using namespace rbrew_vr;
+
+static void check(bool ok, const char* what) {
+    if (!ok) throw std::runtime_error(what);
+}
+
+static bool near(float a, float b, float eps = 1e-4f) {
+    return std::fabs(a - b) < eps;
+}
+
+static Pose at(Vec3 position, Quat orientation = {}) {
+    Pose p;
+    p.position = position;
+    p.orientation = orientation;
+    p.valid = true;
+    p.velocity_valid = true;
+    return p;
+}
+
+static void math() {
+    const Vec3 ahead{0, 0, -1};
+    check(near(yaw_of(ahead), 0), "ahead is yaw 0");
+    check(near(yaw_of({1, 0, 0}), 1.5707963f), "right is +90 degrees");
+    for (float yaw : {0.3f, -1.2f, 2.5f}) {
+        check(near(yaw_of(turn({0.2f, 0, -1}, yaw)), wrap_angle(yaw_of({0.2f, 0, -1}) + yaw)), "turn adds yaw");
+        const Vec3 rotated = rotate(yaw_rotation(yaw), {0.2f, 0.4f, -1});
+        const Vec3 turned = turn({0.2f, 0.4f, -1}, yaw);
+        check(near(rotated.x, turned.x) && near(rotated.y, turned.y) && near(rotated.z, turned.z),
+              "yaw_rotation turns like turn()");
+    }
+    const Quat q = from_basis({0, 0, -1}, {0, 1, 0}, {1, 0, 0});
+    const Vec3 x = rotate(q, {1, 0, 0});
+    check(near(x.x, 0) && near(x.z, -1), "from_basis maps +X");
+}
+
+static void crouch() {
+    Settings s;
+    CrouchDetector c;
+    double t = 0;
+    for (int i = 0; i < 30; ++i, t += 0.011) check(!c.update(0.0f, t, s), "standing");
+    check(!c.update(-0.25f, t += 0.011, s), "a nod is not a crouch");
+    check(!c.update(-0.35f, t += 0.011, s), "below the threshold, before the dwell");
+    for (int i = 0; i < 6; ++i) c.update(-0.4f, t += 0.011, s);
+    check(c.update(-0.4f, t += 0.011, s), "a held crouch is squid form");
+    check(c.update(-0.25f, t += 0.011, s), "half way up stays squid (hysteresis)");
+    check(!c.update(-0.1f, t += 0.011, s), "standing up is human at once");
+    // A taller stance raises the level; the crouch is measured from it.
+    for (int i = 0; i < 5; ++i) c.update(0.2f, t += 0.011, s);
+    check(near(c.level(), 0.2f), "the level follows the head up");
+    for (int i = 0; i < 10; ++i) c.update(-0.15f, t += 0.011, s);
+    check(c.update(-0.15f, t += 0.011, s), "crouch from the new level");
+}
+
+static void swing() {
+    SwingDetector d;
+    Pose hand = at({});
+    hand.linear_velocity = {0, 3, 0};
+    check(d.update(hand, 0.0, 2.0f, 0.12f), "a fast swing fires");
+    check(!d.update(hand, 0.05, 2.0f, 0.12f), "one swing, one shot");
+    hand.linear_velocity = {0, 0.5f, 0};
+    d.update(hand, 0.08, 2.0f, 0.12f);
+    hand.linear_velocity = {0, 3, 0};
+    check(!d.update(hand, 0.1, 2.0f, 0.12f), "the minimum interval holds");
+    check(d.update(hand, 0.2, 2.0f, 0.12f), "the next swing after the interval");
+}
+
+static void bomb() {
+    Settings s;
+    BombThrow b;
+    Pose hand = at({}, {});
+    hand.linear_velocity = {0, 0, 0};
+    auto out = b.update(true, hand, 0.0, s);
+    check(out.spawned && out.hold && !out.aim, "the grip spawns a bomb and holds the sub weapon");
+    hand.linear_velocity = {0, 1.0f, -3.0f}; // overhand, forward and up
+    out = b.update(true, hand, 0.05, s);
+    hand.linear_velocity = {0, 0, -0.5f};
+    out = b.update(false, hand, 0.1, s);
+    check(out.thrown && out.aim && out.hold, "the release throws, still holding while the aim turns");
+    check(out.direction.y > 0 && out.direction.z < 0, "the throw goes along the hand's motion");
+    int updates = 0;
+    while (out.hold && updates < 10) {
+        out = b.update(false, hand, 0.1 + 0.01 * ++updates, s);
+    }
+    check(!out.hold && updates <= 4, "the bomb leaves within a few updates");
+    out = b.update(false, hand, 0.3, s);
+    check(!out.hold && !out.aim, "idle again");
+
+    // No throw motion: it goes where the hand points (the button alternative).
+    b.update(true, hand, 1.0, s);
+    hand.linear_velocity = {};
+    out = b.update(false, hand, 1.5, s);
+    check(out.thrown && near(out.direction.z, -1), "a still release throws along the pointer");
+}
+
+static void wrist_map() {
+    Settings s;
+    WristMap m;
+    // Left grip with the back of the hand (-X) turned up to a head 40 cm above it.
+    const Quat palm_down = from_basis({0, -1, 0}, {1, 0, 0}, {0, 0, 1});
+    const Pose wrist = at({0, 1.2f, -0.3f}, palm_down);
+    const Pose head = at({0, 1.6f, -0.3f});
+    Pose pointer = at({0, 1.4f, -0.23f}, from_basis({1, 0, 0}, {0, 0, -1}, {0, 1, 0})); // pointing down
+    auto out = m.update(wrist, head, pointer, 0.0f, true, s);
+    check(out.visible, "the watch face turned to the eyes shows the map");
+    check(out.pointed && !out.touched, "the other hand points at it");
+    check(near(out.u, 0.5f, 0.05f), "pointing at the middle");
+    out = m.update(wrist, head, pointer, 1.0f, true, s);
+    check(out.touched, "the trigger touches");
+    const Pose turned_away = at({0, 1.2f, -0.3f}, from_basis({0, 1, 0}, {-1, 0, 0}, {0, 0, 1}));
+    out = m.update(turned_away, head, pointer, 0.0f, true, s);
+    check(!out.visible, "lowered or turned away: hidden");
+}
+
+static void body() {
+    Settings s;
+    Body b;
+    Frame f;
+    f.head = at({0, 0, 0});
+    f.aim[kRight] = at({0.2f, -0.3f, -0.3f});
+    f.aim[kLeft] = at({-0.2f, -0.3f, -0.3f});
+    f.grip[kLeft] = f.aim[kLeft];
+    f.time = 0;
+    Intent in = b.update(f, s);
+    check(!in.squid && in.aim && near(in.aim_direction.z, -1), "standing, aiming with the right hand");
+
+    f.trigger[kRight] = 1.0f;
+    f.time += 0.011;
+    in = b.update(f, s);
+    check(in.fire && in.pulse_count > 0, "the trigger fires, with a pulse");
+
+    f.trigger[kLeft] = 1.0f;
+    f.time += 0.011;
+    in = b.update(f, s);
+    check(in.squid && !in.fire, "the left trigger is the squid button; a squid does not shoot");
+    f.trigger[kLeft] = 0.0f;
+
+    f.stick_x[kRight] = 1.0f;
+    f.time += 0.011;
+    in = b.update(f, s);
+    check(near(in.turn, 30.0f * 3.14159265f / 180.0f), "the right stick snaps 30 degrees");
+    f.time += 0.011;
+    in = b.update(f, s);
+    check(in.turn == 0, "one snap per push");
+    f.stick_x[kRight] = 0.0f;
+
+    // Holding Y re-centres; a tap stays the game's Y.
+    f.y = true;
+    f.time += 0.1;
+    in = b.update(f, s);
+    check(in.y && !in.recenter, "a tap of Y");
+    f.time += 0.5;
+    in = b.update(f, s);
+    check(in.recenter, "a held Y re-centres");
+
+    Settings buttons_only = s;
+    buttons_only.gestures = false;
+    Body plain;
+    f = {};
+    f.head = at({0, 0, 0});
+    plain.update(f, buttons_only);
+    f.head = at({0, -0.6f, 0});
+    for (int i = 0; i < 20; ++i) {
+        f.time += 0.011;
+        in = plain.update(f, buttons_only);
+    }
+    check(!in.squid, "without gestures a crouch does nothing");
+    f.squeeze[kLeft] = 1.0f;
+    in = plain.update(f, buttons_only);
+    check(in.sub, "without gestures the left grip is the sub weapon button");
+}
+
+int main() {
+    try {
+        math();
+        crouch();
+        swing();
+        bomb();
+        wrist_map();
+        body();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "vr body: %s\n", e.what());
+        return 1;
+    }
+    std::printf("vr body: ok\n");
+    return 0;
+}

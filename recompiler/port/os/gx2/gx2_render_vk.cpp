@@ -16,6 +16,7 @@
 #include "gx2_texture_pack.h"
 #include "vk/gx2_vk_capture.h"
 #include "vk/gx2_mod_capture.h"
+#include "vk/gx2_xr.h"
 #include "../../runtime/mod_loader.h"
 #include "gx2_detile.h"
 #include "gx2_endian.h"
@@ -3291,6 +3292,14 @@ void gx2_render_present(void* sdl_window, bool gamepad_mode) {
         const uint32_t tv_cap_w = (!gamepad_mode && source && source->image) ? w : S.scan_w[0];
         const uint32_t tv_cap_h = (!gamepad_mode && source && source->image) ? h : S.scan_h[0];
         gx2_mod_capture::capture_if_wanted(tv_cap, tv_cap_w, tv_cap_h, S.scan_image[1], S.scan_w[1], S.scan_h[1]);
+    }
+    // VR: the GamePad screen for the wrist map (shown by the next headset frame).
+    if (gx2xr::active()) {
+        gx2vk::Image* pad = S.scan_image[1];
+        const bool shown = !gamepad_mode && pad && pad->image && S.scan_w[1] && S.scan_h[1];
+        gx2xr::set_gamepad_image(shown ? pad->image : VK_NULL_HANDLE, shown ? pad->desc.format : VK_FORMAT_UNDEFINED,
+                                 shown ? std::min(S.scan_w[1], pad->desc.width) : 0,
+                                 shown ? std::min(S.scan_h[1], pad->desc.height) : 0);
     }
     // 120 FPS (gx2_frame_interp.h): this frame is held and presented after
     // the in-between frame the render thread draws next.

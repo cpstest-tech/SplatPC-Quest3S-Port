@@ -87,11 +87,42 @@ With `log.tag.SplatPCPerf` at `DEBUG`, every two seconds the log also prints per
 
 The Android CI workflow cross-compiles the runtime and native tests for `arm64-v8a` with the pinned NDK. It also builds the runtime with logging compiled out, as in the APK. `build-android-game-apk.sh` regenerates the game's C++ whenever the recompiler binary, the manifests or the RPX change.
 
-## VR (theater mode)
+## VR
 
 `VR=1 scripts/build-android-game-apk.sh /path/to/Gambit.rpx` builds `build/quest/splatoon-vr.apk`. It has the same package as the flat build, so saves and settings carry over, and installing one replaces the other. Its manifest (`android/game/AndroidManifest.vr.xml`) declares a Quest VR app and carries the `rbrew.vr` meta-data, which makes `SplatoonActivity` set `RBREW_XR=1`.
 
-With `RBREW_XR=1`, `os/gx2/vk/gx2_xr` loads the OpenXR loader and creates the Vulkan instance and device through `XR_KHR_vulkan_enable2` on the headset's GPU. The OpenXR session runs on the render thread, the only thread that submits to the shared queue. Every guest TV frame is copied byte for byte into an sRGB swapchain image and shown as a quad layer in the `LOCAL` space. The compositor draws it, so head motion stays at the display rate whatever the game's frame rate. Any failure before the session is created falls back to flat presentation.
+With `RBREW_XR=1`, `os/gx2/vk/gx2_xr` loads the OpenXR loader and creates the Vulkan instance and device through `XR_KHR_vulkan_enable2` on the headset's GPU. The OpenXR session runs on the render thread, the only thread that submits to the shared queue. Every frame it reads the head, both grip and aim poses with their velocities (in the `LOCAL` space) and the controller values, and applies the queued haptic pulses. Any failure before the session is created falls back to flat presentation.
+
+### First person (default)
+
+`hooks/vr_first_person` turns the game into a first-person game; `hooks/vr_body.h` holds the body logic, with no OpenXR or game memory, tested by `native_vr_body`.
+
+- **View.** The game keeps its own behind-the-player camera, which decides where the character aims. The look-at camera hook replaces only the rendered view: at the character's position, at its eye height (the game camera's orbit focus), turned by the head and moved by the head's motion around the play centre. The world scale is the character's eye height over the player's (`RBREW_VR_USER_EYE`). The field of view is fixed (`RBREW_VR_FOVY`), so no scope zooms the whole view. The TV image goes to a projection layer at the head pose it was rendered from, and the compositor reprojects it to the display rate. Both eyes see the same image: there is no stereo depth yet.
+- **Aim.** Each pad read turns the game camera towards the weapon hand's pointer through the mouse aim hooks (`02661878`, `02662044`), by `RBREW_VR_AIM_GAIN` of the error per frame. Looking and aiming are independent, and the shot follows the game's own rules.
+- **Squid form.** Crouching (the head `RBREW_VR_CROUCH_ENTER` metres below the standing level, held for `RBREW_VR_CROUCH_DWELL` seconds) holds ZL. Standing up past `RBREW_VR_CROUCH_EXIT` lets it go at once. The standing level follows the head, so no calibration is needed; holding Y for half a second re-centres the view and the level. The off-hand trigger is the button alternative. In squid form the view drops close to the surface and keeps the head's horizon on walls.
+- **Weapons** (`RBREW_VR_WEAPON`). `shooter`: the trigger. `roller`: the trigger, or the hand lowered `RBREW_VR_PAINT_DROP` metres below the standing head to roll, or an upward swing faster than `RBREW_VR_FLICK_SPEED` to flick. `brush`: the same, with swings in any direction. `charger` and `splatling`: hold the trigger to charge and release it to fire, with a vibration ramp over `RBREW_VR_CHARGE_SECONDS`. The game keeps its own fire rate, ink use and range.
+- **Bombs.** The off-hand grip holds R and a bomb appears. Releasing the grip throws it along the hand's motion if the hand moved faster than `RBREW_VR_THROW_SPEED`, otherwise where the hand points. The game camera turns to the throw for a few frames before R is released. Power and range stay the game's own. The weapon-hand grip is a plain R.
+- **Wrist map.** The GamePad image is a quad on the off-hand wrist, like a watch. It shows while its face turns to the eyes (`RBREW_VR_WRIST_VIEW`, the cosine) and hides when the arm drops. The weapon hand's pointer touches it with the trigger; the touch goes to the GamePad touch panel, and the trigger does not fire while it points at the map.
+- **Moving and turning.** Left stick: walking. Right stick: 30 degree snap turns (`RBREW_VR_SNAP_TURN`, 0 = smooth at `RBREW_VR_SMOOTH_TURN` degrees per second). The head can lean `RBREW_VR_LEAN` metres from the play centre; walking further drags the centre along, so the head cannot go far into a wall.
+- **Haptics.** Shots, charging, the squid change, bomb spawn and throw, and map touches all vibrate. Ink running low, enemy ink hits, the special being ready and the weapon bumping into walls have a `notify()` entry, but no game hook calls it yet.
+- **Buttons only.** `RBREW_VR_GESTURES=0` turns off crouching, swings and throws, leaving the button alternatives. `RBREW_VR_LEFT_HANDED=1` swaps the hands.
+
+| Touch (first person) | Game |
+|---|---|
+| Weapon-hand trigger | Fire (ZR), or touch the wrist map |
+| Off-hand trigger, or crouch | Squid (ZL) |
+| Off-hand grip (throw gesture), weapon-hand grip | Sub weapon (R) |
+| Weapon-hand stick | Turn |
+| Weapon-hand stick click | Special (R3) |
+| Off-hand stick, its click | Move, L3 |
+| A, B, X, Y | A, B, X, Y (hold Y: re-centre) |
+| Left menu button | + |
+
+Not done yet: stereo depth (multiview with an offset camera, or reprojection from depth), the character's arms following the controllers (IK), hiding the character's own head (`RBREW_VR_EYE_FORWARD` moves the view ahead of it), shots leaving from the weapon's barrel, telling the weapon class from the game, ink tank and ink level shown on the wrist, collision tests for the view, the special weapons' own controls and the ESC menu inside the headset. First person has not been run on a headset yet; the eye height, aim gain and wrist axes are the first things to check.
+
+### Theater mode
+
+`RBREW_VR_VIEW=theater`: every guest TV frame is copied byte for byte into an sRGB swapchain image and shown as a quad layer in the `LOCAL` space. The compositor draws it, so head motion stays at the display rate whatever the game's frame rate.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -110,8 +141,6 @@ The Touch controllers drive the GamePad alongside any other controller.
 | Thumbsticks and their clicks | Sticks, L3 and R3 |
 
 The OpenXR headers and the arm64 loader come from the pinned Khronos package `org.khronos.openxr:openxr_loader_for_android:1.1.65`, fetched and checksum-verified by `build-android-runtime.sh`. The runtime is built with `RBREW_OPENXR_INCLUDE_DIR`; without it the module compiles to stubs.
-
-Not done yet: stereo rendering (multiview with an offset camera, or reprojection from depth), the ESC menu and overlays inside the headset, head-driven gyro aiming and Application SpaceWarp. Theater mode has not been run on a headset yet.
 
 ## Architecture and remaining work
 

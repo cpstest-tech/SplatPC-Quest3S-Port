@@ -1,0 +1,480 @@
+// vr_body.h - first-person VR: the player's body, read from the headset and the Touch controllers, turned into
+// what the game should do (squid form, fire, sub weapon, aim direction, turn) and into haptic pulses.
+// No OpenXR and no game memory here: hooks/vr_first_person.cpp feeds it and applies the result.
+//
+// Space: the OpenXR LOCAL space, in metres, +Y up, -Z ahead. Yaw follows the game's convention
+// (yaw_of(v) = atan2(x, -z), turning right increases it).
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace rbrew_vr {
+
+struct Vec3 {
+    float x = 0, y = 0, z = 0;
+};
+inline Vec3 operator+(Vec3 a, Vec3 b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+inline Vec3 operator-(Vec3 a, Vec3 b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+inline Vec3 operator*(Vec3 a, float s) {
+    return {a.x * s, a.y * s, a.z * s};
+}
+inline float dot(Vec3 a, Vec3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+inline Vec3 cross(Vec3 a, Vec3 b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+inline float length(Vec3 a) {
+    return std::sqrt(dot(a, a));
+}
+inline Vec3 normalized(Vec3 a) {
+    const float l = length(a);
+    return l > 1e-6f ? a * (1.0f / l) : Vec3{0, 0, -1};
+}
+
+struct Quat {
+    float x = 0, y = 0, z = 0, w = 1;
+};
+inline Quat operator*(Quat a, Quat b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+inline Vec3 rotate(Quat q, Vec3 v) {
+    const Vec3 u{q.x, q.y, q.z};
+    const Vec3 t = cross(u, v) * 2.0f;
+    return v + t * q.w + cross(u, t);
+}
+// The rotation that adds `yaw` to yaw_of() of every vector (a turn about +Y by -yaw).
+inline Quat yaw_rotation(float yaw) {
+    return {0, std::sin(-yaw * 0.5f), 0, std::cos(-yaw * 0.5f)};
+}
+// Orientation whose +X, +Y, +Z axes are the given orthonormal vectors.
+inline Quat from_basis(Vec3 x, Vec3 y, Vec3 z) {
+    const float trace = x.x + y.y + z.z;
+    Quat q;
+    if (trace > 0) {
+        const float s = std::sqrt(trace + 1.0f) * 2.0f;
+        q = {(y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25f * s};
+    } else if (x.x > y.y && x.x > z.z) {
+        const float s = std::sqrt(1.0f + x.x - y.y - z.z) * 2.0f;
+        q = {0.25f * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s};
+    } else if (y.y > z.z) {
+        const float s = std::sqrt(1.0f + y.y - x.x - z.z) * 2.0f;
+        q = {(y.x + x.y) / s, 0.25f * s, (z.y + y.z) / s, (z.x - x.z) / s};
+    } else {
+        const float s = std::sqrt(1.0f + z.z - x.x - y.y) * 2.0f;
+        q = {(z.x + x.z) / s, (z.y + y.z) / s, 0.25f * s, (x.y - y.x) / s};
+    }
+    return q;
+}
+
+inline float yaw_of(Vec3 v) {
+    return std::atan2(v.x, -v.z);
+}
+inline float pitch_of(Vec3 v) {
+    return std::atan2(v.y, std::sqrt(v.x * v.x + v.z * v.z));
+}
+inline Vec3 turn(Vec3 v, float yaw) {
+    const float c = std::cos(yaw), s = std::sin(yaw);
+    return {v.x * c - v.z * s, v.y, v.x * s + v.z * c};
+}
+inline float wrap_angle(float a) {
+    constexpr float kPi = 3.14159265f;
+    while (a > kPi) a -= 2 * kPi;
+    while (a < -kPi) a += 2 * kPi;
+    return a;
+}
+
+struct Pose {
+    Vec3 position;
+    Quat orientation;
+    Vec3 linear_velocity;
+    bool valid = false;
+    bool velocity_valid = false;
+    Vec3 forward() const { return rotate(orientation, {0, 0, -1}); }
+};
+
+enum Hand { kLeft = 0, kRight = 1 };
+
+// One sample of the headset and the controllers.
+struct Frame {
+    double time = 0; // seconds, monotonic
+    Pose head, grip[2], aim[2];
+    float trigger[2] = {}, squeeze[2] = {}, stick_x[2] = {}, stick_y[2] = {};
+    bool a = false, b = false, x = false, y = false, menu = false, stick_click[2] = {};
+};
+
+enum class WeaponClass { Shooter, Roller, Brush, Charger, Splatling };
+
+// Every threshold of the body logic; vr_first_person.cpp reads them from RBREW_VR_* variables.
+struct Settings {
+    bool gestures = true;     // false: buttons only (crouch, swings and throws ignored)
+    bool left_handed = false; // weapon in the left hand, bombs in the right
+    WeaponClass weapon = WeaponClass::Shooter;
+    // Squid form: the head drops this far below the standing level (metres), for this long.
+    float crouch_enter = 0.30f, crouch_exit = 0.20f, crouch_dwell = 0.06f;
+    // Turning with the right stick: degrees per snap, 0 = smooth at smooth_turn degrees per second.
+    float snap_turn = 30.0f, smooth_turn = 120.0f;
+    float throw_speed = 1.2f;     // a bomb is thrown when the hand moves this fast at the release (m/s)
+    float flick_speed = 2.0f;     // roller flick / brush swing speed (m/s)
+    float swing_interval = 0.12f; // shortest time between two swings (s); the game limits the rate too
+    float paint_drop = 0.95f;     // roller/brush hand this far below the standing head paints (m)
+    float wrist_view = 0.55f;     // cosine of the angle between the watch face and the eyes to show the map
+    float charge_seconds = 1.0f;  // haptic ramp length while a charger or splatling charges
+};
+
+// Squid form from the head height. The standing level follows the head while the player stands,
+// so a seated or tall player needs no calibration; dropping below it for a short dwell is a crouch.
+// The button (left trigger) is the alternative and both are OR'ed.
+class CrouchDetector {
+public:
+    bool update(float head_y, double time, const Settings& s) {
+        const float dt = m_last_time < 0 ? 0.0f : float(time - m_last_time);
+        m_last_time = time;
+        if (!m_has_level || head_y > m_level) {
+            m_level = head_y;
+            m_has_level = true;
+        } else if (!m_squid && m_level - head_y < s.crouch_exit) {
+            // Standing: follow slow drifts (a step back, a slouch) at 5 cm per second.
+            m_level = std::max(head_y, m_level - 0.05f * dt);
+        }
+        const float drop = m_level - head_y;
+        if (m_squid) {
+            if (drop < s.crouch_exit) m_squid = false; // standing up answers at once
+            m_below = 0;
+        } else if (drop > s.crouch_enter) {
+            m_below += dt;
+            if (m_below >= s.crouch_dwell) m_squid = true;
+        } else {
+            m_below = 0;
+        }
+        return m_squid;
+    }
+    float level() const { return m_level; }
+    void recenter(float head_y) {
+        m_level = head_y;
+        m_has_level = true;
+        m_squid = false;
+        m_below = 0;
+    }
+
+private:
+    float m_level = 0, m_below = 0;
+    double m_last_time = -1;
+    bool m_has_level = false, m_squid = false;
+};
+
+// A deliberate swing: the hand speed rises past the threshold. One swing per rise; the next needs the
+// speed to fall below half the threshold and the minimum interval to pass.
+class SwingDetector {
+public:
+    bool update(const Pose& hand, double time, float threshold, float interval) {
+        if (!hand.velocity_valid) return false;
+        const float speed = length(hand.linear_velocity);
+        if (!m_armed && speed < threshold * 0.5f) m_armed = true;
+        if (m_armed && speed >= threshold && time - m_last >= interval) {
+            m_armed = false;
+            m_last = time;
+            return true;
+        }
+        return false;
+    }
+
+private:
+    double m_last = -1e9;
+    bool m_armed = true;
+};
+
+// Bomb in the off hand: the grip spawns it, the throw sets the direction from the hand's motion and
+// the release lets it go. The game keeps its own throw strength and range; only the aim changes.
+// A release without a throw motion throws where the hand points (button alternative).
+class BombThrow {
+public:
+    struct Out {
+        bool hold = false;    // keep the sub weapon button down
+        bool aim = false;     // aim along `direction` instead of the weapon hand
+        Vec3 direction;       // LOCAL space
+        bool spawned = false; // this update: the bomb appeared in the hand
+        bool thrown = false;  // this update: the hand let go
+    };
+    Out update(bool grip, const Pose& hand, double time, const Settings& s) {
+        Out out;
+        if (hand.velocity_valid) {
+            const float speed = length(hand.linear_velocity);
+            if (time - m_peak_time > kWindow || speed >= m_peak_speed) {
+                m_peak_speed = speed;
+                m_peak_time = time;
+                m_peak_direction = normalized(hand.linear_velocity);
+            }
+        }
+        switch (m_state) {
+        case State::Idle:
+            if (grip) {
+                m_state = State::Holding;
+                out.spawned = true;
+            }
+            break;
+        case State::Holding:
+            if (!grip) {
+                const bool motion = m_peak_speed >= s.throw_speed && time - m_peak_time <= kWindow;
+                m_direction = motion ? m_peak_direction : hand.forward();
+                m_release_updates = kReleaseUpdates;
+                m_state = State::Releasing;
+                out.thrown = true;
+            }
+            break;
+        case State::Releasing:
+            if (--m_release_updates <= 0) m_state = State::Idle;
+            break;
+        }
+        out.hold = m_state != State::Idle;
+        out.aim = m_state == State::Releasing;
+        out.direction = m_direction;
+        // The bomb is released a few updates after the hand, once the game camera has turned to the throw.
+        if (m_state == State::Releasing && m_release_updates <= 1) out.hold = false;
+        return out;
+    }
+    bool holding() const { return m_state == State::Holding; }
+
+private:
+    enum class State { Idle, Holding, Releasing };
+    static constexpr double kWindow = 0.15; // the throw speed is the peak of the last 150 ms
+    static constexpr int kReleaseUpdates = 4;
+    State m_state = State::Idle;
+    float m_peak_speed = 0;
+    double m_peak_time = -1e9;
+    Vec3 m_peak_direction, m_direction;
+    int m_release_updates = 0;
+};
+
+// GamePad screen on the off-hand wrist, like a watch: shown while its face turns to the eyes, with
+// hysteresis. The other hand's pointer touches it.
+class WristMap {
+public:
+    static constexpr float kWidth = 0.16f, kHeight = 0.09f; // metres, the GamePad's 16:9
+    struct Out {
+        bool visible = false;
+        Pose pose; // centre of the screen, +Z out of the face
+        bool pointed = false, touched = false;
+        float u = 0, v = 0; // 0..1 from the top left
+    };
+    Out update(const Pose& wrist, const Pose& head, const Pose& pointer, float pointer_trigger, bool wrist_is_left,
+               const Settings& s) {
+        Out out;
+        if (!wrist.valid || !head.valid) {
+            m_visible = false;
+            return out;
+        }
+        // OpenXR grip: +X leaves the left palm and enters the right palm; the watch sits on the back.
+        const Vec3 face = rotate(wrist.orientation, {wrist_is_left ? -1.0f : 1.0f, 0, 0});
+        const Vec3 along = rotate(wrist.orientation, {0, 0, -1}); // towards the fingers
+        const Vec3 centre = wrist.position + face * 0.035f + along * -0.07f;
+        const float facing = dot(face, normalized(head.position - centre));
+        const float threshold = m_visible ? s.wrist_view - 0.15f : s.wrist_view;
+        m_visible = facing > threshold && length(head.position - centre) < 0.7f;
+        out.visible = m_visible;
+        if (!m_visible) return out;
+        const Vec3 up = normalized(along - face * dot(along, face));
+        const Vec3 right = cross(up, face);
+        out.pose.position = centre;
+        out.pose.orientation = from_basis(right, up, face);
+        out.pose.valid = true;
+        if (pointer.valid) {
+            const Vec3 origin = pointer.position, direction = pointer.forward();
+            const float denom = dot(direction, face);
+            if (denom < -1e-3f) {
+                const float t = dot(centre - origin, face) / denom;
+                const Vec3 hit = origin + direction * t;
+                const float x = dot(hit - centre, right) / kWidth + 0.5f;
+                const float y = 0.5f - dot(hit - centre, up) / kHeight;
+                if (t > 0 && t < 0.6f && x >= 0 && x <= 1 && y >= 0 && y <= 1) {
+                    out.pointed = true;
+                    out.u = x;
+                    out.v = y;
+                    out.touched = pointer_trigger > 0.5f;
+                }
+            }
+        }
+        return out;
+    }
+
+private:
+    bool m_visible = false;
+};
+
+struct Pulse {
+    Hand hand = kRight;
+    float amplitude = 0, seconds = 0;
+};
+
+// Game events the body logic cannot see; hooks call notify() once they find them in the game.
+enum class GameEvent { InkLow, InkHit, SpecialReady, WeaponBump };
+
+// What the game should do this pad read.
+struct Intent {
+    bool fire = false, squid = false, sub = false, special = false;
+    bool a = false, b = false, x = false, y = false, plus = false, stick_l = false;
+    float move_x = 0, move_y = 0;
+    float turn = 0;     // radians to add to the world yaw
+    bool aim = false;   // aim the game along aim_direction
+    Vec3 aim_direction; // LOCAL space
+    bool recenter = false;
+    WristMap::Out map;
+    std::array<Pulse, 6> pulses{};
+    int pulse_count = 0;
+    void pulse(Hand hand, float amplitude, float seconds) {
+        if (pulse_count < int(pulses.size())) pulses[pulse_count++] = {hand, amplitude, seconds};
+    }
+};
+
+// The body state machine: Human <-> Squid (crouch or button), the weapon gestures of the current class,
+// the off-hand bomb, the wrist map, turning and the haptic feedback of each.
+class Body {
+public:
+    enum class Form { Human, Squid };
+
+    Intent update(const Frame& f, const Settings& s) {
+        Intent in;
+        const Hand weapon = s.left_handed ? kLeft : kRight, off = s.left_handed ? kRight : kLeft;
+        const double dt = m_time < 0 ? 0.0 : f.time - m_time;
+        m_time = f.time;
+
+        // Y re-centres the view and the standing level (held for half a second, so a tap stays the game's Y).
+        m_recenter_held = f.y ? m_recenter_held + dt : 0.0;
+        if (m_recenter_held >= 0.5 && !m_recentered) {
+            in.recenter = true;
+            m_recentered = true;
+            if (f.head.valid) m_crouch.recenter(f.head.position.y);
+        }
+        if (!f.y) m_recentered = false;
+
+        // Form: crouch (gesture) or the off-hand trigger (button).
+        const bool crouched = s.gestures && f.head.valid && m_crouch.update(f.head.position.y, f.time, s);
+        const bool squid_button = f.trigger[off] > 0.5f;
+        const Form form = crouched || squid_button ? Form::Squid : Form::Human;
+        if (form != m_form) {
+            in.pulse(kLeft, 0.35f, 0.05f);
+            in.pulse(kRight, 0.35f, 0.05f);
+            m_form = form;
+        }
+        in.squid = form == Form::Squid;
+
+        // Wrist map on the off hand; while the weapon hand points at it, its trigger touches the map.
+        in.map = m_map.update(f.grip[off], f.head, f.aim[weapon], f.trigger[weapon], off == kLeft, s);
+        if (in.map.touched && !m_touching) in.pulse(weapon, 0.1f, 0.01f);
+        m_touching = in.map.touched;
+        const bool trigger_free = !in.map.pointed;
+
+        // Weapon.
+        const float trigger = trigger_free ? f.trigger[weapon] : 0.0f;
+        const Pose& hand = f.aim[weapon];
+        const bool low = f.head.valid && hand.valid && hand.position.y < m_crouch.level() - s.paint_drop;
+        bool fire = trigger > 0.5f;
+        switch (s.weapon) {
+        case WeaponClass::Roller:
+            // Lowered to the floor: roll. A swing upwards: flick.
+            if (s.gestures) fire = fire || low || flicked(hand, f.time, s, /*upward=*/true);
+            break;
+        case WeaponClass::Brush:
+            if (s.gestures) fire = fire || low || flicked(hand, f.time, s, /*upward=*/false);
+            break;
+        case WeaponClass::Charger:
+        case WeaponClass::Splatling: {
+            m_charge = fire ? m_charge + float(dt) : 0.0f;
+            if (fire && f.time - m_last_pulse >= 0.05) {
+                const float ramp = std::min(m_charge / std::max(s.charge_seconds, 0.1f), 1.0f);
+                in.pulse(weapon, 0.1f + 0.5f * ramp, 0.03f);
+                m_last_pulse = f.time;
+            }
+            if (!fire && m_firing) in.pulse(weapon, 0.6f, 0.05f); // the shot
+            break;
+        }
+        case WeaponClass::Shooter: break;
+        }
+        if (fire && s.weapon != WeaponClass::Charger && s.weapon != WeaponClass::Splatling &&
+            f.time - m_last_pulse >= 0.1) {
+            in.pulse(weapon, 0.15f, 0.02f);
+            m_last_pulse = f.time;
+        }
+        m_firing = fire;
+        in.fire = fire && form == Form::Human;
+
+        // Sub weapon: the off-hand grip with the throw gesture, or the weapon-hand grip as a plain button.
+        if (s.gestures) {
+            const BombThrow::Out bomb = m_bomb.update(f.squeeze[off] > 0.5f, f.aim[off], f.time, s);
+            if (bomb.spawned) in.pulse(off, 0.3f, 0.04f);
+            if (bomb.thrown) in.pulse(off, 0.5f, 0.06f);
+            in.sub = bomb.hold;
+            if (bomb.aim) {
+                in.aim = true;
+                in.aim_direction = bomb.direction;
+            }
+        }
+        in.sub = in.sub || f.squeeze[weapon] > 0.5f || (!s.gestures && f.squeeze[off] > 0.5f);
+        if (!in.aim && hand.valid) {
+            in.aim = true;
+            in.aim_direction = hand.forward();
+        }
+
+        in.special = f.stick_click[weapon];
+        in.stick_l = f.stick_click[off];
+        in.a = f.a;
+        in.b = f.b;
+        in.x = f.x;
+        in.y = f.y && m_recenter_held < 0.5;
+        in.plus = f.menu;
+        in.move_x = f.stick_x[off];
+        in.move_y = f.stick_y[off];
+
+        // Turning with the weapon-hand stick: snaps, or smooth.
+        const float stick = f.stick_x[weapon];
+        constexpr float kDegrees = 3.14159265f / 180.0f;
+        if (s.snap_turn > 0) {
+            if (std::fabs(stick) < 0.3f) m_snap_armed = true;
+            if (m_snap_armed && std::fabs(stick) > 0.7f) {
+                in.turn = (stick > 0 ? 1.0f : -1.0f) * s.snap_turn * kDegrees;
+                m_snap_armed = false;
+            }
+        } else if (std::fabs(stick) > 0.15f) {
+            in.turn = stick * s.smooth_turn * kDegrees * float(dt);
+        }
+        return in;
+    }
+
+    Form form() const { return m_form; }
+    float standing_level() const { return m_crouch.level(); }
+
+    static Pulse pulse_for(GameEvent event, const Settings& s) {
+        const Hand weapon = s.left_handed ? kLeft : kRight;
+        switch (event) {
+        case GameEvent::InkLow: return {weapon, 0.25f, 0.08f};
+        case GameEvent::InkHit: return {weapon == kLeft ? kRight : kLeft, 0.4f, 0.04f};
+        case GameEvent::SpecialReady: return {weapon, 0.6f, 0.15f};
+        case GameEvent::WeaponBump: return {weapon, 0.2f, 0.02f};
+        }
+        return {};
+    }
+
+private:
+    bool flicked(const Pose& hand, double time, const Settings& s, bool upward) {
+        if (upward && !(hand.velocity_valid && hand.linear_velocity.y > 0)) return false;
+        return m_swing.update(hand, time, s.flick_speed, s.swing_interval);
+    }
+
+    CrouchDetector m_crouch;
+    SwingDetector m_swing;
+    BombThrow m_bomb;
+    WristMap m_map;
+    Form m_form = Form::Human;
+    double m_time = -1, m_last_pulse = -1e9, m_recenter_held = 0;
+    float m_charge = 0;
+    bool m_firing = false, m_touching = false, m_snap_armed = true, m_recentered = false;
+};
+
+} // namespace rbrew_vr

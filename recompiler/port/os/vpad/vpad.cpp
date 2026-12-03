@@ -36,6 +36,7 @@
 #include "../../runtime/mod_loader.h"
 #include "../../hooks/camera_follow.h"
 #include "../../hooks/mouse_camera.h"
+#include "../../hooks/vr_first_person.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -567,8 +568,37 @@ static void VPADRead(CPUState* cpu) {
         }
     }
 
-    // VR: the Touch controllers (OpenXR) act as one more controller.
-    {
+    // VR: the Touch controllers (OpenXR) act as one more controller. In first person the body
+    // (hooks/vr_first_person.h) decides: crouch = squid, gestures, wrist map touch; the weapon hand aims
+    // through the camera hooks and its stick turns, so the game gets no right stick.
+    bool vr_touched = false;
+    uint16_t vr_touch_x = 0, vr_touch_y = 0;
+    rbrew_vr::Intent vr;
+    if (rbrew_vr::pad_read(vr)) {
+        const std::pair<bool, uint32_t> map[] = {
+            {vr.fire, VPAD_BUTTON_ZR},
+            {vr.squid, VPAD_BUTTON_ZL},
+            {vr.sub, VPAD_BUTTON_R},
+            {vr.special, VPAD_BUTTON_STICK_R},
+            {vr.stick_l, VPAD_BUTTON_STICK_L},
+            {vr.a, VPAD_BUTTON_A},
+            {vr.b, VPAD_BUTTON_B},
+            {vr.x, VPAD_BUTTON_X},
+            {vr.y, VPAD_BUTTON_Y},
+            {vr.plus, VPAD_BUTTON_PLUS},
+        };
+        for (const auto& [down, bit] : map)
+            if (down) buttons |= bit;
+        if (std::fabs(vr.move_x) > std::fabs(lx)) lx = vr.move_x;
+        if (std::fabs(vr.move_y) > std::fabs(ly)) ly = vr.move_y;
+        if (vr.map.touched) {
+            vr_touched = true;
+            vr_touch_x = uint16_t(std::lround(vr.map.u * 853.0f));
+            vr_touch_y = uint16_t(std::lround(vr.map.v * 479.0f));
+        }
+        s_mouse_aims = true; // the behind-the-player swing would fight the hand's aim
+        player_input = player_input || buttons != 0 || std::fabs(vr.move_x) > 0.5f || std::fabs(vr.move_y) > 0.5f;
+    } else {
         gx2xr::Pad xr;
         if (gx2xr::read_pad(xr)) {
             const std::pair<bool, uint32_t> map[] = {
@@ -677,6 +707,11 @@ static void VPADRead(CPUState* cpu) {
 
     // --- Simulated touch from mouse in Gamepad View ---
     {
+        if (live_touch && vr_touched && !auto_touched) { // the wrist map
+            auto_touched = true;
+            auto_tx = vpad_touch_raw_x(vr_touch_x);
+            auto_ty = vpad_touch_raw_y(vr_touch_y);
+        }
         const bool touched = (live_touch && g_touch_state.touched) || auto_touched;
         const uint16_t tx = touched ? (auto_touched ? auto_tx : vpad_touch_raw_x(g_touch_state.x)) : 0;
         const uint16_t ty = touched ? (auto_touched ? auto_ty : vpad_touch_raw_y(g_touch_state.y)) : 0;

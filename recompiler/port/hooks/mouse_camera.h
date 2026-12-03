@@ -6,6 +6,10 @@
 
 namespace rbrew_mouse_camera {
 
+// Camera degrees per queued degree: the turn the game gave the same pad rotation at 60 frames per second
+// and neutral motion sensitivity, so the mouse feels as fast as before.
+inline constexpr double kCameraPerMouse = 8.0 / 3.0;
+
 // Mouse angle waiting for the camera, in degrees (signs of the virtual GamePad: positive yaw turns
 // left, negative pitch looks up). Input offers every pad read's motion; the camera takes it once
 // per update. While no camera takes it (menus, a camera that does not aim with motion), offers

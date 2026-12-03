@@ -2,14 +2,17 @@
 
 #if defined(__ANDROID__) && defined(RBREW_OPENXR)
 #include "gx2_vk.h"
+#include "../../../hooks/vr_first_person.h"
 #include "../../../runtime/rbrew_diagnostics.h"
 #include <SDL.h>
 #include <SDL_system.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -58,7 +61,10 @@ namespace {
     X(xrSyncActions)                                                                                                   \
     X(xrGetActionStateBoolean)                                                                                         \
     X(xrGetActionStateFloat)                                                                                           \
-    X(xrGetActionStateVector2f)
+    X(xrGetActionStateVector2f)                                                                                        \
+    X(xrCreateActionSpace)                                                                                             \
+    X(xrLocateSpace)                                                                                                   \
+    X(xrApplyHapticFeedback)
 
 struct Api {
     void* library = nullptr;
@@ -84,16 +90,32 @@ struct Swapchain {
     std::vector<XrSwapchainImageVulkan2KHR> images;
     VkFormat format = VK_FORMAT_UNDEFINED, source_format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0;
-} s_screen;
+};
+Swapchain s_screen, s_gamepad;
+struct SourceImage {
+    VkImage image = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    uint32_t width = 0, height = 0;
+} s_gamepad_source;
 
 XrActionSet s_actions = XR_NULL_HANDLE;
 enum BoolAction { kA, kB, kX, kY, kMenu, kStickLClick, kStickRClick, kBoolCount };
 enum FloatAction { kTriggerL, kTriggerR, kGripL, kGripR, kFloatCount };
 enum StickAction { kStickL, kStickR, kStickCount };
 XrAction s_bool[kBoolCount]{}, s_float[kFloatCount]{}, s_stick[kStickCount]{};
+// Poses and haptics per hand (subaction paths /user/hand/left, /user/hand/right).
+XrAction s_grip_pose = XR_NULL_HANDLE, s_aim_pose = XR_NULL_HANDLE, s_haptic = XR_NULL_HANDLE;
+XrPath s_hand_path[2]{};
+XrSpace s_view_space = XR_NULL_HANDLE, s_grip_space[2]{}, s_aim_space[2]{};
 std::mutex s_pad_mutex;
 Pad s_pad;
 bool s_pad_valid = false;
+rbrew_vr::Frame s_frame;
+struct PendingPulse {
+    int hand;
+    float amplitude, seconds;
+};
+std::vector<PendingPulse> s_pulses; // under s_pad_mutex
 
 bool ok(XrResult result, const char* what) {
     if (XR_SUCCEEDED(result)) return true;
@@ -142,9 +164,13 @@ XrPath path(const char* text) {
     return p;
 }
 
-XrAction make_action(XrActionType type, const char* name, const char* label) {
+XrAction make_action(XrActionType type, const char* name, const char* label, bool per_hand = false) {
     XrActionCreateInfo info{XR_TYPE_ACTION_CREATE_INFO};
     info.actionType = type;
+    if (per_hand) {
+        info.countSubactionPaths = 2;
+        info.subactionPaths = s_hand_path;
+    }
     std::strncpy(info.actionName, name, XR_MAX_ACTION_NAME_SIZE - 1);
     std::strncpy(info.localizedActionName, label, XR_MAX_LOCALIZED_ACTION_NAME_SIZE - 1);
     XrAction action = XR_NULL_HANDLE;
@@ -172,6 +198,11 @@ bool create_actions() {
     s_float[kGripR] = make_action(XR_ACTION_TYPE_FLOAT_INPUT, "r", "R");
     s_stick[kStickL] = make_action(XR_ACTION_TYPE_VECTOR2F_INPUT, "stick_l", "Left stick");
     s_stick[kStickR] = make_action(XR_ACTION_TYPE_VECTOR2F_INPUT, "stick_r", "Right stick");
+    s_hand_path[0] = path("/user/hand/left");
+    s_hand_path[1] = path("/user/hand/right");
+    s_grip_pose = make_action(XR_ACTION_TYPE_POSE_INPUT, "grip_pose", "Hand", true);
+    s_aim_pose = make_action(XR_ACTION_TYPE_POSE_INPUT, "aim_pose", "Pointer", true);
+    s_haptic = make_action(XR_ACTION_TYPE_VIBRATION_OUTPUT, "haptic", "Vibration", true);
     const XrActionSuggestedBinding bindings[] = {
         {s_bool[kA], path("/user/hand/right/input/a/click")},
         {s_bool[kB], path("/user/hand/right/input/b/click")},
@@ -186,6 +217,12 @@ bool create_actions() {
         {s_float[kGripR], path("/user/hand/right/input/squeeze/value")},
         {s_stick[kStickL], path("/user/hand/left/input/thumbstick")},
         {s_stick[kStickR], path("/user/hand/right/input/thumbstick")},
+        {s_grip_pose, path("/user/hand/left/input/grip/pose")},
+        {s_grip_pose, path("/user/hand/right/input/grip/pose")},
+        {s_aim_pose, path("/user/hand/left/input/aim/pose")},
+        {s_aim_pose, path("/user/hand/right/input/aim/pose")},
+        {s_haptic, path("/user/hand/left/output/haptic")},
+        {s_haptic, path("/user/hand/right/output/haptic")},
     };
     XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
     suggested.interactionProfile = path("/interaction_profiles/oculus/touch_controller");
@@ -194,9 +231,54 @@ bool create_actions() {
     return ok(x.xrSuggestInteractionProfileBindings(s_instance, &suggested), "xrSuggestInteractionProfileBindings");
 }
 
-void update_pad() {
+rbrew_vr::Pose locate(XrSpace space, XrTime time) {
+    rbrew_vr::Pose pose;
+    if (!space) return pose;
+    XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    location.next = &velocity;
+    if (!XR_SUCCEEDED(x.xrLocateSpace(space, s_space, time, &location))) return pose;
+    constexpr XrSpaceLocationFlags kTracked =
+        XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    pose.valid = (location.locationFlags & kTracked) == kTracked;
+    const XrPosef& p = location.pose;
+    pose.position = {p.position.x, p.position.y, p.position.z};
+    pose.orientation = {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w};
+    pose.velocity_valid = (velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) != 0;
+    pose.linear_velocity = {velocity.linearVelocity.x, velocity.linearVelocity.y, velocity.linearVelocity.z};
+    return pose;
+}
+
+XrPosef to_xr(const rbrew_vr::Pose& pose) {
+    XrPosef p;
+    p.position = {pose.position.x, pose.position.y, pose.position.z};
+    p.orientation = {pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w};
+    return p;
+}
+
+void apply_pulses() {
+    std::vector<PendingPulse> pulses;
+    {
+        std::lock_guard lock(s_pad_mutex);
+        pulses.swap(s_pulses);
+    }
+    if (!s_haptic || s_state != XR_SESSION_STATE_FOCUSED) return;
+    for (const PendingPulse& pulse : pulses) {
+        XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
+        info.action = s_haptic;
+        info.subactionPath = s_hand_path[pulse.hand & 1];
+        XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+        vibration.amplitude = std::clamp(pulse.amplitude, 0.0f, 1.0f);
+        vibration.duration = XrDuration(double(pulse.seconds) * 1e9);
+        vibration.frequency = XR_FREQUENCY_UNSPECIFIED;
+        x.xrApplyHapticFeedback(s_session, &info, reinterpret_cast<const XrHapticBaseHeader*>(&vibration));
+    }
+}
+
+void update_pad(XrTime time) {
     const bool focused = s_state == XR_SESSION_STATE_FOCUSED;
     Pad pad;
+    rbrew_vr::Frame frame;
     if (focused && s_actions) {
         XrActiveActionSet active{s_actions, XR_NULL_PATH};
         XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -242,10 +324,36 @@ void update_pad() {
         pad.ly = left.y;
         pad.rx = right.x;
         pad.ry = right.y;
+
+        frame.time = double(time) * 1e-9;
+        frame.head = locate(s_view_space, time);
+        for (int hand = 0; hand < 2; ++hand) {
+            frame.grip[hand] = locate(s_grip_space[hand], time);
+            frame.aim[hand] = locate(s_aim_space[hand], time);
+        }
+        frame.trigger[0] = value(s_float[kTriggerL]);
+        frame.trigger[1] = value(s_float[kTriggerR]);
+        frame.squeeze[0] = value(s_float[kGripL]);
+        frame.squeeze[1] = value(s_float[kGripR]);
+        frame.stick_x[0] = left.x;
+        frame.stick_y[0] = left.y;
+        frame.stick_x[1] = right.x;
+        frame.stick_y[1] = right.y;
+        frame.a = pad.a;
+        frame.b = pad.b;
+        frame.x = pad.x;
+        frame.y = pad.y;
+        frame.menu = pad.plus;
+        frame.stick_click[0] = pad.stick_l;
+        frame.stick_click[1] = pad.stick_r;
     }
-    std::lock_guard lock(s_pad_mutex);
-    s_pad = pad;
-    s_pad_valid = focused;
+    {
+        std::lock_guard lock(s_pad_mutex);
+        s_pad = pad;
+        s_frame = frame;
+        s_pad_valid = focused;
+    }
+    apply_pulses();
 }
 
 void request_refresh_rate() {
@@ -291,17 +399,16 @@ VkFormat srgb_of(VkFormat f) {
     }
 }
 
-void destroy_screen() {
-    if (s_screen.handle) x.xrDestroySwapchain(s_screen.handle);
-    s_screen = {};
+void destroy_swapchain(Swapchain& chain) {
+    if (chain.handle) x.xrDestroySwapchain(chain.handle);
+    chain = {};
 }
 
 // The screen swapchain matches the guest image: the copy is then a raw byte
 // copy into the sRGB view of the same bytes, which the compositor decodes.
-bool ensure_screen(VkFormat source, uint32_t width, uint32_t height) {
-    if (s_screen.handle && s_screen.source_format == source && s_screen.width == width && s_screen.height == height)
-        return true;
-    destroy_screen();
+bool ensure_swapchain(Swapchain& chain, VkFormat source, uint32_t width, uint32_t height) {
+    if (chain.handle && chain.source_format == source && chain.width == width && chain.height == height) return true;
+    destroy_swapchain(chain);
     uint32_t count = 0;
     x.xrEnumerateSwapchainFormats(s_session, 0, &count, nullptr);
     std::vector<int64_t> formats(count);
@@ -320,15 +427,15 @@ bool ensure_screen(VkFormat source, uint32_t width, uint32_t height) {
     info.faceCount = 1;
     info.arraySize = 1;
     info.mipCount = 1;
-    if (!ok(x.xrCreateSwapchain(s_session, &info, &s_screen.handle), "xrCreateSwapchain")) return false;
-    x.xrEnumerateSwapchainImages(s_screen.handle, 0, &count, nullptr);
-    s_screen.images.assign(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
-    x.xrEnumerateSwapchainImages(s_screen.handle, count, &count,
-                                 reinterpret_cast<XrSwapchainImageBaseHeader*>(s_screen.images.data()));
-    s_screen.format = wanted;
-    s_screen.source_format = source;
-    s_screen.width = width;
-    s_screen.height = height;
+    if (!ok(x.xrCreateSwapchain(s_session, &info, &chain.handle), "xrCreateSwapchain")) return false;
+    x.xrEnumerateSwapchainImages(chain.handle, 0, &count, nullptr);
+    chain.images.assign(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
+    x.xrEnumerateSwapchainImages(chain.handle, count, &count,
+                                 reinterpret_cast<XrSwapchainImageBaseHeader*>(chain.images.data()));
+    chain.format = wanted;
+    chain.source_format = source;
+    chain.width = width;
+    chain.height = height;
     return true;
 }
 
@@ -351,24 +458,24 @@ void image_barrier(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkImag
     vkCmdPipelineBarrier2(cb, &dependency);
 }
 
-bool copy_to_screen(VkImage source) {
+bool copy_to_swapchain(Swapchain& chain, VkImage source) {
     uint32_t index = 0;
     XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    if (!ok(x.xrAcquireSwapchainImage(s_screen.handle, &acquire, &index), "xrAcquireSwapchainImage")) return false;
+    if (!ok(x.xrAcquireSwapchainImage(chain.handle, &acquire, &index), "xrAcquireSwapchainImage")) return false;
     XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     wait.timeout = XR_INFINITE_DURATION;
-    const bool waited = ok(x.xrWaitSwapchainImage(s_screen.handle, &wait), "xrWaitSwapchainImage");
+    const bool waited = ok(x.xrWaitSwapchainImage(chain.handle, &wait), "xrWaitSwapchainImage");
     if (waited) {
         gx2vk::barrier_if_dirty(); // guest writes to the source, pending clears
         VkCommandBuffer cb = gx2vk::cmd();
-        const VkImage target = s_screen.images[index].image;
+        const VkImage target = chain.images[index].image;
         image_barrier(cb, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
                       VK_ACCESS_2_TRANSFER_WRITE_BIT);
         VkImageCopy region{};
         region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.extent = {s_screen.width, s_screen.height, 1};
+        region.extent = {chain.width, chain.height, 1};
         vkCmdCopyImage(cb, source, VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         image_barrier(cb, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                       VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -378,7 +485,7 @@ bool copy_to_screen(VkImage source) {
         gx2vk::submit(false);
     }
     XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    ok(x.xrReleaseSwapchainImage(s_screen.handle, &release), "xrReleaseSwapchainImage");
+    ok(x.xrReleaseSwapchainImage(chain.handle, &release), "xrReleaseSwapchainImage");
     return waited;
 }
 
@@ -512,8 +619,19 @@ bool create_session(VkInstance instance, VkPhysicalDevice physical, VkDevice dev
         attach.countActionSets = 1;
         attach.actionSets = &s_actions;
         ok(x.xrAttachSessionActionSets(s_session, &attach), "xrAttachSessionActionSets");
+        for (int hand = 0; hand < 2; ++hand) {
+            XrActionSpaceCreateInfo action_space{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+            action_space.subactionPath = s_hand_path[hand];
+            action_space.poseInActionSpace.orientation.w = 1.0f;
+            action_space.action = s_grip_pose;
+            ok(x.xrCreateActionSpace(s_session, &action_space, &s_grip_space[hand]), "xrCreateActionSpace");
+            action_space.action = s_aim_pose;
+            ok(x.xrCreateActionSpace(s_session, &action_space, &s_aim_space[hand]), "xrCreateActionSpace");
+        }
     }
-    RBREW_LOG_INFO("xr", "OpenXR session created (theater mode)\n");
+    space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    ok(x.xrCreateReferenceSpace(s_session, &space, &s_view_space), "xrCreateReferenceSpace(VIEW)");
+    RBREW_LOG_INFO("xr", "OpenXR session created (%s)\n", rbrew_vr::enabled() ? "first person" : "theater mode");
     return true;
 }
 
@@ -530,25 +648,61 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
     if (!ok(x.xrWaitFrame(s_session, &wait_info, &frame), "xrWaitFrame")) return false;
     XrFrameBeginInfo begin_info{XR_TYPE_FRAME_BEGIN_INFO};
     if (!ok(x.xrBeginFrame(s_session, &begin_info), "xrBeginFrame")) return false;
-    update_pad();
+    update_pad(frame.predictedDisplayTime);
 
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    const XrCompositionLayerBaseHeader* layers[1] = {};
+    XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    XrCompositionLayerProjectionView views[2]{};
+    XrCompositionLayerQuad wrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    const XrCompositionLayerBaseHeader* layers[2] = {};
     uint32_t layer_count = 0;
-    if (frame.shouldRender && source && width && height && ensure_screen(format, width, height) &&
-        copy_to_screen(source)) {
-        // A 16:9 screen in front of the starting head position, at eye height.
-        // RBREW_XR_SCREEN_WIDTH / _DISTANCE (metres) size it.
-        const float screen_width = env_float("RBREW_XR_SCREEN_WIDTH", 2.4f);
-        const float distance = env_float("RBREW_XR_SCREEN_DISTANCE", 2.2f);
-        quad.space = s_space;
-        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-        quad.subImage.swapchain = s_screen.handle;
-        quad.subImage.imageRect = {{0, 0}, {int32_t(width), int32_t(height)}};
-        quad.pose.orientation.w = 1.0f;
-        quad.pose.position = {0.0f, 0.0f, -distance};
-        quad.size = {screen_width, screen_width * float(height) / float(width)};
-        layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+    rbrew_vr::Pose head;
+    const bool first_person = rbrew_vr::enabled() && rbrew_vr::rendered_head(head);
+    if (frame.shouldRender && source && width && height && ensure_swapchain(s_screen, format, width, height) &&
+        copy_to_swapchain(s_screen, source)) {
+        if (first_person) {
+            // The game rendered this image from `head` with a symmetric frustum: both eyes see it at that
+            // pose (no stereo depth yet), and the compositor reprojects it to the display rate.
+            const float half_y = 0.5f * rbrew_vr::fovy() * 3.14159265f / 180.0f;
+            const float half_x = std::atan(std::tan(half_y) * float(width) / float(height));
+            for (XrCompositionLayerProjectionView& view : views) {
+                view = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+                view.pose = to_xr(head);
+                view.fov = {-half_x, half_x, half_y, -half_y};
+                view.subImage.swapchain = s_screen.handle;
+                view.subImage.imageRect = {{0, 0}, {int32_t(width), int32_t(height)}};
+            }
+            projection.space = s_space;
+            projection.viewCount = 2;
+            projection.views = views;
+            layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
+        } else {
+            // A 16:9 screen in front of the starting head position, at eye height.
+            // RBREW_XR_SCREEN_WIDTH / _DISTANCE (metres) size it.
+            const float screen_width = env_float("RBREW_XR_SCREEN_WIDTH", 2.4f);
+            const float distance = env_float("RBREW_XR_SCREEN_DISTANCE", 2.2f);
+            quad.space = s_space;
+            quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            quad.subImage.swapchain = s_screen.handle;
+            quad.subImage.imageRect = {{0, 0}, {int32_t(width), int32_t(height)}};
+            quad.pose.orientation.w = 1.0f;
+            quad.pose.position = {0.0f, 0.0f, -distance};
+            quad.size = {screen_width, screen_width * float(height) / float(width)};
+            layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+        }
+    }
+    // The GamePad screen on the wrist, while the player looks at it.
+    rbrew_vr::Pose map;
+    const SourceImage pad = s_gamepad_source;
+    if (frame.shouldRender && first_person && layer_count && pad.image && rbrew_vr::wrist_map(map) &&
+        ensure_swapchain(s_gamepad, pad.format, pad.width, pad.height) && copy_to_swapchain(s_gamepad, pad.image)) {
+        wrist.space = s_space;
+        wrist.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        wrist.subImage.swapchain = s_gamepad.handle;
+        wrist.subImage.imageRect = {{0, 0}, {int32_t(pad.width), int32_t(pad.height)}};
+        wrist.pose = to_xr(map);
+        wrist.size = {rbrew_vr::WristMap::kWidth, rbrew_vr::WristMap::kHeight};
+        layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&wrist);
     }
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
     end.displayTime = frame.predictedDisplayTime;
@@ -556,6 +710,22 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
     end.layerCount = layer_count;
     end.layers = layers;
     return ok(x.xrEndFrame(s_session, &end), "xrEndFrame");
+}
+
+void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height) {
+    s_gamepad_source = {image, format, width, height};
+}
+
+bool read_frame(rbrew_vr::Frame& frame) {
+    std::lock_guard lock(s_pad_mutex);
+    if (!s_pad_valid) return false;
+    frame = s_frame;
+    return true;
+}
+
+void vibrate(int hand, float amplitude, float seconds) {
+    std::lock_guard lock(s_pad_mutex);
+    if (s_session && s_pulses.size() < 16) s_pulses.push_back({hand, amplitude, seconds});
 }
 
 bool read_pad(Pad& pad) {
@@ -566,7 +736,12 @@ bool read_pad(Pad& pad) {
 }
 
 void shutdown() {
-    destroy_screen();
+    destroy_swapchain(s_screen);
+    destroy_swapchain(s_gamepad);
+    for (XrSpace* space : {&s_view_space, &s_grip_space[0], &s_grip_space[1], &s_aim_space[0], &s_aim_space[1]}) {
+        if (*space) x.xrDestroySpace(*space);
+        *space = XR_NULL_HANDLE;
+    }
     if (s_space) x.xrDestroySpace(s_space);
     s_space = XR_NULL_HANDLE;
     if (s_session) {
@@ -612,9 +787,14 @@ bool active() {
 bool present(VkImage, VkFormat, uint32_t, uint32_t) {
     return false;
 }
+void set_gamepad_image(VkImage, VkFormat, uint32_t, uint32_t) {}
 bool read_pad(Pad&) {
     return false;
 }
+bool read_frame(rbrew_vr::Frame&) {
+    return false;
+}
+void vibrate(int, float, float) {}
 void shutdown() {}
 } // namespace gx2xr
 #endif

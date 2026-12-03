@@ -1,8 +1,11 @@
 // gx2_xr.h - OpenXR presentation for standalone headsets (Quest).
 //
-// First stage: "theater" mode. The game's TV image is shown on a virtual
-// screen that the headset compositor draws as a quad layer, so head motion
-// stays at the display rate whatever the game's frame rate is. The Vulkan
+// First person (hooks/vr_first_person.h, the default): the game renders from
+// the head, and its TV image is shown as a projection layer at the head pose
+// it was rendered from, so the compositor reprojects it to the display rate.
+// The GamePad image is a quad on the off-hand wrist (the map).
+// Theater mode (RBREW_VR_VIEW=theater): the TV image on a virtual screen, a
+// quad layer the compositor draws. The Vulkan
 // instance and device are created through XR_KHR_vulkan_enable2, the session
 // runs on the render thread (the only thread that submits), and the Touch
 // controllers feed the GamePad.
@@ -13,6 +16,10 @@
 #pragma once
 #include <volk.h>
 #include <cstdint>
+
+namespace rbrew_vr {
+struct Frame;
+}
 
 namespace gx2xr {
 
@@ -37,6 +44,9 @@ bool active();
 // [0, height) of `source` (sRGB-encoded bytes in a UNORM image, GENERAL
 // layout) onto the virtual screen and submits the frame.
 bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height);
+// Render thread, before present(): the GamePad image (same layout and byte
+// rules as `source`) for the wrist map; a null image hides it.
+void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height);
 
 struct Pad {
     bool a = false, b = false, x = false, y = false;
@@ -46,6 +56,11 @@ struct Pad {
 };
 // Touch controller state (any thread). False when no session is focused.
 bool read_pad(Pad& pad);
+// Head and hand poses with velocities (LOCAL space) and the raw controller
+// values of the last displayed frame (any thread). False when not focused.
+bool read_frame(rbrew_vr::Frame& frame);
+// A haptic pulse on a controller (0 left, 1 right), amplitude 0..1 (any thread).
+void vibrate(int hand, float amplitude, float seconds);
 
 void shutdown();
 
