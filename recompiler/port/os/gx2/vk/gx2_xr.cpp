@@ -134,18 +134,22 @@ struct Content {
     bool first_person = false;
     XrCompositionLayerSettingsFlagsFB projection_filters = 0;
     rbrew_vr::RenderedView view;
-    bool wrist = false;  // the wrist map is shown
+    bool wrist = false; // the wrist map is shown
     bool gauge = false;
     float ink = 0;
-    bool menu = false; // the settings menu panel has an image
+    bool menu = false;       // the settings menu panel has an image
+    bool pad_screen = false; // the GamePad panel has an image
 } s_content;
 
 // The settings menu: drawn by the render thread (gx2vk), placed and pointed at by the frame thread.
 Swapchain s_menu;
-SourceImage s_menu_source;            // render thread
-std::atomic<bool> s_menu_open{false}; // the menu (or the login dialog) is up: the game gets no Touch input
-constexpr float kMenuWidth = 0.8f;    // metres; the height follows the image
-constexpr double kMenuHold = 0.6;     // seconds on the left menu button to open or close it; a tap is +
+Swapchain s_pointer_tex;                // solid colour of the menu pointer's ray and dot
+SourceImage s_menu_source;              // render thread
+std::atomic<bool> s_menu_open{false};   // the menu (or the login dialog) is up: the game gets no Touch input
+constexpr float kMenuWidth = 0.8f;      // metres; the height follows the image
+constexpr float kPointerReach = 1.5f;   // metres of ray shown when it misses the panel
+constexpr float kPadScreenWidth = 0.9f; // metres, the GamePad panel (both stick clicks)
+constexpr double kMenuHold = 0.6;       // seconds on the left menu button to open or close it; a tap is +
 std::mutex s_pointer_mutex;
 MenuPointer s_pointer; // under s_pointer_mutex
 std::atomic<bool> s_rendering{false};
@@ -780,7 +784,10 @@ struct Layers {
     XrCompositionLayerQuad gauge[2]{};
     XrCompositionLayerQuad menu{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad reticle{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    const XrCompositionLayerBaseHeader* list[6] = {};
+    XrCompositionLayerQuad pad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    XrCompositionLayerQuad ray{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    XrCompositionLayerQuad dot{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    const XrCompositionLayerBaseHeader* list[9] = {};
     uint32_t count = 0;
     void add(const void* layer) { list[count++] = static_cast<const XrCompositionLayerBaseHeader*>(layer); }
 };
@@ -883,75 +890,158 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
     if (c.gauge) add_gauge(layers, hands.grip[weapon], weapon == rbrew_vr::kRight, c.ink);
 }
 
-// --- Settings menu panel (frame thread) ---------------------------------------------------------------------------
+// --- Settings menu and GamePad panels (frame thread) ---------------------------------------------------------------
 
 struct Panel {
     bool placed = false;
     rbrew_vr::Pose pose;       // centre, +Z towards the player
-    float height = kMenuWidth; // metres, from the menu image (set under the queue lock)
+    float width = kMenuWidth;  // metres
+    float height = kMenuWidth; // metres, from the panel's image (set under the queue lock)
     bool down[2] = {};         // trigger per hand, as a mouse button
+    // The pointer as drawn: a ray from the pointing hand, ending in a dot where it meets the panel.
+    bool ray = false, hit = false;
+    rbrew_vr::Vec3 ray_from, ray_to, eye;
 };
-Panel s_panel;
+Panel s_panel, s_pad_panel;
+PadScreen s_pad_screen; // under s_pointer_mutex
 
-// While the menu is up: placed in front of the head when it opens (level, at the head's yaw), pointed at by the
-// controllers' aim rays; the trigger clicks and the stick scrolls.
-void update_panel(const rbrew_vr::Frame& f, double dt) {
-    const bool open = gx2_imgui::menu_open() || gx2_imgui::startup_login_active();
-    s_menu_open = open;
-    if (!open) {
-        s_panel = {};
-        std::lock_guard lock(s_pointer_mutex);
-        s_pointer = {};
-        return;
-    }
-    if (!s_panel.placed && f.head.valid) {
+// Placed in front of the head when it opens (level, at the head's yaw) and pointed at by the controllers' aim rays.
+// Returns where a controller points on it; its trigger is the button and its stick scrolls.
+MenuPointer point_at(Panel& panel, const rbrew_vr::Frame& f, double dt, float distance) {
+    if (!panel.placed && f.head.valid) {
         const rbrew_vr::Vec3 forward = f.head.forward();
         const rbrew_vr::Vec3 ahead = rbrew_vr::normalized({forward.x, 0, forward.z});
-        s_panel.pose.position = f.head.position + ahead * 0.9f + rbrew_vr::Vec3{0, -0.1f, 0};
-        s_panel.pose.orientation = rbrew_vr::yaw_rotation(rbrew_vr::yaw_of(ahead));
-        s_panel.pose.valid = s_panel.placed = true;
+        panel.pose.position = f.head.position + ahead * distance + rbrew_vr::Vec3{0, -0.1f, 0};
+        panel.pose.orientation = rbrew_vr::yaw_rotation(rbrew_vr::yaw_of(ahead));
+        panel.pose.valid = panel.placed = true;
     }
-    if (!s_panel.placed) return;
-    const rbrew_vr::Vec3 centre = s_panel.pose.position;
-    const rbrew_vr::Vec3 normal = rbrew_vr::rotate(s_panel.pose.orientation, {0, 0, 1});
-    const rbrew_vr::Vec3 right = rbrew_vr::rotate(s_panel.pose.orientation, {1, 0, 0});
-    const rbrew_vr::Vec3 up = rbrew_vr::rotate(s_panel.pose.orientation, {0, 1, 0});
-    const int weapon = rbrew_vr::options().body.left_handed ? 0 : 1;
     MenuPointer pointer;
+    if (!panel.placed) return pointer;
+    const rbrew_vr::Vec3 centre = panel.pose.position;
+    const rbrew_vr::Vec3 normal = rbrew_vr::rotate(panel.pose.orientation, {0, 0, 1});
+    const rbrew_vr::Vec3 right = rbrew_vr::rotate(panel.pose.orientation, {1, 0, 0});
+    const rbrew_vr::Vec3 up = rbrew_vr::rotate(panel.pose.orientation, {0, 1, 0});
+    const int weapon = rbrew_vr::options().body.left_handed ? 0 : 1;
+    panel.ray = panel.hit = false;
+    panel.eye = f.head.position;
+    if (f.aim[weapon].valid) { // no hit: the weapon hand still shows where it points
+        panel.ray = true;
+        panel.ray_from = f.aim[weapon].position;
+        panel.ray_to = f.aim[weapon].position + f.aim[weapon].forward() * kPointerReach;
+    }
     for (int hand : {weapon, 1 - weapon}) {
         const rbrew_vr::Pose& aim = f.aim[hand];
-        const bool was_down = s_panel.down[hand];
-        s_panel.down[hand] = rbrew_vr::analog_button(f.trigger[hand], was_down);
+        const bool was_down = panel.down[hand];
+        panel.down[hand] = rbrew_vr::analog_button(f.trigger[hand], was_down);
         if (pointer.inside || !aim.valid) continue;
         const rbrew_vr::Vec3 direction = aim.forward();
         const float denom = rbrew_vr::dot(direction, normal);
         if (denom > -1e-3f) continue;
         const float t = rbrew_vr::dot(centre - aim.position, normal) / denom;
         const rbrew_vr::Vec3 hit = aim.position + direction * t;
-        const float u = rbrew_vr::dot(hit - centre, right) / kMenuWidth + 0.5f;
-        const float v = 0.5f - rbrew_vr::dot(hit - centre, up) / s_panel.height;
+        const float u = rbrew_vr::dot(hit - centre, right) / panel.width + 0.5f;
+        const float v = 0.5f - rbrew_vr::dot(hit - centre, up) / panel.height;
         if (t <= 0 || u < 0 || u > 1 || v < 0 || v > 1) continue;
-        pointer = {true, u, v, s_panel.down[hand], float(f.stick_y[hand] * 12.0 * dt)};
-        if (s_panel.down[hand] && !was_down) queue_pulse(hand, 0.15f, 0.015f);
+        pointer = {true, u, v, panel.down[hand], float(f.stick_y[hand] * 12.0 * dt)};
+        panel.ray = panel.hit = true;
+        panel.ray_from = aim.position;
+        panel.ray_to = hit;
+        if (panel.down[hand] && !was_down) queue_pulse(hand, 0.15f, 0.015f);
     }
-    std::lock_guard lock(s_pointer_mutex);
-    const float wheel = s_pointer.wheel + pointer.wheel;
-    s_pointer = pointer;
-    s_pointer.wheel = wheel;
+    return pointer;
 }
 
-void add_menu(Layers& layers) {
-    if (!s_content.menu || !s_menu.ready() || !s_panel.placed) return;
-    s_panel.height = kMenuWidth * float(s_menu.height) / float(s_menu.width);
-    XrCompositionLayerQuad& quad = layers.menu;
+// Both stick clicks together open or close the GamePad panel. The combination stays held until both are released,
+// so neither click reaches the game meanwhile.
+void update_pad_toggle(const rbrew_vr::Frame& f) {
+    static bool combo = false;
+    const bool both = f.controls && f.stick_click[0] && f.stick_click[1];
+    std::lock_guard lock(s_pointer_mutex);
+    if (both && !combo && !s_menu_open.load()) {
+        s_pad_screen.open = !s_pad_screen.open;
+        queue_pulse(0, 0.3f, 0.04f);
+        queue_pulse(1, 0.3f, 0.04f);
+    }
+    combo = both || (combo && (f.stick_click[0] || f.stick_click[1]));
+    s_pad_screen.combo = combo;
+}
+
+void update_panels(const rbrew_vr::Frame& f, double dt) {
+    const bool open = gx2_imgui::menu_open() || gx2_imgui::startup_login_active();
+    s_menu_open = open;
+    update_pad_toggle(f);
+    MenuPointer menu;
+    if (open)
+        menu = point_at(s_panel, f, dt, 0.9f);
+    else
+        s_panel = {};
+    std::lock_guard lock(s_pointer_mutex);
+    const float wheel = open ? s_pointer.wheel + menu.wheel : 0.0f;
+    s_pointer = menu;
+    s_pointer.wheel = wheel;
+    s_pad_screen.touched = false;
+    if (!s_pad_screen.open || open) {
+        if (!s_pad_screen.open) s_pad_panel = {};
+        return;
+    }
+    s_pad_panel.width = kPadScreenWidth;
+    s_pad_panel.height = kPadScreenWidth / rbrew_vr::kTvAspect;
+    const MenuPointer pad = point_at(s_pad_panel, f, dt, 0.75f);
+    s_pad_screen.touched = pad.inside && pad.down;
+    s_pad_screen.u = pad.u;
+    s_pad_screen.v = pad.v;
+}
+
+// The ray is a thin quad along the aim, turned about its axis to face the eyes; the dot lies on the panel.
+void add_pointer(Layers& layers, const Panel& panel) {
+    if (!panel.ray || !s_pointer_tex.ready()) return;
+    const rbrew_vr::Vec3 along = panel.ray_to - panel.ray_from;
+    const float length = rbrew_vr::length(along);
+    if (length < 1e-3f) return;
+    const rbrew_vr::Vec3 y = along * (1.0f / length);
+    const rbrew_vr::Vec3 centre = panel.ray_from + along * 0.5f;
+    const rbrew_vr::Vec3 x = rbrew_vr::normalized(rbrew_vr::cross(y, panel.eye - centre));
+    rbrew_vr::Pose ray;
+    ray.position = centre;
+    ray.orientation = rbrew_vr::from_basis(x, y, rbrew_vr::cross(x, y));
+    ray.valid = true;
+    auto solid = [](XrCompositionLayerQuad& quad, const rbrew_vr::Pose& pose, float width, float height) {
+        quad.space = s_space;
+        quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        quad.subImage.swapchain = s_pointer_tex.handle;
+        quad.subImage.imageRect = {{0, 0}, {4, 4}};
+        quad.pose = to_xr(pose);
+        quad.size = {width, height};
+    };
+    solid(layers.ray, ray, 0.003f, length);
+    layers.add(&layers.ray);
+    if (!panel.hit) return;
+    rbrew_vr::Pose dot = panel.pose;
+    dot.position = panel.ray_to + rbrew_vr::rotate(panel.pose.orientation, {0, 0, 1}) * 0.004f;
+    solid(layers.dot, dot, 0.014f, 0.014f);
+    layers.add(&layers.dot);
+}
+
+void add_panel(Layers& layers, XrCompositionLayerQuad& quad, const Panel& panel, const Swapchain& image) {
     quad.next = quad_settings();
     quad.space = s_space;
     quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-    quad.subImage.swapchain = s_menu.handle;
-    quad.subImage.imageRect = {{0, 0}, {int32_t(s_menu.width), int32_t(s_menu.height)}};
-    quad.pose = to_xr(s_panel.pose);
-    quad.size = {kMenuWidth, s_panel.height};
+    quad.subImage.swapchain = image.handle;
+    quad.subImage.imageRect = {{0, 0}, {int32_t(image.width), int32_t(image.height)}};
+    quad.pose = to_xr(panel.pose);
+    quad.size = {panel.width, panel.height};
     layers.add(&quad);
+    add_pointer(layers, panel);
+}
+
+void add_panels(Layers& layers) {
+    if (s_content.menu && s_menu.ready() && s_panel.placed) {
+        s_panel.height = kMenuWidth * float(s_menu.height) / float(s_menu.width);
+        add_panel(layers, layers.menu, s_panel, s_menu);
+        return;
+    }
+    if (s_content.pad_screen && s_gamepad.ready() && s_pad_panel.placed)
+        add_panel(layers, layers.pad, s_pad_panel, s_gamepad);
 }
 
 // A change in the VR menu that the session must be told about.
@@ -993,11 +1083,11 @@ void frame_loop() {
             std::lock_guard lock(s_pad_mutex);
             hands = s_frame;
         }
-        update_panel(hands, double(state.predictedDisplayPeriod) * 1e-9);
+        update_panels(hands, double(state.predictedDisplayPeriod) * 1e-9);
         std::lock_guard lock(gx2vk::queue_mutex());
         Layers layers;
         build_layers(layers, state, hands);
-        if (state.shouldRender) add_menu(layers);
+        if (state.shouldRender) add_panels(layers);
         XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
         end.displayTime = state.predictedDisplayTime;
         end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -1183,6 +1273,7 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     const bool first_person = rbrew_vr::enabled() && rbrew_vr::rendered_view(view);
     const SourceImage pad = s_gamepad_source;
     const bool wrist = first_person && pad.image && rbrew_vr::wrist_map_visible();
+    const bool pad_screen = pad.image && pad_screen_state().open;
     float ink = 0;
     const bool gauge = first_person && rbrew_vr::ink_level(ink);
     const VkFormat format = source.desc.format;
@@ -1215,7 +1306,7 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     // The map at half the frame rate, and at once when it appears.
     static bool wrist_shown = false;
     static uint32_t wrist_frames = 0;
-    if (wrist && (!wrist_shown || ++wrist_frames % 2 == 0) &&
+    if ((pad_screen || (wrist && (!wrist_shown || ++wrist_frames % 2 == 0))) &&
         ensure_swapchain(s_gamepad, pad.format, pad.width, pad.height))
         if (const VkImage target = batch.acquire(s_gamepad))
             record_copy(batch.cmd(), pad.image, target, pad.width, pad.height);
@@ -1225,6 +1316,8 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
         ensure_swapchain(s_reticle, VK_FORMAT_R8G8B8A8_UNORM, 4, 4))
         if (const VkImage target = batch.acquire(s_reticle)) record_fill(batch.cmd(), target, {1.0f, 1.0f, 1.0f});
     const SourceImage menu = s_menu_source;
+    if (menu.image && !s_pointer_tex.ready() && ensure_swapchain(s_pointer_tex, VK_FORMAT_R8G8B8A8_UNORM, 4, 4))
+        if (const VkImage target = batch.acquire(s_pointer_tex)) record_fill(batch.cmd(), target, {0.35f, 0.85f, 1.0f});
     if (menu.image && ensure_swapchain(s_menu, menu.format, menu.width, menu.height))
         if (const VkImage target = batch.acquire(s_menu))
             record_copy(batch.cmd(), menu.image, target, menu.width, menu.height);
@@ -1244,6 +1337,7 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     }
     c.menu = menu.image != VK_NULL_HANDLE;
     c.wrist = wrist;
+    c.pad_screen = pad_screen;
     c.gauge = gauge_ready;
     c.ink = ink;
     return copied;
@@ -1255,6 +1349,11 @@ void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t 
 
 void set_menu_image(VkImage image, VkFormat format, uint32_t width, uint32_t height) {
     s_menu_source = {image, format, width, height};
+}
+
+PadScreen pad_screen_state() {
+    std::lock_guard lock(s_pointer_mutex);
+    return s_pad_screen;
 }
 
 MenuPointer menu_pointer() {
@@ -1304,6 +1403,7 @@ void shutdown() {
     destroy_swapchain(s_screen);
     destroy_swapchain(s_gamepad);
     destroy_swapchain(s_reticle);
+    destroy_swapchain(s_pointer_tex);
     destroy_swapchain(s_gauge_back);
     destroy_swapchain(s_gauge_fill);
     destroy_swapchain(s_menu);
@@ -1371,6 +1471,9 @@ bool read_frame(rbrew_vr::Frame&) {
 void vibrate(int, float, float) {}
 void set_menu_image(VkImage, VkFormat, uint32_t, uint32_t) {}
 MenuPointer menu_pointer() {
+    return {};
+}
+PadScreen pad_screen_state() {
     return {};
 }
 void register_thread(ThreadKind) {}

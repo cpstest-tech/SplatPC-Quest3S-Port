@@ -80,6 +80,7 @@ These defaults target the Quest's Adreno GPU and its few large CPU cores. Each h
 | Build flags | The runtime is built at `-O3` with `-march=armv8.2-a+rcpc+dotprod`. A later `-O2` used to override it. | — |
 
 | Command pools | Each command buffer has its own transient pool, reset as a whole instead of resetting single command buffers. Single resets are the slow path on mobile drivers. | `RBREW_COMMAND_POOL_RESET=0` |
+| Frame overlap (on in the headset) | `GX2DrawDone` and the swap wait for the previous frame instead of the current one, so the game builds the next frame while the render thread finishes this one. Plaza on the Quest 3S: 22.6 to 25.2 FPS, and a full mission without glitches. A frame with pending stream-out exports turns it off for the session. Off by default on desktop. | `RBREW_FRAME_OVERLAP=0` / `=1` |
 
 `scripts/quest-ab.sh` measures these switches on the headset. For each configuration it restarts the app with the switches passed as the `rbrew_env` intent extra, waits for Enter once you stand at the measuring spot, samples the log for 60 seconds and prints FPS, p95, p99 and the per-frame counters.
 
@@ -105,6 +106,10 @@ The log line `extensions: refresh 1, performance 1, threads 1, layer settings 1`
 ### Settings menu in the headset
 
 Hold the left menu button (≡) for 0.6 s to open or close the settings menu; a tap stays + for the game. The menu is the same ImGui menu as on PC: `gx2vk` draws it into a 1024×1024 offscreen panel (`render_vr_menu`), and the frame thread shows it as a quad 0.8 m wide, 0.9 m in front of where you looked when it opened. Either hand points at it; the trigger clicks, the stick scrolls and a short vibration confirms each click. While it is open the game gets no buttons, but the head still looks around.
+
+A blue ray from the pointing hand shows where it points, and a dot marks where it meets the panel.
+
+Click both sticks together to open or close the **GamePad panel**: the GamePad screen, 0.9 m wide and 0.75 m in front of where you looked. The same pointer touches it, with the trigger as the touch. While it is open the triggers do not fire, and while the two clicks are held they do not reach the game.
 
 Its **VR** page holds the headset options. They apply at once and are kept in `vr.ini` next to `settings.ini` (`hooks/vr_options.h`, tested by `native_vr_body`). A set `RBREW_VR_*` / `RBREW_XR_*` variable still wins at start.
 

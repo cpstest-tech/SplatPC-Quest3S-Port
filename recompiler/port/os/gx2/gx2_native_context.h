@@ -22,6 +22,8 @@ void gx2_native_enter(bool gpu = true);
 void gx2_native_leave();
 void gx2_native_gpu_flush();
 bool gx2_native_gpu_finish();
+// Frame overlap (on in the headset, RBREW_FRAME_OVERLAP=0/1): frame-end waits cover the previous frame only.
+bool gx2_native_frame_overlap();
 uint64_t gx2_native_gpu_flush_count();
 uint64_t gx2_native_gpu_finish_count();
 struct GX2NativeScope {

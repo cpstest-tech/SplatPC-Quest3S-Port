@@ -70,6 +70,14 @@ struct MenuPointer {
 // Render thread: the pointer on the menu panel.
 MenuPointer menu_pointer();
 
+// The GamePad screen as a panel in front of the player: both stick clicks open or close it, the same pointer
+// touches it (the trigger is the touch). While the clicks are held as a combination neither reaches the game.
+struct PadScreen {
+    bool open = false, combo = false, touched = false;
+    float u = 0, v = 0; // 0..1 from the top left
+};
+PadScreen pad_screen_state(); // any thread
+
 struct Pad {
     bool a = false, b = false, x = false, y = false;
     bool zl = false, zr = false, l = false, r = false;

@@ -810,6 +810,8 @@ if(RBREW_BUILD_TESTS)
         add_test(NAME native_${case} COMMAND gambit_performance_tests ${case})
         set_tests_properties(native_${case} PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
     endforeach()
+    add_test(NAME native_frame_overlap COMMAND gambit_performance_tests frame_overlap)
+    set_tests_properties(native_frame_overlap PROPERTIES ENVIRONMENT "RBREW_FRAME_OVERLAP=1" TIMEOUT 30)
     if(WIN32)
         # Small-CPU render-queue model; RBREW_BENCH_AFFINITY=3 for two CPUs.
         add_test(NAME native_contention COMMAND gambit_performance_tests contention)

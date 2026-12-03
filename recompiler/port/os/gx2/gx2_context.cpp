@@ -1163,11 +1163,13 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
             // reuses its per-frame buffers (display lists, vertex and uniform
             // data) once it has swapped, and its GPU timestamps cannot see
             // work still queued here. Commands within the frame stay async.
+            // Frame overlap (gx2_native_frame_overlap): the previous frame only.
             const auto pres_start = std::chrono::steady_clock::now();
             const uint64_t posted = s_presents_posted.fetch_add(1) + 1;
+            const uint64_t needed = gx2_native_frame_overlap() ? posted - 1 : posted;
             gx2_native_post(new Present(s_window, gamepad));
             Gx2PerfScope wait_scope(kPerfFrameWait);
-            for (uint64_t done = s_presents_done.load(std::memory_order_acquire); done < posted;
+            for (uint64_t done = s_presents_done.load(std::memory_order_acquire); done < needed;
                  done = s_presents_done.load(std::memory_order_acquire))
                 s_presents_done.wait(done, std::memory_order_acquire);
             const float pres_dur =

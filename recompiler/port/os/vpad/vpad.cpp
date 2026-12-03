@@ -628,6 +628,16 @@ static void VPADRead(CPUState* cpu) {
                            std::fabs(xr.rx) > 0.5f || std::fabs(xr.ry) > 0.5f;
         }
     }
+    // VR GamePad panel (both stick clicks): its triggers touch the screen instead of firing.
+    if (const gx2xr::PadScreen screen = gx2xr::pad_screen_state(); screen.open || screen.combo) {
+        if (screen.combo) buttons &= ~(VPAD_BUTTON_STICK_L | VPAD_BUTTON_STICK_R);
+        if (screen.open) buttons &= ~(VPAD_BUTTON_ZL | VPAD_BUTTON_ZR);
+        if (screen.open && screen.touched) {
+            vr_touched = true;
+            vr_touch_x = uint16_t(std::lround(screen.u * 853.0f));
+            vr_touch_y = uint16_t(std::lround(screen.v * 479.0f));
+        }
+    }
 
     // ESC menu open (or its closing press still held): the game sees a
     // neutral pad. Mouse motion accumulated meanwhile is dropped too.

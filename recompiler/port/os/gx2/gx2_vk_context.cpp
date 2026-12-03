@@ -342,8 +342,53 @@ void gx2_native_gpu_flush() {
     s_flushes.fetch_add(1, std::memory_order_relaxed);
 }
 
+namespace {
+// Frame overlap: GX2DrawDone and the swap wait for the previous frame
+// instead of the current one, so the game builds frame N+1 while the render
+// thread still runs frame N. A frame with pending stream-out exports (results
+// the game may read after GX2DrawDone) turns it off for the rest of the run.
+std::atomic<uint64_t> s_overlap_posted{0}, s_overlap_done{0};
+std::atomic<bool> s_overlap_disabled{false};
+
+// On by default in the headset (tested on the Quest 3S); RBREW_FRAME_OVERLAP=0/1 overrides.
+bool overlap_requested() {
+    static const char* forced = std::getenv("RBREW_FRAME_OVERLAP");
+    if (forced && *forced) return forced[0] == '1';
+    return gx2xr::active();
+}
+
+void await_count(const std::atomic<uint64_t>& done, uint64_t target) {
+    for (uint64_t now = done.load(std::memory_order_acquire); now < target; now = done.load(std::memory_order_acquire))
+        done.wait(now, std::memory_order_acquire);
+}
+} // namespace
+
+extern bool g_gx2_has_pending_streamouts; // gx2_render_vk_draw.cpp, render thread
+
+bool gx2_native_frame_overlap() {
+    return overlap_requested() && gx2_native_async_active() && !s_overlap_disabled.load(std::memory_order_relaxed);
+}
+
 // GX2DrawDone: wait for all submitted GPU work .
 bool gx2_native_gpu_finish() {
+    if (gx2_native_frame_overlap()) {
+        struct Finish final : Gx2AsyncWork {
+            bool replayable() const override { return false; }
+            void run() override {
+                if (g_gx2_has_pending_streamouts && !s_overlap_disabled.exchange(true))
+                    RBREW_LOG_INFO("gx2", "frame overlap off: the game reads stream-out results\n");
+                if (gx2_render_vk_finish()) s_finishes.fetch_add(1, std::memory_order_relaxed);
+                s_overlap_done.fetch_add(1, std::memory_order_release);
+                s_overlap_done.notify_all();
+            }
+        };
+        const uint64_t posted = s_overlap_posted.fetch_add(1) + 1;
+        gx2_native_post(new Finish);
+        await_count(s_overlap_done, posted - 1);
+        if (!s_overlap_disabled.load(std::memory_order_acquire)) return true;
+        await_count(s_overlap_done, posted); // overlap just turned off: finish this frame too
+        return true;
+    }
     bool completed = false;
     gx2_native_run(true, [&] {
         completed = gx2_render_vk_finish();

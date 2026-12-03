@@ -223,6 +223,34 @@ void queue() {
     require(observed == 1524, "render queue lost a task");
     std::puts("render queue: sleep/wake, asynchronous FIFO and concurrent producers passed");
 }
+// RBREW_FRAME_OVERLAP=1: GX2DrawDone returns while the current frame's render
+// work still runs, and the next GX2DrawDone waits for it.
+void frame_overlap() {
+    gx2_native_start_render_thread();
+    require(gx2_native_frame_overlap(), "frame overlap not active with RBREW_FRAME_OVERLAP=1");
+    std::atomic<bool> released{false}, ran{false};
+    struct Gate final : Gx2AsyncWork {
+        std::atomic<bool>& released;
+        std::atomic<bool>& ran;
+        Gate(std::atomic<bool>& released, std::atomic<bool>& ran) : released(released), ran(ran) {}
+        void run() override {
+            while (!released.load()) std::this_thread::yield();
+            ran = true;
+        }
+    };
+    gx2_native_post(new Gate(released, ran));
+    gx2_native_gpu_finish();
+    require(!ran.load(), "GX2DrawDone waited for the current frame");
+    std::thread release([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        released = true;
+    });
+    gx2_native_gpu_finish();
+    require(ran.load(), "GX2DrawDone did not wait for the previous frame");
+    release.join();
+    gx2_native_stop_render_thread();
+    std::puts("frame overlap: GX2DrawDone waits for the previous frame only");
+}
 // Fixed integer work, so every run does identical work and only contention
 // changes its wall time.
 uint64_t busy_work(uint64_t seed, unsigned iterations) {
@@ -477,6 +505,8 @@ int main(int argc, char** argv) {
             timing();
         else if (mode == "queue")
             queue();
+        else if (mode == "frame_overlap")
+            frame_overlap();
 #if defined(_WIN32)
         else if (mode == "contention")
             contention();
