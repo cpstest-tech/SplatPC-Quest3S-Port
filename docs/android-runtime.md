@@ -81,6 +81,13 @@ These defaults target the Quest's Adreno GPU and its few large CPU cores. Each h
 
 | Command pools | Each command buffer has its own transient pool, reset as a whole instead of resetting single command buffers. Single resets are the slow path on mobile drivers. | `RBREW_COMMAND_POOL_RESET=0` |
 
+Experimental paths of the `quest3s-risky` branch, on by default there:
+
+| Path | What it does | Risk | Switch |
+|---|---|---|---|
+| Exact occlusion reads | In every frame-rate mode, a published listed occlusion result is read at once. A read whose query has ended waits for exactly that query instead of draining the whole render queue. The 120 FPS mode already used this path: 5,888 compared reads matched. | Earlier shortcuts changed the ground ink and the HUD; this path is unverified in normal mode on the Quest. | `RBREW_QUERY_EXACT_READS=0` |
+| sRGB format lists | sRGB render targets declare their two view formats (`VkImageFormatListCreateInfo`), so Adreno can keep framebuffer compression. | A view in another format falls back to the image format, possibly with wrong colors, and logs `view format ... outside the declared list` once. | `RBREW_SRGB_FORMAT_LIST=0` |
+
 `scripts/quest-ab.sh` measures these switches on the headset. For each configuration it restarts the app with the switches passed as the `rbrew_env` intent extra, waits for Enter once you stand at the measuring spot, samples the log for 60 seconds and prints FPS, p95, p99 and the per-frame counters.
 
 With `log.tag.SplatPCPerf` at `DEBUG`, every two seconds the log also prints per presented frame the barriers, the clears folded into load ops or recorded separately, the write-tracking faults, and the total of pages that fell back to comparison. Under a native debugger the write-tracking faults appear as `SIGSEGV`: tell the debugger to pass them (`handle SIGSEGV nostop noprint pass` in GDB, `process handle -s false -p true SIGSEGV` in LLDB) or set `RBREW_WRITE_TRACK=0`.
