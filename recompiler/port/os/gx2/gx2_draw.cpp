@@ -270,10 +270,27 @@ static int query_list_mode() {
 bool gx2_query_list_counting() {
     return query_list_mode() != 0;
 }
+// Quest (experimental, default on Android): the exact reads of the 120 FPS
+// mode in every mode. A published listed result is read at once, and a read
+// whose query is ended but not yet published waits for exactly that query
+// instead of draining the whole render queue. On the Quest a drain waits for
+// a much slower GPU, and the game thread idles meanwhile.
+// RBREW_QUERY_EXACT_READS=0: the default desktop behaviour.
+static bool exact_reads_everywhere() {
+    static const bool on = [] {
+        const char* v = std::getenv("RBREW_QUERY_EXACT_READS");
+#if defined(__ANDROID__)
+        return !(v && v[0] == '0');
+#else
+        return v && v[0] == '1';
+#endif
+    }();
+    return on;
+}
 // Reads may trust the counts (no drain while a list might hold a begin).
 static bool query_list_reads() {
     const int mode = query_list_mode();
-    return (mode >= 1 && mode <= 4) || (mode == 5 && gx2interp::mode_enabled());
+    return (mode >= 1 && mode <= 4) || (mode == 5 && (gx2interp::mode_enabled() || exact_reads_everywhere()));
 }
 void gx2_query_list_issued(uint32_t address) {
     std::lock_guard lock(s_query_generation_mutex);
@@ -382,7 +399,8 @@ static void GX2QueryGetOcclusionResult(CPUState* cpu) {
         }();
         // The plaza keeps its own rule (assume visible, below), which holds its
         // 60 FPS mode; these paths are for the other scenes.
-        const bool interp_reads = gx2interp::mode_enabled() && rbrew_control_defaults::active_scene_type(MEM) != 2;
+        const bool interp_reads = (gx2interp::mode_enabled() || exact_reads_everywhere()) &&
+                                  rbrew_control_defaults::active_scene_type(MEM) != 2;
         if (interp_fast == 4 && interp_reads) {
             // 1: ended, executed once more than published, no further begin queued
             // (wait); 2: published (read now); 0: anything else (drain).

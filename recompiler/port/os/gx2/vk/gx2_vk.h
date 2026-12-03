@@ -16,6 +16,7 @@
 // memory is reused only after the submission that read it has completed.
 #define VK_NO_PROTOTYPES
 #include <volk.h>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -180,6 +181,10 @@ struct ImageDesc {
     uint32_t width = 1, height = 1, depth = 1, levels = 1, layers = 1;
     VkImageUsageFlags usage = 0;
     VkImageCreateFlags flags = 0;
+    // With MUTABLE_FORMAT: every format views may use (VkImageFormatListCreateInfo).
+    // Adreno and Mali keep framebuffer compression only with such a list.
+    // Empty (UNDEFINED) = any compatible format.
+    std::array<VkFormat, 2> view_formats{VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
 };
 struct Image {
     VkImage image = VK_NULL_HANDLE;

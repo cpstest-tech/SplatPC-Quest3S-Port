@@ -50,6 +50,19 @@ uint32_t g_scan_drc_source_id = 0;
 
 using namespace gx2r;
 
+// The other member of an 8-bit sRGB/UNORM pair; UNDEFINED for other formats.
+static VkFormat srgb_counterpart(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_UNORM: return VK_FORMAT_R8G8B8A8_SRGB;
+    case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_UNORM;
+    case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_SRGB;
+    case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UNORM;
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: return VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
 size_t gx2r_vertex_cache_entries(); // gx2_render_vk_draw.cpp
 size_t gx2r_native_query_count();
 std::pair<uint64_t, uint64_t> gx2_dl_recording_counts(); // gx2_display_list.cpp
@@ -842,6 +855,15 @@ void gx2_render_set_color_buffer(uint32_t cb_addr, uint8_t* mem, const uint8_t* 
         // reinterpret the image format.
         if (e.fmt.srgb || fmt == 0x122u || fmt == 0x322u || fmt == 0x823u)
             desc.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        // Experimental: an sRGB-only target declares its two view formats so
+        // tile GPUs keep it compressed. RBREW_SRGB_FORMAT_LIST=0: no list.
+        static const bool srgb_list = [] {
+            const char* v = std::getenv("RBREW_SRGB_FORMAT_LIST");
+            return !(v && v[0] == '0');
+        }();
+        if (srgb_list && e.fmt.srgb && fmt != 0x122u && fmt != 0x322u && fmt != 0x823u)
+            desc.view_formats = {srgb_counterpart(desc.format), e.fmt.attachment};
+        if (desc.view_formats[0] == VK_FORMAT_UNDEFINED) desc.view_formats[1] = VK_FORMAT_UNDEFINED;
         if (!gx2vk::create_image(e.image, desc)) return;
         // GPU zero-initializes new storage on this driver; keep it deterministic.
         if (!e.fmt.compressed && !e.fmt.depth) clear_image_color(e.image, zero_color());

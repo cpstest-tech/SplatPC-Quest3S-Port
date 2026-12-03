@@ -2601,6 +2601,16 @@ bool create_image(Image& image, const ImageDesc& desc) {
     info.usage = desc.usage;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    std::array<VkFormat, 3> listed{desc.format};
+    VkImageFormatListCreateInfo format_list{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+    if ((desc.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) && desc.view_formats[0] != VK_FORMAT_UNDEFINED) {
+        uint32_t count = 1;
+        for (VkFormat f : desc.view_formats)
+            if (f != VK_FORMAT_UNDEFINED && f != desc.format) listed[count++] = f;
+        format_list.viewFormatCount = count;
+        format_list.pViewFormats = listed.data();
+        info.pNext = &format_list;
+    }
     if (vkCreateImage(s_device, &info, nullptr, &image.image) != VK_SUCCESS) {
         TXDIAG(txdiag::event("image_create_failed", "\"format\":%u,\"width\":%u,\"height\":%u", uint32_t(desc.format),
                              desc.width, desc.height));
@@ -2713,7 +2723,19 @@ void destroy_image(Image& image) {
 }
 
 VkImageView image_view(Image& image, const ViewDesc& desc) {
-    const VkFormat format = desc.format == VK_FORMAT_UNDEFINED ? image.desc.format : desc.format;
+    VkFormat format = desc.format == VK_FORMAT_UNDEFINED ? image.desc.format : desc.format;
+    // A format outside the image's declared view list would be invalid: use
+    // the image's own format and report it (RBREW_SRGB_FORMAT_LIST=0 avoids it).
+    if (format != image.desc.format && image.desc.view_formats[0] != VK_FORMAT_UNDEFINED &&
+        format != image.desc.view_formats[0] && format != image.desc.view_formats[1]) {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            RBREW_LOG_ERROR("vk", "view format %d outside the declared list of a format-%d image\n", int(format),
+                            int(image.desc.format));
+        }
+        format = image.desc.format;
+    }
     VkImageAspectFlags aspect = desc.aspect ? desc.aspect : image.aspect;
     if (!desc.aspect && (aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
     uint64_t key = uint64_t(format) | uint64_t(desc.type) << 24 | uint64_t(aspect) << 28;
