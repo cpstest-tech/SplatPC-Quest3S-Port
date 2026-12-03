@@ -126,6 +126,10 @@ The page also has the render resolution of the Display page (after a restart).
 
 **Square view.** The game normally renders 16:9 at the chosen vertical field of view: at 95° that is about 125° across, wider than the lenses, so a third of the pixels are never seen. With the square view the game's projection (`sead::PerspectiveProjection`, found by the same heap search as the field of view, aspect at +24) gets an aspect of 1. The same image then holds a 95°×95° view, and the projection layer stretches it back. The layer reads the aspect from the matrix the game built, so if the game ignores the change the picture still has the right shape, just without the gain. It is experimental and off by default.
 
+### Online play on the Quest
+
+The same community servers as on PC ([ONLINE.md](ONLINE.md)). In the headset menu, open **Online Account**, type a pseudo with the on-screen keyboard (pointer + trigger; *Type the server* switches it to the server field) and press **Connect & Save Tokens**. The friends page has the same keyboard. `settings.ini`, `online_identity.ini` and `online_session.ini` live in the app's game root. HTTPS uses Android's system certificate store (`/apex/com.android.conscrypt/cacerts`, else `/system/etc/security/cacerts`), since curl on Android has no CA bundle file.
+
 ### First person (default)
 
 `hooks/vr_first_person` turns the game into a first-person game; `hooks/vr_body.h` holds the body logic, with no OpenXR or game memory, tested by `native_vr_body`.

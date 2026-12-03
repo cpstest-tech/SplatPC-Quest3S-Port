@@ -50,6 +50,12 @@ inline std::filesystem::path settings_path() {
     wchar_t buf[1024];
     const unsigned long n = GetModuleFileNameW(nullptr, buf, 1024);
     if (n && n < 1024) return std::filesystem::path(buf).parent_path() / L"settings.ini";
+#elif defined(__ANDROID__)
+    // The executable is the system's app_process; the game root is the working
+    // directory (SDL_main in main.cpp), where the ESC menu saves settings.ini too.
+    std::error_code ec;
+    auto path = std::filesystem::absolute("settings.ini", ec);
+    if (!ec) return path;
 #else
     char buf[4096];
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);

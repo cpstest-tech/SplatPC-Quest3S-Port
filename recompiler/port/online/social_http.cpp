@@ -15,6 +15,10 @@
 #include <curl/curl.h>
 #endif
 
+#if defined(__ANDROID__)
+#include <filesystem>
+#endif
+
 namespace rbrew_native {
 
 bool split_url(const std::string& url, std::string& base_url, std::string& path) {
@@ -141,6 +145,21 @@ size_t curl_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
     return total;
 }
 
+#if defined(__ANDROID__)
+// Android has no CA bundle file for curl: use the system store (the updatable
+// Conscrypt copy first, Android 14 and later).
+const char* android_ca_dir() {
+    static const char* const dir = []() -> const char* {
+        for (const char* candidate : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"}) {
+            std::error_code ec;
+            if (std::filesystem::is_directory(candidate, ec)) return candidate;
+        }
+        return nullptr;
+    }();
+    return dir;
+}
+#endif
+
 class CurlTransport final : public Transport {
 public:
     CurlTransport(std::string base_url, int timeout_ms) : base_(std::move(base_url)), timeout_ms_(timeout_ms) {
@@ -177,6 +196,9 @@ private:
         curl_easy_setopt(curl, CURLOPT_USERAGENT, "SplatoonPort-Friends/1");
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+#if defined(__ANDROID__)
+        if (const char* ca_dir = android_ca_dir()) curl_easy_setopt(curl, CURLOPT_CAPATH, ca_dir);
+#endif
         if (method == "POST") {
             curl_easy_setopt(curl, CURLOPT_POST, 1L);
             if (body) {

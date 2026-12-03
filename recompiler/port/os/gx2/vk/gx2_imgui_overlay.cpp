@@ -7,6 +7,7 @@
 // (mutex-protected), so either thread may persist them.
 #include "gx2_imgui_overlay.h"
 #include "gx2_graphics_menu.h"
+#include "gx2_imgui_keyboard.h"
 
 #include "rebrewu/logger.hpp"
 #include "gx2_vk.h"
@@ -703,7 +704,8 @@ void build_page() {
     const bool entered =
         ImGui::InputText("##friend_pseudo", s_input, sizeof s_input, ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
-    const bool clicked = ImGui::Button("Add");
+    bool clicked = ImGui::Button("Add");
+    if (s_panel_mode) clicked |= gx2_imgui_keyboard::build("friend_keys", s_input, sizeof s_input);
     if ((entered || clicked) && s_input[0]) {
         send("add.cmd", s_input);
         s_result = "searching...";
@@ -764,6 +766,7 @@ char s_server[64] = "";
 char s_register_url[256] = "";
 char s_nncs1[32] = "";
 char s_nncs2[32] = "";
+int s_keyboard_field = 0; // VR panel: 0 types into the pseudo, 1 into the server
 
 void copy_field(char* dst, size_t cap, const std::string& src) {
     if (!cap) return;
@@ -799,6 +802,15 @@ void draw_form_body(bool startup_mode) {
     if (ImGui::CollapsingHeader("Advanced (NNCS1 / NNCS2)")) {
         ImGui::InputText("NNCS1 IP", s_nncs1, sizeof s_nncs1);
         ImGui::InputText("NNCS2 IP", s_nncs2, sizeof s_nncs2);
+    }
+    if (s_panel_mode) {
+        ImGui::RadioButton("Type the pseudo", &s_keyboard_field, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("Type the server", &s_keyboard_field, 1);
+        if (s_keyboard_field == 0)
+            gx2_imgui_keyboard::build("login_keys", s_pseudo, sizeof s_pseudo);
+        else
+            gx2_imgui_keyboard::build("login_keys", s_server, sizeof s_server);
     }
     ImGui::EndDisabled();
 
