@@ -482,10 +482,12 @@ void register_hooks() {
     }();
     if (!off && hook_288 && !rbrew_set_guest_hook(0x028E6D2Cu, camera_hook))
         RBREW_LOG_WARN("camera", "look-at hook (028E6D2C) unavailable");
-#endif
+    constexpr uint32_t kFovUpdate = 0x0200E410u;
+#else
     if (!off && !rbrew_set_guest_hook(0x0281ADB4u, camera_hook)) RBREW_LOG_WARN("camera", "look-at hook unavailable");
-    if (!off && !rbrew_set_guest_hook(0x0200F24Cu, fov_hook))
-        RBREW_LOG_WARN("camera", "field of view hook unavailable");
+    constexpr uint32_t kFovUpdate = 0x0200F24Cu;
+#endif
+    if (!off && !rbrew_set_guest_hook(kFovUpdate, fov_hook)) RBREW_LOG_WARN("camera", "field of view hook unavailable");
 }
 
 void set_fly_camera(bool on) {

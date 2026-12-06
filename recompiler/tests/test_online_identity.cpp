@@ -16,7 +16,8 @@ int main() {
         check(rbrew_online::valid(id) && id.pid >= 0x10000000u && int32_t(id.pid) > 0, "created identity is valid");
         for (int i = 0; i < 1000; ++i) {
             const auto pc = rbrew_online::create(rng, rbrew_online::kAccountPidBase, rbrew_online::kAccountPidSpan);
-            check(rbrew_online::valid(pc) && pc.pid >= 0x7F000000u && pc.pid <= 0x7FFFFFFFu, "account server PC PID range");
+            check(rbrew_online::valid(pc) && pc.pid >= 0x7F000000u && pc.pid <= 0x7FFFFFFFu,
+                  "account server PC PID range");
         }
         std::istringstream text(rbrew_online::serialize(id));
         const auto back = rbrew_online::parse(text);
@@ -31,6 +32,15 @@ int main() {
         check(std::filesystem::exists(file) && first.pid == second.pid && first.password == second.password,
               "identity is created once, then stable");
         std::filesystem::remove(file);
+#if !defined(_WIN32)
+        // Fallback for Android, where hard links are denied: first writer wins, nothing is overwritten.
+        check(rbrew_online::write_exclusive(file, "first") && !rbrew_online::write_exclusive(file, "second"),
+              "exclusive write creates the file only once");
+        std::ifstream written(file);
+        std::string first_line;
+        check(std::getline(written, first_line) && first_line == "first", "exclusive write keeps the first content");
+        std::filesystem::remove(file);
+#endif
 
         // RBREW_OFFLINE wins over any server (returns before the identity file is touched).
 #if defined(_WIN32)
@@ -60,6 +70,11 @@ int main() {
         unsetenv("RBREW_ONLINE_SERVER");
         unsetenv("RBREW_OFFLINE");
 #endif
+        // No online_server anywhere: offline, unless the build names its own server (private server APK).
+        if (!std::filesystem::exists(rbrew_online_cfg::settings_path()))
+            check(rbrew_online::configured_server() ==
+                      (rbrew_online::kBuildNamesServer ? std::string(rbrew_online::kPublicServer) : std::string()),
+                  "an unset server falls back to the build's own server only");
 
         std::string host;
         uint16_t port = 0;

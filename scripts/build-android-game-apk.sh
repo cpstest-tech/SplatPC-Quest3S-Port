@@ -22,6 +22,7 @@ if [[ -n $jdk ]]; then
 fi
 
 # VR=1 builds splatoon-vr.apk: same package, VR manifest, OpenXR loader.
+# ONLINE_SERVER, ONLINE_NNCS1, ONLINE_NNCS2 and ONLINE_REGISTER set the default online server (empty: public).
 vr=${VR:-0}
 if [[ ! -f $out/runtime/CMakeCache.txt || ! -d $out/deps/openxr ]]; then
     "$repo/scripts/build-android-runtime.sh" "$out"
@@ -42,6 +43,12 @@ if [[ ! -f $gen_dir/Gambit_data.cpp || ! -f $stamp_file || $(<"$stamp_file") != 
     printf '%s\n' "$stamp" > "$stamp_file"
 fi
 
+# Title revision (16 or 288) from the dump's meta.xml, as SplatPC Builder does: the runtime's revision-specific
+# hooks and addresses must match the manifest the game code was generated from.
+revision=$(sed -n 's:.*<title_version[^>]*>0*\([0-9][0-9]*\)</title_version>.*:\1:p' \
+    "$(dirname -- "$rpx")/../meta/meta.xml" 2>/dev/null | head -1)
+revision=${revision:-16}
+
 toolchain=$ndk/build/cmake/android.toolchain.cmake
 deps=$out/deps
 "$cmake" -S "$repo/recompiler/port" -B "$out/game-runtime" -G Ninja \
@@ -60,7 +67,12 @@ deps=$out/deps
     "-DRBREW_DIAGNOSTIC_RUNTIME=${DIAGNOSTIC:-OFF}" \
     "-DGAMBIT_GENERATED_DIR=$gen_dir" \
     "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include" \
-    "-DRBREW_RPX=$rpx"
+    "-DRBREW_RPX=$rpx" \
+    "-DRBREW_GAME_REVISION=$revision" \
+    "-DRBREW_DEFAULT_ONLINE_SERVER=${ONLINE_SERVER:-}" \
+    "-DRBREW_DEFAULT_ONLINE_NNCS1=${ONLINE_NNCS1:-}" \
+    "-DRBREW_DEFAULT_ONLINE_NNCS2=${ONLINE_NNCS2:-}" \
+    "-DRBREW_DEFAULT_ONLINE_REGISTER=${ONLINE_REGISTER:-}"
 
 "$cmake" --build "$out/game-runtime" --parallel "$jobs" --target Gambit
 

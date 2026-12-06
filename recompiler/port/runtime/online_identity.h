@@ -42,6 +42,9 @@ void rbrew_net_note(const char* what, const char* detail);
 #undef max
 #endif
 #pragma comment(lib, "bcrypt.lib")
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 namespace rbrew_online {
 
@@ -103,6 +106,17 @@ struct SecureRandom {
         return value;
     }
 };
+#if !defined(_WIN32)
+// Creates `file` only if it does not exist yet; a failed write leaves no file behind.
+inline bool write_exclusive(const std::filesystem::path& file, const std::string& text) {
+    const int fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    const bool ok = ::write(fd, text.data(), text.size()) == ssize_t(text.size()) && ::fsync(fd) == 0;
+    ::close(fd);
+    if (!ok) ::unlink(file.c_str());
+    return ok;
+}
+#endif
 // Existing invalid/unreadable files are preserved. Failure never returns an
 // unpersisted identity, which would change the account on the next launch.
 inline Identity load_or_create(const std::filesystem::path& file, uint32_t pid_base = 0x10000000u,
@@ -138,7 +152,10 @@ inline Identity load_or_create(const std::filesystem::path& file, uint32_t pid_b
     const bool published = MoveFileExW(tmp.c_str(), file.c_str(), 8) != 0; // no REPLACE_EXISTING: first creator wins
 #else
     std::filesystem::create_hard_link(tmp, file, ec);
-    const bool published = !ec;
+    bool published = !ec;
+    // Android's SELinux policy denies hard links in app data: create the file exclusively instead.
+    if (ec == std::errc::permission_denied || ec == std::errc::operation_not_permitted)
+        published = write_exclusive(file, serialize(id));
 #endif
     if (published) return id;
     // Another process may have won the atomic publication race.
@@ -229,7 +246,19 @@ inline void fill_nex_token(uint8_t* out, std::string_view token, std::string_vie
     out[kPortOffset + 1] = uint8_t(port);
 }
 
-inline constexpr std::string_view kPublicServer = "173.249.46.125:60000";
+// Default community server; a build can point at another one with RBREW_DEFAULT_ONLINE_* (port CMakeLists.txt).
+// Such a build (a private server's APK) is online out of the box: no online_server= in settings.ini means its server.
+#ifdef RBREW_DEFAULT_ONLINE_SERVER
+inline constexpr bool kBuildNamesServer = true;
+#else
+inline constexpr bool kBuildNamesServer = false;
+#define RBREW_DEFAULT_ONLINE_SERVER "173.249.46.125:60000"
+#define RBREW_DEFAULT_ONLINE_NNCS1 "173.249.46.125"
+#define RBREW_DEFAULT_ONLINE_NNCS2 "13.140.129.165"
+#define RBREW_DEFAULT_ONLINE_REGISTER "https://splatoonline.duckdns.org/register"
+#endif
+inline constexpr std::string_view kPublicServer = RBREW_DEFAULT_ONLINE_SERVER;
+inline constexpr std::string_view kPublicHost = kPublicServer.substr(0, kPublicServer.rfind(':'));
 // Account server mode (online_account=https://... in settings.ini, e.g. Protarium Network): the PC account
 // (account_identity.ini, PID in the PC range 0x7F000000..0x7FFFFFFF that such a server reserves) gets a real NEX
 // token from POST <online_account>/v1/api/provider/nex_token/@me; there is no social server.
@@ -238,9 +267,9 @@ inline std::string account_url() {
     std::string url = rbrew_online_cfg::resolved("RBREW_ONLINE_ACCOUNT", "online_account", "");
     return url.rfind("https://", 0) == 0 ? url : std::string(); // the account password never goes over plain HTTP
 }
-inline constexpr std::string_view kPublicNncs1 = "173.249.46.125";
-inline constexpr std::string_view kPublicNncs2 = "13.140.129.165";
-inline constexpr std::string_view kPublicRegister = "https://splatoonline.duckdns.org/register";
+inline constexpr std::string_view kPublicNncs1 = RBREW_DEFAULT_ONLINE_NNCS1;
+inline constexpr std::string_view kPublicNncs2 = RBREW_DEFAULT_ONLINE_NNCS2;
+inline constexpr std::string_view kPublicRegister = RBREW_DEFAULT_ONLINE_REGISTER;
 
 struct SessionToken {
     std::string token;
@@ -271,12 +300,17 @@ struct Config {
     std::string account_url; // https://host[:port], see account_url()
 };
 inline const Identity& identity();
+// online_server from the environment or settings.ini; empty (offline) unless the build names a server.
+inline std::string configured_server() {
+    return rbrew_online_cfg::resolved("RBREW_ONLINE_SERVER", "online_server",
+                                      kBuildNamesServer ? std::string(kPublicServer) : std::string());
+}
 // Reads the environment and settings.ini (uncached; config() keeps the result until the settings change).
 inline Config read_config() {
     Config c;
     // RBREW_OFFLINE=1: offline whatever settings.ini or RBREW_ONLINE_SERVER names.
     if (const char* off = std::getenv("RBREW_OFFLINE"); off && off[0] == '1') return c;
-    const std::string server = rbrew_online_cfg::resolved("RBREW_ONLINE_SERVER", "online_server", "");
+    const std::string server = configured_server();
     c.online = !server.empty() && parse_server(server, c.host, c.port);
     c.account_url = account_url();
     c.account = c.online && !c.account_url.empty();
@@ -335,7 +369,7 @@ inline std::string resolve_dns_override(const Config& cfg) {
     std::string nncs1 = rbrew_online_cfg::resolved("RBREW_ONLINE_NNCS1", "online_nncs1", "");
     std::string nncs2 = rbrew_online_cfg::resolved("RBREW_ONLINE_NNCS2", "online_nncs2", "");
     if (nncs1.empty() || nncs2.empty()) {
-        if (cfg.host == "173.249.46.125") {
+        if (cfg.host == kPublicHost) {
             if (nncs1.empty()) nncs1 = std::string(kPublicNncs1);
             if (nncs2.empty()) nncs2 = std::string(kPublicNncs2);
         } else if (cfg.host == "127.0.0.1") {

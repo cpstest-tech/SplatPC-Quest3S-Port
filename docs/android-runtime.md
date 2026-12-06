@@ -173,7 +173,7 @@ The same community servers as on PC ([ONLINE.md](ONLINE.md)). In the headset men
 | A real jump | Jump (B) |
 | Left menu button | + |
 
-Not done yet: stereo depth (multiview with an offset camera, or reprojection from depth), the character's arms following the controllers (IK), hiding the character's own head (`RBREW_VR_EYE_FORWARD` moves the view ahead of it), shots leaving from the weapon's barrel, telling the weapon class from the game, enemy hit and wall bump haptics, collision tests for the view, and per-weapon special controls.
+Not done yet: stereo depth (multiview with an offset camera, or reprojection from depth), the character's arms following the controllers (IK), hiding the character's own model (`RBREW_VR_EYE_FORWARD`, 0.35 m, moves the view ahead of it), shots leaving from the weapon's barrel, telling the weapon class from the game, enemy hit and wall bump haptics, collision tests for the view, and per-weapon special controls.
 
 ### Theater mode
 

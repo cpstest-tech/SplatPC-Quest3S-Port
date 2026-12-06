@@ -37,6 +37,23 @@ if(NOT EXISTS "${glslang_DIR}/GlslangVulkanOnly.cmake")
 endif()
 option(RBREW_TEXTURE_DIAGNOSTICS "Build the opt-in one-session texture lifecycle journal" OFF)
 option(RBREW_GX2_DEBUG_INFO "Emit debug information for the GX2 renderer sources (profiling)" OFF)
+# Default online server of this build (a private server's APK). Empty keeps the public community server.
+set(RBREW_DEFAULT_ONLINE_SERVER "" CACHE STRING "Default online server, IPv4:port")
+set(RBREW_DEFAULT_ONLINE_NNCS1 "" CACHE STRING "Default NAT-check IP 1")
+set(RBREW_DEFAULT_ONLINE_NNCS2 "" CACHE STRING "Default NAT-check IP 2")
+set(RBREW_DEFAULT_ONLINE_REGISTER "" CACHE STRING "Default sign-up URL, https://host/register")
+if(RBREW_DEFAULT_ONLINE_SERVER)
+    foreach(key NNCS1 NNCS2 REGISTER)
+        if(NOT RBREW_DEFAULT_ONLINE_${key})
+            message(FATAL_ERROR "RBREW_DEFAULT_ONLINE_SERVER also needs RBREW_DEFAULT_ONLINE_${key}")
+        endif()
+    endforeach()
+    add_compile_definitions(
+        "RBREW_DEFAULT_ONLINE_SERVER=\"${RBREW_DEFAULT_ONLINE_SERVER}\""
+        "RBREW_DEFAULT_ONLINE_NNCS1=\"${RBREW_DEFAULT_ONLINE_NNCS1}\""
+        "RBREW_DEFAULT_ONLINE_NNCS2=\"${RBREW_DEFAULT_ONLINE_NNCS2}\""
+        "RBREW_DEFAULT_ONLINE_REGISTER=\"${RBREW_DEFAULT_ONLINE_REGISTER}\"")
+endif()
 
 # Dear ImGui (docking branch), fetched at configure time.
 include(FetchContent)

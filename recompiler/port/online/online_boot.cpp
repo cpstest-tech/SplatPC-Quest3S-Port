@@ -258,8 +258,7 @@ void online_boot() {
     if (!cfg.online) return;
     const fs::path game_dir = rbrew_online_cfg::settings_path().parent_path();
 
-    for (const auto& problem : refresh_boss_files(game_dir))
-        RBREW_LOG_WARN("boss", "%s\n", problem.c_str());
+    for (const auto& problem : refresh_boss_files(game_dir)) RBREW_LOG_WARN("boss", "%s\n", problem.c_str());
 
     const std::string url = rbrew_online::resolve_register_url(cfg);
     if (url.empty() || !allowed_register_url(url)) {
@@ -331,8 +330,7 @@ bool fetch_account_nex_token(const std::string& account_url, uint32_t game_serve
 bool needs_startup_login() {
     if (rbrew_online::is_session_offline()) return false;
     if (rbrew_online::config().account) return false; // no social server: the NEX token is the login
-    const std::string raw_server = rbrew_online_cfg::resolved("RBREW_ONLINE_SERVER", "online_server", "");
-    if (raw_server.empty()) return false;
+    if (rbrew_online::configured_server().empty()) return false;
     std::lock_guard lock(s_mu);
     return !s_status.logged_in;
 }
@@ -352,7 +350,7 @@ LoginFormValues current_login_form() {
     form.nncs1 = rbrew_online_cfg::resolved("RBREW_ONLINE_NNCS1", "online_nncs1", "");
     form.nncs2 = rbrew_online_cfg::resolved("RBREW_ONLINE_NNCS2", "online_nncs2", "");
     if (form.nncs1.empty() || form.nncs2.empty()) {
-        if (cfg.host == "173.249.46.125" || form.server == rbrew_online::kPublicServer) {
+        if (cfg.host == rbrew_online::kPublicHost || form.server == rbrew_online::kPublicServer) {
             if (form.nncs1.empty()) form.nncs1 = std::string(rbrew_online::kPublicNncs1);
             if (form.nncs2.empty()) form.nncs2 = std::string(rbrew_online::kPublicNncs2);
         } else if (cfg.host == "127.0.0.1") {
@@ -405,7 +403,7 @@ void start_interactive_login(const LoginFormValues& raw_form) {
         std::string host;
         uint16_t port = 0;
         if (!rbrew_online::parse_server(form.server, host, port)) {
-            fail("Server must be IPv4:port (for example 173.249.46.125:60000).");
+            fail("Server must be IPv4:port (for example " + std::string(rbrew_online::kPublicServer) + ").");
             return;
         }
         if (!allowed_register_url(form.register_url)) {
@@ -459,8 +457,7 @@ void start_interactive_login(const LoginFormValues& raw_form) {
                                                                     form.pseudo, int64_t(std::time(nullptr))},
                                          game_dir / "online_session.ini");
 
-        for (const auto& problem : refresh_boss_files(game_dir))
-            RBREW_LOG_WARN("boss", "%s\n", problem.c_str());
+        for (const auto& problem : refresh_boss_files(game_dir)) RBREW_LOG_WARN("boss", "%s\n", problem.c_str());
 
         const fs::path friends_dir = rbrew_online::friends_dir();
         {

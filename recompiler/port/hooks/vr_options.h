@@ -26,7 +26,7 @@ struct Options {
     float eye_units = 0.0f;    // the character's eye height in game units, 0 = from the game camera's focus
     float squid_ratio = 0.35f; // squid eye height, as a share of the character's
     float lean_radius = 0.4f;  // head motion away from the play centre before it stops (metres)
-    float eye_forward = 0.1f;  // view this far ahead of the head (metres), out of the character's own head
+    float eye_forward = 0.35f; // view this far ahead of the head (metres), out of the character's own model
     float aim_gain = 0.85f;    // share of the aim error the game camera turns by per frame
     int refresh = 120;         // display refresh rate asked for (Hz)
     bool boost = true;         // highest CPU/GPU clocks; off = the level the headset holds without heating up
