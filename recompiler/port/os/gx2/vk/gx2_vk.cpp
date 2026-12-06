@@ -98,11 +98,6 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debug_callback(VkDebugUtilsMessageSeverityFlagBit
     return VK_FALSE;
 }
 
-bool env_flag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && std::strcmp(v, "0") != 0;
-}
-
 // ---------------------------------------------------------------------------
 // Memory: one free list per (memory type, linear) pool, 64 MiB blocks.
 // Linear (buffer) and optimal (image) resources never share a block, which

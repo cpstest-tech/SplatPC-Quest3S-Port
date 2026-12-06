@@ -113,7 +113,6 @@ double s_interval_ns = 16683333.0;
 // slows down. Averages decide; a skipped frame is simply presented at once.
 uint64_t s_frame_busy_ns = 0;
 double s_busy_avg_ns = 0, s_replay_avg_ns = 0;
-unsigned s_skip_streak = 0;
 // Share of frames that get an in-between frame, steered by the game's own
 // frame interval: the game waits for the renderer at queries and at its swap,
 // so render time alone does not tell whether a replay slows the game.

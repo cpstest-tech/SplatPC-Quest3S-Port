@@ -2889,7 +2889,6 @@ gx2vk::Image s_present_raw; // UNORM copy of an sRGB-format scan source
 // reuses that buffer, which flashed black. RBREW_SCAN_COPY=0 restores the
 // direct reference.
 gx2vk::Image s_scan_copy[2];
-unsigned s_draws_requested_report = 0;
 bool scan_copy_enabled() {
     static const bool on = [] {
         const char* v = std::getenv("RBREW_SCAN_COPY");

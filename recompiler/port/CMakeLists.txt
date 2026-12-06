@@ -466,7 +466,9 @@ if(MSVC)
         target_precompile_headers(gambit_generated PRIVATE "${GAMBIT_GENERATED_DIR}/Gambit.h")
     endif()
 else()
-    target_compile_options(gambit_generated PRIVATE -O3 -fno-stack-protector -fno-exceptions -fno-rtti)
+    # The emitter wraps conditions that already carry parentheses: 2,000 harmless warnings per build.
+    target_compile_options(gambit_generated PRIVATE -O3 -fno-stack-protector -fno-exceptions -fno-rtti
+                                                    -Wno-parentheses-equality)
     if(ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
         # Quest 3S (XR2 Gen 2) and every Adreno 7xx device implement ARMv8.2
         # with RCpc (LDAPR for acquire loads) and dot product.

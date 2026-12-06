@@ -153,12 +153,6 @@ inline void save_single_descriptor(const VkWriteDescriptorSet& w, DescriptorValu
     else
         saved.image = *w.pImageInfo;
 }
-bool same_descriptors(VkPipelineLayout layout, const VkWriteDescriptorSet* writes, uint32_t count) {
-    if (layout != s_bindings.descriptor_layout || count != s_bindings.descriptor_count) return false;
-    for (uint32_t i = 0; i < count; ++i)
-        if (!same_single_descriptor(writes[i], s_bindings.descriptors[i])) return false;
-    return true;
-}
 void remember_descriptors(VkPipelineLayout layout, const VkWriteDescriptorSet* writes, uint32_t count,
                           bool is_push = false, VkDescriptorSet set = VK_NULL_HANDLE, uint64_t serial = 0) {
     s_bindings.descriptor_layout = VK_NULL_HANDLE;
