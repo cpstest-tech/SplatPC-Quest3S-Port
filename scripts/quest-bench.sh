@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Unattended plaza benchmark on the Quest: no need to wear the headset.
+#
+# Keeps the headset awake (proximity override), starts the installed app with
+# an input script that presses A through the title into the plaza, waits
+# WARMUP seconds in the plaza, then measures MEASURE seconds from the guest
+# frame CSV and the VrApi/SplatPCPerf logs. The view is whatever the headset
+# sees on the desk, so leave it still between runs.
+#
+#   scripts/quest-bench.sh <name> ["RBREW_X=1;RBREW_Y=2"]
+#   RUNS=3 WARMUP=30 MEASURE=60 scripts/quest-bench.sh baseline
+set -euo pipefail
+
+name=${1:?usage: $0 <name> [env]}
+extra_env=${2:-}
+serial=${QUEST_SERIAL:-340YC10G8B09ZC}
+runs=${RUNS:-1}
+warmup=${WARMUP:-30}
+measure=${MEASURE:-60}
+plaza_scene=${SCENE:-2}
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+out=${OUT_DIR:-$repo/build/quest/bench}/$name
+package=org.rebrewu.splatoon
+files=/data/data/$package/files
+adb=(adb -s "$serial")
+mkdir -p "$out"
+
+script=$out/title-to-plaza.txt
+{
+    echo "# frame buttons lx ly rx ry touched x y: A pulses through the title"
+    for ((f = 240; f < 2400; f += 90)); do
+        echo "$f 8000 0 0 0 0 0 0 0"
+        echo "$((f + 8)) 0 0 0 0 0 0 0 0"
+    done
+} > "$script"
+"${adb[@]}" push "$script" /data/local/tmp/title-to-plaza.txt > /dev/null
+"${adb[@]}" shell "run-as $package cp /data/local/tmp/title-to-plaza.txt files/"
+"${adb[@]}" shell setprop log.tag.SplatPCPerf DEBUG
+
+csv_rows() { "${adb[@]}" exec-out run-as "$package" cat files/bench.csv 2> /dev/null | wc -l; }
+plaza_frames() {
+    "${adb[@]}" exec-out run-as "$package" cat files/bench.csv 2> /dev/null |
+        awk -F, -v s="$plaza_scene" 'NR > 1 && $2 == s { n++ } END { print n + 0 }'
+}
+
+for ((run = 1; run <= runs; run++)); do
+    tag=$out/run$run
+    "${adb[@]}" shell am broadcast -a com.oculus.vrpowermanager.prox_close > /dev/null
+    "${adb[@]}" shell am force-stop "$package"
+    "${adb[@]}" shell "run-as $package rm -f files/bench.csv"
+    sleep 2
+    "${adb[@]}" logcat -c
+    env="RBREW_BENCHMARK_CSV=$files/bench.csv;RBREW_INPUT_SCRIPT=$files/title-to-plaza.txt${extra_env:+;$extra_env}"
+    "${adb[@]}" shell am start -a android.intent.action.MAIN -c com.oculus.intent.category.VR \
+        -n "$package/.SplatoonActivity" --es rbrew_env "'$env'" > /dev/null
+    start=$(date +%s)
+    until (($(plaza_frames) > 0)); do
+        (($(date +%s) - start > 240)) && { echo "$name run $run: never reached the plaza" >&2; exit 1; }
+        sleep 5
+    done
+    boot=$(($(date +%s) - start))
+    sleep "$warmup"
+    from=$(csv_rows)
+    "${adb[@]}" logcat -c
+    sleep "$measure"
+    "${adb[@]}" logcat -d -s VrApi:I SplatPCPerf:D > "$tag.log"
+    "${adb[@]}" exec-out run-as "$package" cat files/bench.csv > "$tag.csv"
+    "${adb[@]}" shell am force-stop "$package"
+    python3 "$repo/scripts/quest-bench-summary.py" "$tag.csv" "$tag.log" --from-row "$from" \
+        --scene "$plaza_scene" --boot "$boot" --name "$name run $run" | tee "$tag.txt"
+done
