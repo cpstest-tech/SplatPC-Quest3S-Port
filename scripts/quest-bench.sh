@@ -14,9 +14,9 @@ set -euo pipefail
 name=${1:?usage: $0 <name> [env]}
 extra_env=${2:-}
 serial=${QUEST_SERIAL:-340YC10G8B09ZC}
-runs=${RUNS:-1}
-warmup=${WARMUP:-30}
-measure=${MEASURE:-60}
+runs=${RUNS:-2}
+warmup=${WARMUP:-20}
+measure=${MEASURE:-40}
 plaza_scene=${SCENE:-2}
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 out=${OUT_DIR:-$repo/build/quest/bench}/$name
@@ -36,6 +36,18 @@ script=$out/title-to-plaza.txt
 "${adb[@]}" push "$script" /data/local/tmp/title-to-plaza.txt > /dev/null
 "${adb[@]}" shell "run-as $package cp /data/local/tmp/title-to-plaza.txt files/"
 "${adb[@]}" shell setprop log.tag.SplatPCPerf DEBUG
+
+# Some RBREW_* overrides are saved back to settings.ini / vr.ini by the game:
+# restore the player's files after every run so runs cannot affect each other.
+for ini in settings.ini vr.ini; do
+    "${adb[@]}" exec-out run-as "$package" cat "files/$ini" > "$out/$ini.saved"
+done
+restore_ini() {
+    for ini in settings.ini vr.ini; do
+        "${adb[@]}" push "$out/$ini.saved" "/data/local/tmp/$ini" > /dev/null
+        "${adb[@]}" shell "run-as $package cp /data/local/tmp/$ini files/$ini"
+    done
+}
 
 csv_rows() { "${adb[@]}" exec-out run-as "$package" cat files/bench.csv 2> /dev/null | wc -l; }
 plaza_frames() {
@@ -66,6 +78,7 @@ for ((run = 1; run <= runs; run++)); do
     "${adb[@]}" logcat -d -s VrApi:I SplatPCPerf:D > "$tag.log"
     "${adb[@]}" exec-out run-as "$package" cat files/bench.csv > "$tag.csv"
     "${adb[@]}" shell am force-stop "$package"
+    restore_ini
     python3 "$repo/scripts/quest-bench-summary.py" "$tag.csv" "$tag.log" --from-row "$from" \
         --scene "$plaza_scene" --boot "$boot" --name "$name run $run" | tee "$tag.txt"
 done
