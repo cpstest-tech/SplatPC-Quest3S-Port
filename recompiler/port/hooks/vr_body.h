@@ -136,7 +136,7 @@ struct Settings {
     bool left_handed = false; // weapon in the left hand, bombs in the right
     WeaponClass weapon = WeaponClass::Shooter;
     // Squid form: the head drops this far below the standing level (metres), for this long.
-    float crouch_enter = 0.22f, crouch_exit = 0.14f, crouch_dwell = 0.06f;
+    float crouch_enter = 0.19f, crouch_exit = 0.12f, crouch_dwell = 0.06f;
     // Jump (B): the head rises this far above the standing level (metres), this fast (m/s).
     bool jump = true;
     float jump_rise = 0.05f, jump_speed = 0.8f;
