@@ -70,8 +70,15 @@ for ((run = 1; run <= runs; run++)); do
     "${adb[@]}" shell am start -a android.intent.action.MAIN -c com.oculus.intent.category.VR \
         -n "$package/.SplatoonActivity" --es rbrew_env "'$env'" > /dev/null
     start=$(date +%s)
+    sleep 15
+    # Horizon OS refuses launches while a system dialog (Guardian, "put on the headset") is open.
+    if ! "${adb[@]}" shell pidof "$package" > /dev/null ||
+        "${adb[@]}" logcat -d | grep -q "Launch is blocked"; then
+        echo "$name run $run: the app did not start (system dialog open in the headset?)" >&2
+        exit 1
+    fi
     until (($(plaza_frames) > 0)); do
-        (($(date +%s) - start > 240)) && { echo "$name run $run: never reached the plaza" >&2; exit 1; }
+        (($(date +%s) - start > 120)) && { echo "$name run $run: never reached the plaza" >&2; exit 1; }
         sleep 5
     done
     boot=$(($(date +%s) - start))
@@ -81,6 +88,7 @@ for ((run = 1; run <= runs; run++)); do
     sleep "$measure"
     "${adb[@]}" logcat -d -s VrApi:I SplatPCPerf:D > "$tag.log"
     "${adb[@]}" exec-out run-as "$package" cat files/bench.csv > "$tag.csv"
+    "${adb[@]}" shell dumpsys thermalservice | grep -E "Thermal Status|mType=[0-3]," > "$tag.thermal" || true
     "${adb[@]}" shell am force-stop "$package"
     restore_ini
     python3 "$repo/scripts/quest-bench-summary.py" "$tag.csv" "$tag.log" --from-row "$from" \
