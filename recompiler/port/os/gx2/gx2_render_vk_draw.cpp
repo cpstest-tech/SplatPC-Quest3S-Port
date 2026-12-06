@@ -5680,7 +5680,8 @@ bool issue_draw(uint8_t* mem, uint32_t prim, uint32_t count, uint32_t first_vert
     // submitted only at their end, so the GPU started when the render thread
     // was done and GX2DrawDone then waited for all of it (22% of the render
     // thread). Submitting every N draws lets the GPU work alongside.
-    // RBREW_SUBMIT_EVERY_DRAWS=<n> sets N (0 disables; default 300).
+    // RBREW_SUBMIT_EVERY_DRAWS=<n> sets N (0 disables; default 200, 300 on
+    // Android: the Quest 3S plaza went from 34 to 41.5 FPS).
     //
     // Stream-out does NOT suppress the threshold: flush_streamouts' finish()
     // waits for the newest serial, which covers any earlier threshold submit.
@@ -5690,7 +5691,7 @@ bool issue_draw(uint8_t* mem, uint32_t prim, uint32_t count, uint32_t first_vert
     static const unsigned submit_every = [] {
         const char* v = std::getenv("RBREW_SUBMIT_EVERY_DRAWS");
 #if defined(__ANDROID__)
-        constexpr unsigned kDefaultSubmitEvery = 0u;
+        constexpr unsigned kDefaultSubmitEvery = 300u;
 #else
         constexpr unsigned kDefaultSubmitEvery = 200u;
 #endif
