@@ -1,4 +1,4 @@
-// First-person VR body logic (hooks/vr_body.h): squid form, swings, bomb throws, wrist map, turning.
+// First-person VR body logic (hooks/vr_body.h): squid form, jumps, swings, bomb throws, wrist map, turning.
 #include "hooks/vr_body.h"
 #include "hooks/vr_game_probe.h"
 #include "hooks/vr_options.h"
@@ -42,22 +42,54 @@ static void math() {
     check(near(x.x, 0) && near(x.z, -1), "from_basis maps +X");
 }
 
-static void crouch() {
+static void stance() {
     Settings s;
-    CrouchDetector c;
+    StanceDetector c;
     double t = 0;
-    for (int i = 0; i < 30; ++i, t += 0.011) check(!c.update(0.0f, t, s), "standing");
-    check(!c.update(-0.25f, t += 0.011, s), "a nod is not a crouch");
-    check(!c.update(-0.35f, t += 0.011, s), "below the threshold, before the dwell");
-    for (int i = 0; i < 6; ++i) c.update(-0.4f, t += 0.011, s);
-    check(c.update(-0.4f, t += 0.011, s), "a held crouch is squid form");
-    check(c.update(-0.25f, t += 0.011, s), "half way up stays squid (hysteresis)");
-    check(!c.update(-0.1f, t += 0.011, s), "standing up is human at once");
-    // A taller stance raises the level; the crouch is measured from it.
-    for (int i = 0; i < 5; ++i) c.update(0.2f, t += 0.011, s);
+    auto step = [&](float y) { return c.update(y, t += 0.011, s); };
+    for (int i = 0; i < 30; ++i) check(!step(0.0f).squid, "standing");
+    check(!step(-0.12f).squid, "a nod is not a crouch");
+    check(!step(-0.25f).squid, "below the threshold, before the dwell");
+    for (int i = 0; i < 6; ++i) step(-0.25f);
+    check(step(-0.25f).squid, "a light crouch is squid form");
+    check(step(-0.16f).squid, "half way up stays squid (hysteresis)");
+    check(!step(-0.1f).squid, "standing up is human at once");
+    check(!step(0.0f).jump, "standing up from a crouch is not a jump");
+
+    // A taller stance raises the level once the head stays there; the crouch is measured from it.
+    for (int i = 0; i < 40; ++i) step(0.2f);
     check(near(c.level(), 0.2f), "the level follows the head up");
-    for (int i = 0; i < 10; ++i) c.update(-0.15f, t += 0.011, s);
-    check(c.update(-0.15f, t += 0.011, s), "crouch from the new level");
+    for (int i = 0; i < 10; ++i) step(-0.05f);
+    check(step(-0.05f).squid, "crouch from the new level");
+    for (int i = 0; i < 40; ++i) step(0.2f);
+
+    // A jump: the head rises fast past the level. B is pressed once, briefly.
+    int pressed = 0;
+    float y = 0.2f;
+    for (int i = 0; i < 40; ++i) {
+        const float v = 1.6f - 9.8f * float(i) * 0.011f; // ballistic head, 1.6 m/s at take-off
+        y = std::max(0.2f, y + v * 0.011f);
+        if (step(y).jump) ++pressed;
+    }
+    check(pressed > 0 && pressed <= 12, "a real jump presses B for a few frames");
+    check(near(c.level(), 0.2f), "the top of a jump leaves the standing level");
+    bool again = false, squid = false;
+    for (int i = 0; i < 30; ++i) {
+        const StanceDetector::Out out = step(0.2f);
+        again = again || out.jump;
+        squid = squid || out.squid;
+    }
+    check(!again && !squid, "landing is neither a jump nor a crouch");
+
+    // Rising slowly onto the toes is not a jump.
+    for (int i = 0; i < 20; ++i) check(!step(0.2f + 0.004f * float(i)).jump, "a slow rise is not a jump");
+
+    Settings no_jump = s;
+    no_jump.jump = false;
+    StanceDetector d;
+    t = 0;
+    d.update(0.0f, t, no_jump);
+    check(!d.update(0.15f, t += 0.011, no_jump).jump, "the jump gesture can be turned off");
 }
 
 static void swing() {
@@ -264,6 +296,16 @@ static void body() {
     check(in.turn == 0, "one snap per push");
     f.stick_x[kRight] = 0.0f;
 
+    f.head = at({0, 0.1f, 0});
+    f.time += 0.011;
+    check(b.update(f, s).b, "a real jump presses B");
+    f.head = at({0, 0, 0});
+    for (int i = 0; i < 20; ++i) {
+        f.time += 0.011;
+        in = b.update(f, s);
+    }
+    check(!in.b && !in.squid, "B lets go after the jump");
+
     // Holding Y re-centres; a tap stays the game's Y.
     f.y = true;
     f.time += 0.1;
@@ -285,6 +327,9 @@ static void body() {
         in = plain.update(f, buttons_only);
     }
     check(!in.squid, "without gestures a crouch does nothing");
+    f.head = at({0, 0.1f, 0});
+    f.time += 0.011;
+    check(!plain.update(f, buttons_only).b, "without gestures a jump does nothing");
     f.squeeze[kLeft] = 1.0f;
     in = plain.update(f, buttons_only);
     check(in.sub, "without gestures the left grip is the sub weapon button");
@@ -372,7 +417,7 @@ static void options() {
 int main() {
     try {
         math();
-        crouch();
+        stance();
         swing();
         bomb();
         wrist_map();

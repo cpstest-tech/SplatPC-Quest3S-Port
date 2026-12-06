@@ -1183,7 +1183,15 @@ void build_vr_page() {
     dirty |=
         ImGui::SliderFloat("Aim smoothing", &o.body.aim_smooth, 0.0f, 5.0f, o.body.aim_smooth > 0 ? "%.1f Hz" : "off");
     dirty |= ImGui::SliderFloat("Stick deadzone", &o.body.stick_deadzone, 0.0f, 0.3f, "%.2f");
-    dirty |= ImGui::Checkbox("Gestures (crouch, swings, throws)", &o.body.gestures);
+    dirty |= ImGui::Checkbox("Gestures (crouch, jump, swings, throws)", &o.body.gestures);
+    if (o.body.gestures) {
+        // Standing up lets go of squid form at two thirds of the depth.
+        if (ImGui::SliderFloat("Crouch depth", &o.body.crouch_enter, 0.1f, 0.5f, "%.2f m")) {
+            o.body.crouch_exit = o.body.crouch_enter * 0.65f;
+            dirty = true;
+        }
+        dirty |= ImGui::Checkbox("Jump when you jump", &o.body.jump);
+    }
     dirty |= ImGui::Checkbox("Left-handed", &o.body.left_handed);
     static const char* const kWeapons[] = {"Shooter", "Roller", "Brush", "Charger", "Splatling"};
     int weapon = int(o.body.weapon);

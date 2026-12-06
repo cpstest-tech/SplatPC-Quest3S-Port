@@ -43,6 +43,9 @@ template <class Visit> void each_option(Options& o, Visit&& visit) {
     visit("crouch_enter", "RBREW_VR_CROUCH_ENTER", b.crouch_enter);
     visit("crouch_exit", "RBREW_VR_CROUCH_EXIT", b.crouch_exit);
     visit("crouch_dwell", "RBREW_VR_CROUCH_DWELL", b.crouch_dwell);
+    visit("jump", "RBREW_VR_JUMP", b.jump);
+    visit("jump_rise", "RBREW_VR_JUMP_RISE", b.jump_rise);
+    visit("jump_speed", "RBREW_VR_JUMP_SPEED", b.jump_speed);
     visit("snap_turn", "RBREW_VR_SNAP_TURN", b.snap_turn);
     visit("smooth_turn", "RBREW_VR_SMOOTH_TURN", b.smooth_turn);
     visit("throw_speed", "RBREW_VR_THROW_SPEED", b.throw_speed);
@@ -89,7 +92,10 @@ inline WeaponClass weapon_named(std::string_view name) {
 // Keeps every option in its useful range.
 inline void normalize(Options& o) {
     Settings& b = o.body;
+    b.crouch_enter = std::clamp(b.crouch_enter, 0.05f, 1.0f);
     b.crouch_exit = std::min(b.crouch_exit, b.crouch_enter);
+    b.jump_rise = std::clamp(b.jump_rise, 0.02f, 0.5f);
+    b.jump_speed = std::clamp(b.jump_speed, 0.3f, 5.0f);
     b.snap_turn = std::clamp(b.snap_turn, 0.0f, 90.0f);
     b.smooth_turn = std::clamp(b.smooth_turn, 10.0f, 720.0f);
     b.stick_deadzone = std::clamp(b.stick_deadzone, 0.0f, 0.5f);

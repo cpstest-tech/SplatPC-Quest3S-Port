@@ -132,11 +132,14 @@ enum class WeaponClass { Shooter, Roller, Brush, Charger, Splatling };
 
 // Every threshold of the body logic; vr_first_person.cpp reads them from RBREW_VR_* variables.
 struct Settings {
-    bool gestures = true;     // false: buttons only (crouch, swings and throws ignored)
+    bool gestures = true;     // false: buttons only (crouch, jump, swings and throws ignored)
     bool left_handed = false; // weapon in the left hand, bombs in the right
     WeaponClass weapon = WeaponClass::Shooter;
     // Squid form: the head drops this far below the standing level (metres), for this long.
-    float crouch_enter = 0.30f, crouch_exit = 0.20f, crouch_dwell = 0.06f;
+    float crouch_enter = 0.22f, crouch_exit = 0.14f, crouch_dwell = 0.06f;
+    // Jump (B): the head rises this far above the standing level (metres), this fast (m/s).
+    bool jump = true;
+    float jump_rise = 0.05f, jump_speed = 0.8f;
     // Turning with the right stick: degrees per snap, 0 = smooth at smooth_turn degrees per second.
     float snap_turn = 30.0f, smooth_turn = 120.0f;
     float throw_speed = 1.2f;     // a bomb is thrown when the hand moves this fast at the release (m/s)
@@ -182,21 +185,32 @@ private:
     bool m_has = false;
 };
 
-// Squid form from the head height. The standing level follows the head while the player stands,
-// so a seated or tall player needs no calibration; dropping below it for a short dwell is a crouch.
-// The button (left trigger) is the alternative and both are OR'ed.
-class CrouchDetector {
+// Squid form and jumps from the head height. The standing level follows the head while the player stands,
+// so a seated or tall player needs no calibration: dropping below it for a short dwell is a crouch, rising
+// above it fast is a jump. The level only rises once the head stays there, so the top of a jump leaves it.
+// The buttons (left trigger, B) are the alternatives and are OR'ed.
+class StanceDetector {
 public:
-    bool update(float head_y, double time, const Settings& s) {
+    struct Out {
+        bool squid = false, jump = false;
+    };
+
+    Out update(float head_y, double time, const Settings& s) {
         const float dt = m_last_time < 0 ? 0.0f : float(time - m_last_time);
         m_last_time = time;
-        if (!m_has_level || head_y > m_level) {
-            m_level = head_y;
-            m_has_level = true;
-        } else if (!m_squid && m_level - head_y < s.crouch_exit) {
+        if (!m_has_level) recenter(head_y);
+        if (dt > 0) m_speed += ((head_y - m_last_y) / dt - m_speed) * std::min(dt / kSpeedTau, 1.0f);
+        m_last_y = head_y;
+
+        if (head_y > m_level) {
+            m_still = std::fabs(m_speed) < kStillSpeed ? m_still + dt : 0.0f;
+            if (m_still >= kSettle) m_level = head_y;
+        } else {
+            m_still = 0;
             // Standing: follow slow drifts (a step back, a slouch) at 5 cm per second.
-            m_level = std::max(head_y, m_level - 0.05f * dt);
+            if (!m_squid && m_level - head_y < s.crouch_exit) m_level = std::max(head_y, m_level - 0.05f * dt);
         }
+
         const float drop = m_level - head_y;
         if (m_squid) {
             if (drop < s.crouch_exit) m_squid = false; // standing up answers at once
@@ -207,20 +221,32 @@ public:
         } else {
             m_below = 0;
         }
-        return m_squid;
+
+        // A jump is one press of B; the next needs the head back near the standing level.
+        m_jump_held = std::max(m_jump_held - dt, 0.0f);
+        if (-drop < s.jump_rise * 0.5f) m_jump_armed = true;
+        if (s.jump && m_jump_armed && -drop > s.jump_rise && m_speed > s.jump_speed) {
+            m_jump_armed = false;
+            m_jump_held = kJumpPress;
+        }
+        return {m_squid, m_jump_held > 0};
     }
     float level() const { return m_level; }
     void recenter(float head_y) {
-        m_level = head_y;
+        m_level = m_last_y = head_y;
         m_has_level = true;
         m_squid = false;
-        m_below = 0;
+        m_below = m_still = m_speed = m_jump_held = 0;
     }
 
 private:
-    float m_level = 0, m_below = 0;
+    static constexpr float kSpeedTau = 0.03f;  // head speed smoothing (s)
+    static constexpr float kStillSpeed = 0.3f; // below this the head is still (m/s)
+    static constexpr float kSettle = 0.25f;    // still this long above the level raises it (s)
+    static constexpr float kJumpPress = 0.12f; // B held this long, a few game frames (s)
+    float m_level = 0, m_last_y = 0, m_speed = 0, m_below = 0, m_still = 0, m_jump_held = 0;
     double m_last_time = -1;
-    bool m_has_level = false, m_squid = false;
+    bool m_has_level = false, m_squid = false, m_jump_armed = true;
 };
 
 // A deliberate swing: the hand speed rises past the threshold. One swing per rise; the next needs the
@@ -409,13 +435,13 @@ struct Intent {
     }
 };
 
-// The body state machine: Human <-> Squid (crouch or button), the weapon gestures of the current class,
+// The body state machine: Human <-> Squid (crouch or button), jumps, the weapon gestures of the current class,
 // the off-hand bomb, the wrist map, turning and the haptic feedback of each.
 class Body {
 public:
     enum class Form { Human, Squid };
 
-    void recenter(float height) { m_crouch.recenter(height); }
+    void recenter(float height) { m_stance.recenter(height); }
 
     Intent update(const Frame& f, const Settings& s) {
         Intent in;
@@ -433,14 +459,15 @@ public:
         if (m_recenter_held >= 0.5 && !m_recentered) {
             in.recenter = true;
             m_recentered = true;
-            if (f.head.valid) m_crouch.recenter(f.head.position.y);
+            if (f.head.valid) m_stance.recenter(f.head.position.y);
         }
         if (!f.y) m_recentered = false;
 
-        // Form: crouch (gesture) or the off-hand trigger (button).
-        const bool crouched = s.gestures && f.head.valid && m_crouch.update(f.head.position.y, f.time, s);
+        // Form: crouch (gesture) or the off-hand trigger (button). A real jump presses B.
+        StanceDetector::Out stance;
+        if (s.gestures && f.head.valid) stance = m_stance.update(f.head.position.y, f.time, s);
         const bool squid_button = m_trigger[off];
-        const Form form = crouched || squid_button ? Form::Squid : Form::Human;
+        const Form form = stance.squid || squid_button ? Form::Squid : Form::Human;
         if (form != m_form) {
             in.pulse(kLeft, 0.35f, 0.05f);
             in.pulse(kRight, 0.35f, 0.05f);
@@ -458,7 +485,7 @@ public:
 
         // Weapon.
         const Pose& hand = f.aim[weapon];
-        const bool low = f.head.valid && hand.valid && hand.position.y < m_crouch.level() - s.paint_drop;
+        const bool low = f.head.valid && hand.valid && hand.position.y < m_stance.level() - s.paint_drop;
         bool fire = trigger_free && m_trigger[weapon];
         switch (s.weapon) {
         case WeaponClass::Roller:
@@ -509,7 +536,7 @@ public:
         in.special = f.stick_click[weapon];
         in.stick_l = f.stick_click[off];
         in.a = f.a;
-        in.b = f.b;
+        in.b = f.b || stance.jump;
         in.x = f.x;
         in.y = f.y && m_recenter_held < 0.5;
         in.plus = f.menu;
@@ -535,7 +562,7 @@ public:
     }
 
     Form form() const { return m_form; }
-    float standing_level() const { return m_crouch.level(); }
+    float standing_level() const { return m_stance.level(); }
 
     static Pulse pulse_for(GameEvent event, const Settings& s) {
         const Hand weapon = s.left_handed ? kLeft : kRight;
@@ -554,7 +581,7 @@ private:
         return m_swing.update(hand, time, s.flick_speed, s.swing_interval);
     }
 
-    CrouchDetector m_crouch;
+    StanceDetector m_stance;
     SwingDetector m_swing;
     BombThrow m_bomb;
     WristMap m_map;
