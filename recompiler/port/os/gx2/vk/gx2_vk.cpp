@@ -55,7 +55,7 @@ VkDebugUtilsMessengerEXT s_messenger = VK_NULL_HANDLE;
 VkPhysicalDevice s_physical = VK_NULL_HANDLE;
 VkDevice s_device = VK_NULL_HANDLE;
 VkQueue s_queue = VK_NULL_HANDLE;
-std::recursive_mutex s_queue_lock;
+QueueMutex s_queue_lock;
 uint32_t s_queue_family = 0;
 VkSurfaceKHR s_surface = VK_NULL_HANDLE;
 VkPhysicalDeviceMemoryProperties s_memory{};
@@ -694,6 +694,8 @@ struct alignas(64) Ring {
     alignas(64) std::atomic<uint64_t> tail{0}; // bytes replayed (recording thread)
     alignas(64) std::atomic<bool> drain_waiting{false};
     alignas(64) std::atomic<bool> sleeping{false}; // recording thread blocked on head
+    // The producer waiting for the recording thread (drain or a full ring).
+    alignas(64) std::atomic<std::thread::id> blocked_producer{};
 };
 Ring* s_ring = nullptr;
 // Closing the window calls exit() while this thread may still be running.
@@ -773,6 +775,7 @@ uint8_t* reserve(size_t body, Replay fn) {
         const size_t offset = s_head % kRing;
         const size_t needed = size + (offset + size > kRing ? kRing - offset : 0);
         if (kRing - (s_head - tail) >= needed) {
+            r.blocked_producer.store(std::thread::id(), std::memory_order_relaxed);
             if (offset + size > kRing) { // wrap marker, continue at the start
                 const uint32_t wrap = kWrap;
                 std::memcpy(r.data.data() + offset, &wrap, 4);
@@ -788,6 +791,7 @@ uint8_t* reserve(size_t body, Replay fn) {
         // A large/nested batch can fill the ring before its scope ends.
         // Publish only fully constructed earlier packets before waiting.
         if (s_published_head != s_head) publish();
+        r.blocked_producer.store(std::this_thread::get_id(), std::memory_order_seq_cst);
         RBREW_SPIN_PAUSE(); // ring full: the recording thread is catching up
     }
 }
@@ -805,13 +809,18 @@ void drain() {
     if (s_published_head != s_head) publish();
     Ring& r = *s_ring;
     if (r.tail.load(std::memory_order_acquire) == s_head) return;
+    r.blocked_producer.store(std::this_thread::get_id(), std::memory_order_seq_cst);
     for (unsigned n = 0; n < 2048; ++n) {
-        if (r.tail.load(std::memory_order_acquire) == s_head) return;
+        if (r.tail.load(std::memory_order_acquire) == s_head) break;
         RBREW_SPIN_PAUSE();
     }
-    r.drain_waiting.store(true, std::memory_order_seq_cst);
-    for (uint64_t t; (t = r.tail.load(std::memory_order_acquire)) != s_head;) r.tail.wait(t, std::memory_order_acquire);
-    r.drain_waiting.store(false, std::memory_order_relaxed);
+    if (r.tail.load(std::memory_order_acquire) != s_head) {
+        r.drain_waiting.store(true, std::memory_order_seq_cst);
+        for (uint64_t t; (t = r.tail.load(std::memory_order_acquire)) != s_head;)
+            r.tail.wait(t, std::memory_order_acquire);
+        r.drain_waiting.store(false, std::memory_order_relaxed);
+    }
+    r.blocked_producer.store(std::thread::id(), std::memory_order_relaxed);
 }
 
 // A packet whose body is a trivially-copyable lambda (plus `extra` bytes the
@@ -1299,6 +1308,79 @@ void install() {
     s_exit = false;
     s_recorder.thread = std::thread(recorder);
     s_active = true;
+}
+// Asynchronous submission: the recording thread also resets, begins, ends
+// and submits the command buffers, in ring order, so the render thread no
+// longer waits for it to catch up at every submission (Quest 3S plaza: 41.8
+// to 43.3 FPS, compositor stale frames 5.0 to 1.9 per second). On by default
+// on Android; RBREW_ASYNC_SUBMIT=0/1 overrides.
+bool async_submit() {
+    static const bool enabled = [] {
+        const char* v = std::getenv("RBREW_ASYNC_SUBMIT");
+#if defined(__ANDROID__)
+        return !(v && v[0] == '0');
+#else
+        return v && v[0] == '1';
+#endif
+    }();
+    return enabled && deferring();
+}
+void begin_async(VkCommandBuffer cb, VkCommandPool reset_pool, bool reset_buffer) {
+    const VkDevice device = s_device;
+    defer(0, [=](uint8_t*) {
+        return [=] {
+            if (reset_pool)
+                real.ResetCommandPool(device, reset_pool, 0);
+            else if (reset_buffer)
+                real.ResetCommandBuffer(cb, 0);
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            real.BeginCommandBuffer(cb, &begin);
+        };
+    });
+}
+void submit_async(VkCommandBuffer prologue, VkCommandBuffer current, VkSemaphore timeline, uint64_t serial) {
+    const VkQueue queue = s_queue;
+    defer(0, [=](uint8_t*) {
+        return [=] {
+            VkCommandBufferSubmitInfo cbs[2]{{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
+                                             {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
+            uint32_t count = 0;
+            if (prologue) {
+                real.EndCommandBuffer(prologue);
+                cbs[count++].commandBuffer = prologue;
+            }
+            real.EndCommandBuffer(current);
+            cbs[count++].commandBuffer = current;
+            VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+            signal.semaphore = timeline;
+            signal.value = serial;
+            signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+            submit.commandBufferInfoCount = count;
+            submit.pCommandBufferInfos = cbs;
+            submit.signalSemaphoreInfoCount = 1;
+            submit.pSignalSemaphoreInfos = &signal;
+            // A render thread that holds the queue and waits for this packet
+            // cannot use the queue meanwhile: submit on its behalf.
+            VkResult result;
+            for (;;) {
+                if (s_queue_lock.try_lock()) {
+                    result = real.QueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE);
+                    s_queue_lock.unlock();
+                    break;
+                }
+                const std::thread::id owner = s_queue_lock.owner();
+                if (owner != std::thread::id() && owner == s_ring->blocked_producer.load(std::memory_order_seq_cst)) {
+                    result = real.QueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE);
+                    break;
+                }
+                std::this_thread::yield();
+            }
+            if (result != VK_SUCCESS) RBREW_LOG_FATAL("vk", "FATAL: vkQueueSubmit2 failed (%d)\n", int(result));
+        };
+    });
+    publish(); // waits on this serial must never depend on an unpublished packet
 }
 void stop() {
     if (!s_recorder.thread.joinable()) return;
@@ -1848,7 +1930,7 @@ VkDevice device() {
 VkQueue queue() {
     return s_queue;
 }
-std::recursive_mutex& queue_mutex() {
+QueueMutex& queue_mutex() {
     return s_queue_lock;
 }
 uint32_t queue_family() {
@@ -2096,10 +2178,15 @@ VkCommandBuffer begin_command_buffer() {
         const char* v = std::getenv("RBREW_COMMAND_POOL_RESET");
         return !(v && v[0] == '0');
     }();
+    const bool async = record::async_submit();
     if (!s_free_commands.empty()) {
         cb = s_free_commands.front().cb;
         s_free_commands.pop_front();
         const auto pool = s_command_pools.find(cb);
+        if (async) {
+            record::begin_async(cb, pool != s_command_pools.end() ? pool->second : VK_NULL_HANDLE, true);
+            return cb;
+        }
         if (pool != s_command_pools.end())
             vkResetCommandPool(s_device, pool->second, 0);
         else
@@ -2118,6 +2205,10 @@ VkCommandBuffer begin_command_buffer() {
         info.commandBufferCount = 1;
         vkAllocateCommandBuffers(s_device, &info, &cb);
         if (pool != s_command_pool) s_command_pools.emplace(cb, pool);
+        if (async) {
+            record::begin_async(cb, VK_NULL_HANDLE, false);
+            return cb;
+        }
     }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2152,13 +2243,15 @@ namespace {
 uint64_t submit_with(const VkSemaphore* wait, VkPipelineStageFlags2 wait_stage, const VkSemaphore* signal) {
     if (!s_current) cmd();
     if (s_before_end) s_before_end();
-    vkEndCommandBuffer(s_current);
+    const bool async = !wait && !signal && record::async_submit();
+    if (!async) vkEndCommandBuffer(s_current);
     const uint64_t serial = s_next_serial++;
     VkCommandBufferSubmitInfo cbs[2]{{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
                                      {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
     uint32_t cb_count = 0;
+    const VkCommandBuffer prologue = s_prologue;
     if (s_prologue) {
-        vkEndCommandBuffer(s_prologue);
+        if (!async) vkEndCommandBuffer(s_prologue);
         cbs[cb_count++].commandBuffer = s_prologue;
         s_pending_commands.push_back({s_prologue, serial});
         s_prologue = VK_NULL_HANDLE;
@@ -2193,8 +2286,10 @@ uint64_t submit_with(const VkSemaphore* wait, VkPipelineStageFlags2 wait_stage, 
         if (flushed != VK_SUCCESS) RBREW_LOG_ERROR("vk", "upload flush failed (%d)\n", int(flushed));
         s_upload_flushes.clear();
     }
-    VkResult result;
-    {
+    VkResult result = VK_SUCCESS;
+    if (async) {
+        record::submit_async(prologue, s_current, s_timeline, serial);
+    } else {
         std::lock_guard queue_lock(s_queue_lock);
         result = vkQueueSubmit2(s_queue, 1, &submit, VK_NULL_HANDLE);
     }
@@ -2242,6 +2337,9 @@ bool finish() {
 
 uint64_t submission_count() {
     return s_submissions;
+}
+void complete_recording() {
+    record::drain();
 }
 
 // ---------------------------------------------------------------------------

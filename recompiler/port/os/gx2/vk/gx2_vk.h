@@ -19,7 +19,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <atomic>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -65,7 +67,30 @@ VkDevice device();
 VkQueue queue();
 // External synchronization of the queue: every submission, and the OpenXR calls that may use it from the
 // headset's frame thread (gx2_xr.cpp). Recursive: the render thread submits while it holds it for OpenXR.
-std::recursive_mutex& queue_mutex();
+// It knows its owner, so the recording thread can submit for a render thread that holds it and waits.
+class QueueMutex {
+public:
+    void lock() {
+        m_mutex.lock();
+        if (m_depth++ == 0) m_owner.store(std::this_thread::get_id(), std::memory_order_release);
+    }
+    bool try_lock() {
+        if (!m_mutex.try_lock()) return false;
+        if (m_depth++ == 0) m_owner.store(std::this_thread::get_id(), std::memory_order_release);
+        return true;
+    }
+    void unlock() {
+        if (--m_depth == 0) m_owner.store(std::thread::id(), std::memory_order_release);
+        m_mutex.unlock();
+    }
+    std::thread::id owner() const { return m_owner.load(std::memory_order_acquire); }
+
+private:
+    std::recursive_mutex m_mutex;
+    std::atomic<std::thread::id> m_owner{};
+    int m_depth = 0;
+};
+QueueMutex& queue_mutex();
 uint32_t queue_family();
 // Validation messages of severity error seen since init (tests require 0).
 uint64_t validation_error_count();
@@ -143,6 +168,9 @@ void set_leave_rendering_hook(void (*leave)());
 uint64_t submit(bool wait);
 // Wait for all submitted work; returns false on device loss.
 bool finish();
+// Every recorded command and submission has reached the queue (needed before
+// handing an image to another queue user, such as the OpenXR compositor).
+void complete_recording();
 uint64_t submission_count();
 
 // ---- barriers ------------------------------------------------------------

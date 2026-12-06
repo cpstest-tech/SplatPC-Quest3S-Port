@@ -688,6 +688,7 @@ public:
     void finish() {
         if (!m_count) return;
         const uint64_t serial = m_cb ? gx2vk::submit(false) : 0;
+        gx2vk::complete_recording(); // the runtime orders its reads after work already on the queue
         for (int i = 0; i < m_count; ++i) release(*m_chains[i], serial);
         m_count = 0;
         m_cb = VK_NULL_HANDLE;
