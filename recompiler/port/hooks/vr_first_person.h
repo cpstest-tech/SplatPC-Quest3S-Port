@@ -44,9 +44,12 @@ struct RenderedView {
     float aspect = 0, fovy = 0;
     bool aim_valid = false;
 };
-// Render thread: projection and aim of the last first-person camera update in this scene.
+// Render thread: projection and aim of the last first-person camera update. False once the game has drawn a few
+// frames without it (results, cutscenes, another camera): those are shown on a screen, not from the head.
 bool rendered_view(RenderedView& view);
 bool view_active();
+// Game thread, once per frame (at the swap): ages the last camera update.
+void end_frame();
 // Render thread: the wrist map is shown (the frame thread places it on the off-hand grip, vr_body.h WristMap).
 bool wrist_map_visible();
 // Render thread: the ink tank level (0..1) once found; the frame thread places the gauge (vr_body.h gauge_pose).

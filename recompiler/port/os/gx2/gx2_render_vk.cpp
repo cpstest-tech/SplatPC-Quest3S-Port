@@ -13,6 +13,7 @@
 #include "gx2_pm4_state.h"
 #include "gx2_frame_interp.h"
 #include "gx2_weather.h"
+#include "gx2_vr_hud.h"
 #include "gx2_texture_pack.h"
 #include "vk/gx2_vk_capture.h"
 #include "vk/gx2_mod_capture.h"
@@ -3054,6 +3055,8 @@ void gx2_render_copy_to_scan(uint32_t cb_addr, uint32_t scan_target, uint8_t* me
         image = &copy;
     }
     const unsigned index = gamepad ? 1 : 0;
+    // VR: the frame without its HUD, so the HUD can follow the head on its own layer.
+    if (!gamepad && gx2xr::active() && image) gx2xr::set_scene_image(gx2vrhud::scene_for(scan.image, *image));
     S.scan_source[index] = &scan;
     S.scan_image[index] = image;
     S.scan_w[index] = scan.image.desc.width;

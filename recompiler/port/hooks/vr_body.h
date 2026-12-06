@@ -410,6 +410,15 @@ inline Pose gauge_pose(const Pose& grip, bool right_hand) {
     return pose;
 }
 
+// Squid form: an eye on the surface the squid swims on sees through it, walls included. The game's own camera stays
+// on the open side, so the eye moves horizontally towards it, by `wanted` and at most half the way there.
+inline Vec3 surface_clearance(Vec3 eye, Vec3 game_camera, float wanted) {
+    const Vec3 away{game_camera.x - eye.x, 0, game_camera.z - eye.z};
+    const float distance = length(away);
+    if (!(distance > 1e-4f) || !(wanted > 0)) return {};
+    return away * (std::min(wanted, distance * 0.5f) / distance);
+}
+
 struct Pulse {
     Hand hand = kRight;
     float amplitude = 0, seconds = 0;

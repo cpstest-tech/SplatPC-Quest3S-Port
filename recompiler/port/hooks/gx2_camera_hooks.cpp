@@ -610,6 +610,7 @@ void camera_frame(const CameraFrameContext& context) {
     run_requests();
     const bool vr = rbrew_vr::enabled();
     if (vr) {
+        rbrew_vr::end_frame();
         static int scene = -1;
         if (context.scene_id >= 0 && context.scene_id != scene) {
             scene = context.scene_id;

@@ -21,10 +21,12 @@ struct Options {
     bool square_view = true; // use the render budget for the field of view covered by the headset
     bool upscale = true;
     bool antialias = true;
+    bool hud_layer = true;     // the HUD on its own head-locked layer, drawn by the compositor at the display rate
     int anisotropy = 1;        // minimum texture anisotropy: 1 (as the game asks), 2, 4, 8 or 16
     float user_eye = 1.6f;     // the player's standing eye height (metres): sets the world scale
     float eye_units = 0.0f;    // the character's eye height in game units, 0 = from the game camera's focus
     float squid_ratio = 0.35f; // squid eye height, as a share of the character's
+    float squid_clearance = 0.4f; // squid eye kept this far off the surface it swims on (metres), towards the open side
     float lean_radius = 0.4f;  // head motion away from the play centre before it stops (metres)
     float eye_forward = 0.35f; // view this far ahead of the head (metres), out of the character's own model
     float aim_gain = 0.85f;    // share of the aim error the game camera turns by per frame
@@ -60,10 +62,12 @@ template <class Visit> void each_option(Options& o, Visit&& visit) {
     visit("square_view", "RBREW_VR_SQUARE_VIEW", o.square_view);
     visit("upscale", "RBREW_VR_UPSCALE", o.upscale);
     visit("antialias", "RBREW_VR_ANTIALIAS", o.antialias);
+    visit("hud_layer", "RBREW_VR_HUD_LAYER", o.hud_layer);
     visit("anisotropy", "RBREW_VR_ANISOTROPY", o.anisotropy);
     visit("user_eye", "RBREW_VR_USER_EYE", o.user_eye);
     visit("eye_units", "RBREW_VR_EYE_UNITS", o.eye_units);
     visit("squid_eye", "RBREW_VR_SQUID_EYE", o.squid_ratio);
+    visit("squid_clearance", "RBREW_VR_SQUID_CLEARANCE", o.squid_clearance);
     visit("lean", "RBREW_VR_LEAN", o.lean_radius);
     visit("eye_forward", "RBREW_VR_EYE_FORWARD", o.eye_forward);
     visit("aim_gain", "RBREW_VR_AIM_GAIN", o.aim_gain);
@@ -103,6 +107,7 @@ inline void normalize(Options& o) {
     b.aim_beta = std::max(b.aim_beta, 0.0f);
     o.fovy = std::clamp(o.fovy, 60.0f, 110.0f);
     o.user_eye = std::max(o.user_eye, 0.8f);
+    o.squid_clearance = std::clamp(o.squid_clearance, 0.0f, 1.5f);
     o.aim_gain = std::clamp(o.aim_gain, 0.1f, 1.0f);
     o.refresh = std::clamp(o.refresh, 60, 120);
     o.anisotropy = o.anisotropy >= 16 ? 16 : o.anisotropy >= 8 ? 8 : o.anisotropy >= 4 ? 4 : o.anisotropy >= 2 ? 2 : 1;

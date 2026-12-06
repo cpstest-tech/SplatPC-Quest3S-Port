@@ -1262,13 +1262,14 @@ bool hud_hidden() {
     const auto& s = gx2r::state();
     return s.framebuffer.colors[0] && s.framebuffer.colors[0]->id == s.scan_tv_source_id;
 }
+bool vr_hud_active() {
+    if (s_vr_hud_frame == UINT64_MAX || s_vr_hud_frame != gx2vk::present_count()) return false;
+    const auto& s = gx2r::state();
+    const auto* target = s.framebuffer.colors[0];
+    return target && target->id == s.scan_tv_source_id && !s.framebuffer.depth;
+}
 std::array<float, 2> vr_hud_scale() {
-    if (s_vr_hud_frame != UINT64_MAX && s_vr_hud_frame == gx2vk::present_count()) {
-        const auto& s = gx2r::state();
-        const auto* target = s.framebuffer.colors[0];
-        if (target && target->id == s.scan_tv_source_id && !s.framebuffer.depth) return s_vr_hud_scale;
-    }
-    return {1.0f, 1.0f};
+    return vr_hud_active() ? s_vr_hud_scale : std::array<float, 2>{1.0f, 1.0f};
 }
 
 void observe_draw(uint8_t* memory, uint32_t primitive, uint32_t count) {

@@ -30,4 +30,30 @@ inline std::array<float, 2> hud_scale(float aspect, float fovy) {
     return {x, x * aspect / kTvAspect};
 }
 
+// The HUD's part of a first-person frame (pixels): the centred rectangle hud_scale() squeezes the TV layout into.
+struct HudRect {
+    uint32_t x = 0, y = 0, width = 0, height = 0;
+};
+inline HudRect hud_rect(uint32_t width, uint32_t height, float aspect, float fovy) {
+    const auto scale = hud_scale(aspect, fovy);
+    // Rounded outwards to whole pixels, so the edges of the HUD stay inside.
+    const auto span = [](uint32_t size, float share) {
+        const uint32_t inner = std::min(size, uint32_t(std::ceil(double(size) * share)) + 2);
+        return std::array<uint32_t, 2>{(size - inner) / 2, inner + (size - inner) % 2};
+    };
+    const auto [x, w] = span(width, scale[0]);
+    const auto [y, h] = span(height, scale[1]);
+    return {x, y, w, h};
+}
+
+// Size (metres) of a head-locked quad `distance` ahead that covers `rect` exactly as the projection layer shows the
+// `width` x `height` image rendered with `aspect` and `fovy` (a symmetric frustum).
+inline std::array<float, 2> hud_quad_size(const HudRect& rect, uint32_t width, uint32_t height, float aspect,
+                                          float fovy, float distance) {
+    const float tan_y = std::tan(fovy * kDegreesToRadians * 0.5f);
+    const float tan_x = tan_y * aspect;
+    return {2.0f * tan_x * distance * float(rect.width) / float(width),
+            2.0f * tan_y * distance * float(rect.height) / float(height)};
+}
+
 } // namespace rbrew_vr

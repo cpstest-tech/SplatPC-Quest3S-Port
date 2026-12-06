@@ -3,9 +3,12 @@
 // First person (hooks/vr_first_person.h, the default): the game renders from
 // the head, and its TV image is shown as a projection layer at the head pose
 // it was rendered from, so the compositor reprojects it to the display rate.
+// The HUD, taken out of that image (os/gx2/gx2_vr_hud.h), is a head-locked
+// quad, so it follows the head at the display rate too.
 // The GamePad image is a quad on the off-hand wrist (the map).
-// Theater mode (RBREW_VR_VIEW=theater): the TV image on a virtual screen, a
-// quad layer the compositor draws. The Vulkan
+// Theater mode (RBREW_VR_VIEW=theater), and first-person frames the game did
+// not render from the head (results, cutscenes): the TV image on a virtual
+// screen, a quad layer the compositor draws. The Vulkan
 // instance and device are created through XR_KHR_vulkan_enable2, and the
 // Touch controllers feed the GamePad.
 //
@@ -56,6 +59,10 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height);
 // Render thread, before present(): the GamePad image (same layout and byte
 // rules as `source`) for the wrist map; a null image hides it.
 void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height);
+// Render thread, before present(): the frame without its HUD, in the size and
+// format of the next present()'s `source`; null when the frame has none. The
+// HUD then goes on its own head-locked layer.
+void set_scene_image(gx2vk::Image* scene);
 
 // Render thread, before present(): the settings menu image (same byte rules), shown as a panel in front of the
 // player while it is open; a null image hides it. While the menu is open the controllers drive it: hold the left

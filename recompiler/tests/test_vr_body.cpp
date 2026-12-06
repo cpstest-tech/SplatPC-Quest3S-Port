@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
+#include <tuple>
 
 using namespace rbrew_vr;
 
@@ -262,6 +263,39 @@ static void presentation() {
             check(scale[0] * std::tan(fovy * kDegreesToRadians * 0.5f) * aspect <= 0.782f,
                   "HUD fits in the central horizontal field of view");
         }
+
+    // The HUD's own layer: a centred rectangle that holds the squeezed HUD, shown at the same angles.
+    for (const auto& [width, height, aspect] :
+         {std::tuple{720u, 720u, 1.0f}, std::tuple{1280u, 720u, kTvAspect}, std::tuple{961u, 541u, 961.0f / 541.0f}}) {
+        const float fovy = 95.0f;
+        const HudRect rect = hud_rect(width, height, aspect, fovy);
+        const auto scale = hud_scale(aspect, fovy);
+        check(rect.x + rect.width <= width && rect.y + rect.height <= height, "the HUD rectangle is inside the frame");
+        check(rect.x == width - rect.x - rect.width && rect.y == height - rect.y - rect.height,
+              "the HUD rectangle is centred");
+        check(rect.width >= scale[0] * float(width) && rect.height >= scale[1] * float(height),
+              "the HUD rectangle holds the whole HUD");
+        check(rect.width <= scale[0] * float(width) + 4 && rect.height <= scale[1] * float(height) + 4,
+              "the HUD rectangle is no larger than needed");
+        const auto size = hud_quad_size(rect, width, height, aspect, fovy, 2.0f);
+        const float tan_y = std::tan(fovy * kDegreesToRadians * 0.5f);
+        check(near(size[0] * 0.5f / 2.0f, tan_y * aspect * float(rect.width) / float(width), 1e-5f) &&
+                  near(size[1] * 0.5f / 2.0f, tan_y * float(rect.height) / float(height), 1e-5f),
+              "the HUD quad covers the angles its pixels cover in the projection");
+    }
+    const auto full = hud_quad_size({0, 0, 100, 100}, 100, 100, 1.0f, 90.0f, 1.0f);
+    check(near(full[0], 2.0f) && near(full[1], 2.0f), "a whole 90 degree square frame is 2 m wide at 1 m");
+}
+
+static void squid_clearance() {
+    // A squid swimming up the wall x = 0; the game camera is out in the room (+x), lower down.
+    const Vec3 eye{0, 40, 0};
+    const Vec3 off = surface_clearance(eye, {30, 20, 5}, 3.0f);
+    check(off.x > 0 && near(off.y, 0) && near(length(off), 3.0f), "the eye moves off the wall, towards the room");
+    check(near(length(surface_clearance(eye, {4, 0, 0}, 3.0f)), 2.0f), "at most half way to the game camera");
+    const Vec3 none = surface_clearance(eye, {0, 80, 0}, 3.0f);
+    check(near(length(none), 0), "a camera straight above or below gives no direction");
+    check(near(length(surface_clearance(eye, {30, 20, 5}, 0.0f)), 0), "the clearance can be turned off");
 }
 
 static void body() {
@@ -387,12 +421,15 @@ static void options() {
     o.refresh = 90;
     o.boost = false;
     o.theater = true;
+    o.hud_layer = false;
+    o.squid_clearance = 0.7f;
     Options back;
     decode(encode(o), back);
     check(back.fovy == 100 && back.square_view && back.body.weapon == WeaponClass::Charger, "vr.ini round trip");
     check(!back.upscale, "spatial upscaling preference round trips");
     check(!back.antialias, "edge smoothing preference round trips");
     check(back.anisotropy == 8, "texture filtering preference round trips");
+    check(!back.hud_layer && near(back.squid_clearance, 0.7f), "HUD layer and squid clearance round trip");
     Options rounded;
     decode("anisotropy=5\n", rounded);
     check(rounded.anisotropy == 4, "anisotropy rounds down to a supported ratio");
@@ -424,6 +461,7 @@ int main() {
         sticks_and_triggers();
         wrist_trigger();
         presentation();
+        squid_clearance();
         body();
         gauge_probe();
         options();

@@ -15,6 +15,7 @@
 #include "gx2_render_vk_debug.h"
 #include "gx2_write_watch.h"
 #include "gx2_weather.h"
+#include "gx2_vr_hud.h"
 #include "gx2_material_response.h"
 #include "../../runtime/port_settings.h"
 #include <bit>
@@ -5495,6 +5496,7 @@ bool issue_draw_program(Program* prog, uint8_t* mem, uint32_t prim, uint32_t cou
         s_req_tpl.uint_mask = uint_mask;
         s_req_tpl.sint_mask = sint_mask;
     }
+    if (!streamout_only) gx2vrhud::before_draw();
     VkCommandBuffer cb = gx2vk::cmd();
     if (s_dynamic_serial != gx2vk::recording_serial()) reset_command_tracking();
     const bool restart = indices.indexed && indices.restart;

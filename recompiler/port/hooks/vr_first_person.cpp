@@ -18,6 +18,8 @@ namespace rbrew_vr {
 namespace {
 
 constexpr float kDegrees = 3.14159265f / 180.0f;
+// Frames without a first-person camera update before the frames are no longer from the head.
+constexpr uint32_t kFreshFrames = 3;
 
 struct State {
     Body body;
@@ -36,6 +38,7 @@ struct State {
     Vec3 centre;           // the play area centre (LOCAL), at the last re-centre
     float eye_units = 12.0f, eye_now = 12.0f;
     double last_view_time = -1;
+    float squid_blend = 0; // 0 human .. 1 squid, eased like the eye height
     float game_yaw = 0, game_pitch = 0;
     float yaw_delta = 0, pitch_delta = 0;
     bool aim_valid = false, tracking = false;
@@ -50,6 +53,7 @@ struct State {
     RenderedView rendered;
     bool map_visible = false;
     std::atomic<bool> in_first_person{false};
+    std::atomic<uint32_t> frames_since_view{kFreshFrames + 1}; // written by the game thread only
 };
 
 constexpr const char* kOptionsFile = "vr.ini"; // next to settings.ini
@@ -257,7 +261,9 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     const double now = f.time;
     const float dt = s.last_view_time < 0 ? 1.0f : float(std::clamp(now - s.last_view_time, 0.0, 0.1));
     s.last_view_time = now;
-    s.eye_now += (eye_target - s.eye_now) * std::min(dt * 15.0f, 1.0f);
+    const float ease = std::min(dt * 15.0f, 1.0f);
+    s.eye_now += (eye_target - s.eye_now) * ease;
+    s.squid_blend += ((squid ? 1.0f : 0.0f) - s.squid_blend) * ease;
 
     // Orientation: the head's, turned into the world. The horizon stays the head's own even on walls.
     const Quat orientation = yaw_rotation(s.world_yaw) * f.head.orientation;
@@ -265,9 +271,11 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     const Vec3 head_up = rotate(orientation, {0, 1, 0});
     Vec3 ahead{forward.x, 0, forward.z};
     ahead = normalized(ahead);
-    const Vec3 offset = turn(Vec3{lean.x, 0, lean.z}, s.world_yaw) * scale;
-    const Vec3 eye =
-        to_vec(player) + Vec3{0, s.eye_now, 0} + offset + ahead * (o.eye_forward * scale * (squid ? 0.0f : 1.0f));
+    // A squid hugs the surface it swims on: no leaning, and the eye stays off the surface (walls included).
+    const Vec3 offset = turn(Vec3{lean.x, 0, lean.z}, s.world_yaw) * (scale * (1.0f - s.squid_blend));
+    const Vec3 base = to_vec(player) + Vec3{0, s.eye_now, 0};
+    const Vec3 clearance = surface_clearance(base, to_vec(game_pos), o.squid_clearance * scale) * s.squid_blend;
+    const Vec3 eye = base + offset + clearance + ahead * (o.eye_forward * scale * (squid ? 0.0f : 1.0f));
     const Vec3 target = eye + forward * 10.0f;
     pos[0] = eye.x, pos[1] = eye.y, pos[2] = eye.z;
     at[0] = target.x, at[1] = target.y, at[2] = target.z;
@@ -275,6 +283,7 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
 
     std::lock_guard lock(s.shared);
     s.rendered = {f.head, turn(game_forward, -s.world_yaw), aspect, std::clamp(fovy, 20.0f, 120.0f), s.aim_valid};
+    s.frames_since_view.store(0, std::memory_order_relaxed);
     s.in_first_person.store(true, std::memory_order_release);
     return true;
 }
@@ -283,8 +292,15 @@ bool view_active() {
     return state().in_first_person.load(std::memory_order_acquire);
 }
 
+void end_frame() {
+    State& s = state();
+    const uint32_t frames = s.frames_since_view.load(std::memory_order_relaxed);
+    if (frames <= kFreshFrames) s.frames_since_view.store(frames + 1, std::memory_order_relaxed);
+}
+
 bool rendered_view(RenderedView& view) {
     State& s = state();
+    if (s.frames_since_view.load(std::memory_order_relaxed) > kFreshFrames) return false;
     std::lock_guard lock(s.shared);
     if (!s.rendered.head.valid) return false;
     view = s.rendered;

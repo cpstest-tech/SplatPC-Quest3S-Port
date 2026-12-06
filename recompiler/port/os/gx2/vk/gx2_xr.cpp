@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -120,6 +121,11 @@ struct Swapchain {
 Swapchain s_screen, s_gamepad, s_reticle;
 gx2vk::SpatialUpscale s_upscale;
 bool s_upscale_rejected = false;
+// The HUD on its own: a head-locked quad this far ahead (metres). Only the stereo depth depends on the distance.
+Swapchain s_hud;
+gx2vk::HudExtract s_hud_extract;
+gx2vk::Image* s_scene_source = nullptr; // render thread
+constexpr float kHudDistance = 1.5f;
 // Ink gauge: a dark back and a coloured fill, each a small solid swapchain cleared only when its colour changes.
 Swapchain s_gauge_back, s_gauge_fill;
 int s_gauge_back_color = -1, s_gauge_fill_color = -1;
@@ -134,7 +140,9 @@ struct Content {
     bool first_person = false;
     XrCompositionLayerSettingsFlagsFB projection_filters = 0;
     rbrew_vr::RenderedView view;
-    bool wrist = false; // the wrist map is shown
+    bool hud = false;                // the HUD is on its own layer (s_hud), not in the projection
+    std::array<float, 2> hud_size{}; // metres, at kHudDistance
+    bool wrist = false;              // the wrist map is shown
     bool gauge = false;
     float ink = 0;
     bool menu = false;       // the settings menu panel has an image
@@ -703,7 +711,7 @@ private:
             chain.released = chain.released || serial != 0;
         }
     }
-    static constexpr int kMax = 6;
+    static constexpr int kMax = 8;
     Swapchain* m_chains[kMax]{};
     int m_count = 0;
     VkCommandBuffer m_cb = VK_NULL_HANDLE;
@@ -781,6 +789,7 @@ struct Layers {
     XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerSettingsFB projection_settings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
     XrCompositionLayerProjectionView views[2]{};
+    XrCompositionLayerQuad hud{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad wrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad gauge[2]{};
     XrCompositionLayerQuad menu{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -788,7 +797,7 @@ struct Layers {
     XrCompositionLayerQuad pad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad ray{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad dot{XR_TYPE_COMPOSITION_LAYER_QUAD};
-    const XrCompositionLayerBaseHeader* list[9] = {};
+    const XrCompositionLayerBaseHeader* list[10] = {};
     uint32_t count = 0;
     void add(const void* layer) { list[count++] = static_cast<const XrCompositionLayerBaseHeader*>(layer); }
 };
@@ -818,6 +827,9 @@ void add_gauge(Layers& layers, const rbrew_vr::Pose& grip, bool right_hand, floa
     }
 }
 
+// Where the virtual screen was placed (frame thread): invalid while the frames are shown from the head.
+rbrew_vr::Pose s_screen_anchor;
+
 // Under the queue lock: the layers of the latest guest frame, with the wrist ones on this display frame's hands.
 void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Frame& hands) {
     if (!state.shouldRender || !s_screen.ready()) return;
@@ -844,18 +856,43 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
         layers.projection.viewCount = 2;
         layers.projection.views = layers.views;
         layers.add(&layers.projection);
+        s_screen_anchor.valid = false;
+        if (c.hud && s_hud.ready()) {
+            XrCompositionLayerQuad& quad = layers.hud;
+            quad.next = quad_settings();
+            quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            quad.space = s_view_space;
+            quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            quad.subImage.swapchain = s_hud.handle;
+            quad.subImage.imageRect = {{0, 0}, {int32_t(s_hud.width), int32_t(s_hud.height)}};
+            quad.pose.orientation.w = 1.0f;
+            quad.pose.position = {0.0f, 0.0f, -kHudDistance};
+            quad.size = {c.hud_size[0], c.hud_size[1]};
+            layers.add(&quad);
+        }
     } else {
-        // A 16:9 screen in front of the starting head position, at eye height, sized by the VR options.
+        // A 16:9 screen, sized by the VR options, ahead of the head where it was when the screen appeared, at eye
+        // height: in theater mode from the start, in first person while the game shows frames not rendered from
+        // the head (results, cutscenes).
+        if (!s_screen_anchor.valid && hands.head.valid) {
+            const rbrew_vr::Vec3 forward = hands.head.forward();
+            s_screen_anchor.position = hands.head.position;
+            s_screen_anchor.orientation = rbrew_vr::yaw_rotation(rbrew_vr::yaw_of({forward.x, 0, forward.z}));
+            s_screen_anchor.valid = true;
+        }
         const rbrew_vr::Options options = rbrew_vr::options();
         const float screen_width = options.screen_width, distance = options.screen_distance;
+        rbrew_vr::Pose screen;
+        screen.orientation = s_screen_anchor.orientation;
+        screen.position =
+            s_screen_anchor.position + rbrew_vr::rotate(s_screen_anchor.orientation, {0.0f, 0.0f, -distance});
         XrCompositionLayerQuad& quad = layers.quad;
         quad.next = quad_settings();
         quad.space = s_space;
         quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
         quad.subImage.swapchain = s_screen.handle;
         quad.subImage.imageRect = {{0, 0}, {width, height}};
-        quad.pose.orientation.w = 1.0f;
-        quad.pose.position = {0.0f, 0.0f, -distance};
+        quad.pose = to_xr(screen);
         quad.size = {screen_width, screen_width / rbrew_vr::kTvAspect};
         layers.add(&quad);
         return;
@@ -1269,6 +1306,7 @@ bool active() {
 }
 
 bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
+    gx2vk::Image* const scene = std::exchange(s_scene_source, nullptr);
     if (!s_running.load() || !s_rendering.load()) return false;
     rbrew_vr::RenderedView view;
     const bool first_person = rbrew_vr::enabled() && rbrew_vr::rendered_view(view);
@@ -1283,8 +1321,12 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     const auto output = rbrew_vr::upscaled_size(width, height, std::min(s_swapchain_limit.width, device_limit),
                                                 std::min(s_swapchain_limit.height, device_limit));
     const auto options = rbrew_vr::options();
-    if (source && output != std::array{width, height} && rbrew_vr::enabled() && options.upscale && !s_upscale_rejected)
-        input = s_upscale.prepare(source, srgb_of(format));
+    // The HUD on its own layer: the projection shows the scene without it.
+    const bool split = first_person && options.hud_layer && scene && scene->image && scene->desc.format == format &&
+                       s_hud_extract.prepare(source, *scene, srgb_of(format));
+    gx2vk::Image& world = split ? *scene : source;
+    if (world && output != std::array{width, height} && rbrew_vr::enabled() && options.upscale && !s_upscale_rejected)
+        input = s_upscale.prepare(world, srgb_of(format));
 
     std::lock_guard lock(gx2vk::queue_mutex());
     if (!s_running.load() || !s_rendering.load()) return false;
@@ -1294,16 +1336,22 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
         s_upscale_rejected = true;
         input = VK_NULL_HANDLE;
     }
-    if (source && width && height && (input || ensure_swapchain(s_screen, format, width, height)))
+    if (world && width && height && (input || ensure_swapchain(s_screen, format, width, height)))
         if (const VkImage target = batch.acquire(s_screen)) {
             if (input) {
                 s_upscale.record(batch.cmd(), input, {width, height}, s_screen.views[s_screen.pending], s_screen.format,
                                  {output[0], output[1]}, options.antialias);
             } else {
-                record_copy(batch.cmd(), source.image, target, width, height);
+                record_copy(batch.cmd(), world.image, target, width, height);
             }
             copied = true;
         }
+    const rbrew_vr::HudRect hud =
+        split ? rbrew_vr::hud_rect(width, height, view.aspect, view.fovy) : rbrew_vr::HudRect{};
+    if (copied && hud.width && hud.height && ensure_swapchain(s_hud, format, hud.width, hud.height, true))
+        if (batch.acquire(s_hud))
+            s_hud_extract.record(batch.cmd(), {int32_t(hud.x), int32_t(hud.y)}, {hud.width, hud.height},
+                                 s_hud.views[s_hud.pending], s_hud.format);
     // The map at half the frame rate, and at once when it appears.
     static bool wrist_shown = false;
     static uint32_t wrist_frames = 0;
@@ -1335,6 +1383,9 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
         c.first_person = first_person;
         c.projection_filters = filters;
         c.view = view;
+        // A HUD image that missed this frame still matches its layout; a frame with the HUD inside has none.
+        c.hud = split && s_hud.ready() && s_hud.width == hud.width && s_hud.height == hud.height;
+        if (c.hud) c.hud_size = rbrew_vr::hud_quad_size(hud, width, height, view.aspect, view.fovy, kHudDistance);
     }
     c.menu = menu.image != VK_NULL_HANDLE;
     c.wrist = wrist;
@@ -1346,6 +1397,10 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
 
 void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height) {
     s_gamepad_source = {image, format, width, height};
+}
+
+void set_scene_image(gx2vk::Image* scene) {
+    s_scene_source = scene;
 }
 
 void set_menu_image(VkImage image, VkFormat format, uint32_t width, uint32_t height) {
@@ -1402,6 +1457,7 @@ void shutdown() {
     if (s_frame_thread.joinable()) s_frame_thread.join();
     s_session_ready = false;
     destroy_swapchain(s_screen);
+    destroy_swapchain(s_hud);
     destroy_swapchain(s_gamepad);
     destroy_swapchain(s_reticle);
     destroy_swapchain(s_pointer_tex);
@@ -1409,6 +1465,8 @@ void shutdown() {
     destroy_swapchain(s_gauge_fill);
     destroy_swapchain(s_menu);
     s_upscale.shutdown();
+    s_hud_extract.shutdown();
+    s_scene_source = nullptr;
     s_upscale_rejected = false;
     s_gauge_back_color = s_gauge_fill_color = -1;
     s_content = {};
@@ -1463,6 +1521,7 @@ bool present(gx2vk::Image&, uint32_t, uint32_t) {
     return false;
 }
 void set_gamepad_image(VkImage, VkFormat, uint32_t, uint32_t) {}
+void set_scene_image(gx2vk::Image*) {}
 bool read_pad(Pad&) {
     return false;
 }

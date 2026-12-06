@@ -1157,6 +1157,8 @@ void build_vr_page() {
             dirty = true;
         }
         ImGui::SetItemTooltip("Sharper ground and walls at grazing angles; costs GPU time.");
+        dirty |= ImGui::Checkbox("HUD follows your head smoothly", &o.hud_layer);
+        ImGui::SetItemTooltip("The HUD on its own layer, redrawn by the headset at the display rate.");
     }
     auto settings = rs::get();
     int resolution = settings.resolution;
@@ -1177,6 +1179,8 @@ void build_vr_page() {
     }
     if (!snap) dirty |= ImGui::SliderFloat("Smooth turn speed", &o.body.smooth_turn, 30.0f, 360.0f, "%.0f deg/s");
     dirty |= ImGui::SliderFloat("Lean distance", &o.lean_radius, 0.1f, 1.0f, "%.2f m");
+    dirty |= ImGui::SliderFloat("Squid distance from walls", &o.squid_clearance, 0.0f, 1.0f, "%.2f m");
+    ImGui::SetItemTooltip("Keeps the squid's view off the wall it swims on, so it cannot see through it.");
 
     ImGui::SeparatorText("Aim and controls");
     dirty |= ImGui::SliderFloat("Aim speed", &o.aim_gain, 0.1f, 1.0f, "%.2f");
