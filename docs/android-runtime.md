@@ -80,9 +80,12 @@ These defaults target the Quest's Adreno GPU and its few large CPU cores. Each h
 | Build flags | The runtime is built at `-O3` with `-march=armv8.2-a+rcpc+dotprod`. A later `-O2` used to override it. | — |
 
 | Command pools | Each command buffer has its own transient pool, reset as a whole instead of resetting single command buffers. Single resets are the slow path on mobile drivers. | `RBREW_COMMAND_POOL_RESET=0` |
+| Periodic submission | Every 300 draws the render thread submits, so the GPU starts while the frame is still being recorded (Quest 3S plaza title: 34 to 41.9 FPS). Desktop keeps 200. | `RBREW_SUBMIT_EVERY_DRAWS=<n>` (0 = off) |
+| Asynchronous submission | The Vulkan recording thread also resets, begins, ends and submits command buffers, so the render thread no longer waits for it at every submission (+3.4%, compositor stale frames −60%). | `RBREW_ASYNC_SUBMIT=0` |
+| Stream-out publication | Exports read back at `GX2DrawDone` wait only for the submission that recorded them, not for an idle queue. | `RBREW_DRAWDONE_GPU_WAIT=1` (old full wait) |
 | Frame overlap (on in the headset) | `GX2DrawDone` and the swap wait for the previous frame instead of the current one, so the game builds the next frame while the render thread finishes this one. Plaza on the Quest 3S: 22.6 to 25.2 FPS, and a full mission without glitches. A frame with pending stream-out exports turns it off for the session. Off by default on desktop. | `RBREW_FRAME_OVERLAP=0` / `=1` |
 
-`scripts/quest-ab.sh` measures these switches on the headset. For each configuration it restarts the app with the switches passed as the `rbrew_env` intent extra, waits for Enter once you stand at the measuring spot, samples the log for 60 seconds and prints FPS, p95, p99 and the per-frame counters.
+`scripts/quest-bench.sh <name> ["RBREW_X=…"]` measures without wearing the headset: it keeps the headset awake, drives the title into the playable plaza with an input script, and summarises the guest frame CSV and the VrApi log (see [perf-log.md](perf-log.md)). `scripts/quest-ab.sh` measures these switches on the headset. For each configuration it restarts the app with the switches passed as the `rbrew_env` intent extra, waits for Enter once you stand at the measuring spot, samples the log for 60 seconds and prints FPS, p95, p99 and the per-frame counters.
 
 With `log.tag.SplatPCPerf` at `DEBUG`, every two seconds the log also prints per presented frame the barriers, the clears folded into load ops or recorded separately, the write-tracking faults, and the total of pages that fell back to comparison. Under a native debugger the write-tracking faults appear as `SIGSEGV`: tell the debugger to pass them (`handle SIGSEGV nostop noprint pass` in GDB, `process handle -s false -p true SIGSEGV` in LLDB) or set `RBREW_WRITE_TRACK=0`.
 
@@ -120,6 +123,7 @@ Its **VR** page holds the headset options. They apply at once and are kept in `v
 | Square view | `square_view` | `RBREW_VR_SQUARE_VIEW` | on |
 | Spatial upscaling | `upscale` | `RBREW_VR_UPSCALE` | on |
 | Smooth jagged edges | `antialias` | `RBREW_VR_ANTIALIAS` | on |
+| Texture filtering (minimum anisotropy 1/2/4/8/16) | `anisotropy` | `RBREW_VR_ANISOTROPY` | 1 (as the game asks); 4x costs about 3–5% |
 | Your eye height | `user_eye` | `RBREW_VR_USER_EYE` | 1.6 m |
 | Snap turn (0 = smooth) / smooth speed | `snap_turn` / `smooth_turn` | `RBREW_VR_SNAP_TURN` / `RBREW_VR_SMOOTH_TURN` | 30° / 120°/s |
 | Lean distance | `lean` | `RBREW_VR_LEAN` | 0.4 m |

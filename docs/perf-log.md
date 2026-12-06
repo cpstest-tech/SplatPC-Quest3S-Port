@@ -87,3 +87,111 @@ Tra 90 e 120 Hz la differenza è nel rumore. Lo stesso gioco a 120 Hz viene ripr
 **Perché.** Il profilo dopo l'esp. 2 mostrava l'8,2% del thread di render in `wait_serial` dentro `flush_streamouts`.
 **Risultato.** 41,42 / 41,43 / 40,96 FPS (media 41,3, contro 41,9). Nessun guadagno: la submit in più costa quanto l'attesa risparmiata, perché ogni submit aspetta che il thread recorder svuoti il suo ring (8,7% del thread di render). Mai committato.
 
+### 5. Submit asincrono sul thread recorder — **TENUTO** (`8f6ba7c`)
+
+**Cosa.** Reset, begin, end e `vkQueueSubmit2` dei command buffer diventano pacchetti del ring del thread recorder, invece di far aspettare al thread di render che il recorder svuoti il ring a ogni submit. Il mutex della coda conosce il suo proprietario: quando il thread di render lo tiene ed è fermo ad aspettare il recorder (presentazione XR, menu ImGui), il recorder fa il submit per lui, evitando il deadlock trovato alla prima prova. Prima di rilasciare un'immagine allo swapchain OpenXR il ring viene svuotato. Attivo di default su Android, `RBREW_ASYNC_SUBMIT=0/1`.
+**Perché.** Il profilo dopo l'esp. 2 (simboli dalla libreria non strippata) mostrava l'8,7% del thread di render in `record::drain()` dentro `vkEndCommandBuffer`.
+
+| Stessa build | FPS (run) | Media | P95 | 1% low | Stale/s |
+|---|---|---|---|---|---|
+| `RBREW_ASYNC_SUBMIT=0` | 41,89 / 41,79 | 41,8 | 29,3 | 28,0 | 5,0 |
+| `RBREW_ASYNC_SUBMIT=1` | 42,96 / 43,12 / 43,72 | **43,3** | **28,6** | 28,7 | **1,9** |
+| Sessione da 5 minuti (default) | 43,52 | 43,5 | 28,4 | 29,0 | 1,8 |
+
++3,4% di FPS e frame stale del compositor -60%. Test nativi sul Quest: `native_queue`, `native_timing`, `native_uploads`, `native_textures`, `native_queries`, `native_frame_overlap`, `efficiency_queue/shader/cache_io`, `native_write_tracker`, `native_vr_body` e `native_display_resolution` passano. `gambit_shader_tests` non compila per Android già prima di questo branch: `std::jthread` manca nella libc++ dell'NDK.
+
+### Metodo accelerato da qui in poi
+
+Da qui ogni configurazione fa 2 run da 40 s, dopo 20 s di warm-up, invece di 3 da 60 s. Le varianti attivabili da variabile d'ambiente si misurano in serie sulla stessa build, con un run di controllo nella stessa serie.
+
+### Incidente di misura (corretto)
+
+Il primo batch di varianti d'ambiente è stato falsato: il gioco salva in `settings.ini` l'override `RBREW_RENDER_RESOLUTION`. Dopo la prova a 540p, tutti i run successivi (no-upscale, no-AA, clock sustained) giravano a 540p e sembravano dare +5%. Quei numeri sono stati buttati. La tua impostazione è tornata a `720p` e `quest-bench.sh` ora salva e ripristina `settings.ini` e `vr.ini` dopo ogni run (`9837de1`). Tutti i numeri qui sotto vengono dal batch rifatto a 720p.
+
+### Batch varianti (stessa build, 720p, 2 run da 40 s ciascuna)
+
+Controllo: 44,81 / 43,56 a inizio batch e 43,67 / 44,00 a fine batch, media **44,0 FPS**, P95 28,2 ms, GPU 0,64, CPU 0,81. Inizio e fine coincidono: niente deriva termica (38–39 °C).
+
+| # | Variante | FPS (run) | Media | Δ | P95 | GPU | Verdetto |
+|---|---|---|---|---|---|---|---|
+| 6 | Upscaling spaziale off (`RBREW_VR_UPSCALE=0`) | 44,21 / 45,03 | 44,6 | +1% | 27,8 | 0,64 | Nel rumore: l'upscaling costa ~0. **Resta acceso** |
+| 7 | Smussatura bordi off (`RBREW_VR_ANTIALIAS=0`) | 43,93 / 44,36 | 44,1 | 0% | 27,7 | 0,64 | Costo ~0. **Resta acceso** |
+| 8 | Clock sustained invece di boost | 43,49 / 44,13 | 43,8 | −0,5% | 28,1 | 0,65 | Nessuna differenza misurabile in 40 s. Boost resta (sessioni lunghe da verificare) |
+| 9 | Fast-path rebind texture anche con stream-out in sospeso (se non si sovrappongono) | off: 43,29 / 44,42 | 43,9 vs 44,0 | <1% | — | — | **SCARTATO**: nel rumore, codice tolto |
+| 10 | Risoluzione 540p (720×720) | 46,45 / 46,14 | 46,3 | +5% | 26,6 | 0,60 | Il gioco è limitato dalla CPU, abbassare dà poco. Lascio 720p |
+| 10 | Risoluzione 1080p (1440×1440) | 37,61 / 39,01 | 38,3 | −13% | 31,4 | 0,72 | Più nitido ma costa 13%. Disponibile nel menu, non default |
+| 11 | Anisotropico minimo 4x | 42,08 / 41,71 | 41,9 | −5% | 28,8 | 0,67 | **TENUTO come opzione spenta** (`0ea9ddc`) |
+| 11 | Anisotropico minimo 16x | 43,72 / 42,18 | 43,0 | −2% | 28,7 | 0,66 | Costo 2–5% (4x e 16x si sovrappongono nel rumore) |
+| 12 | Codice generato a `-O2` invece di `-O3` | 43,21 / 43,75 | 43,5 | −1% | 28,4 | 0,64 | **SCARTATO**: nessun guadagno, 1% low peggiore (25,6 vs 27) |
+
+Note:
+- **Anisotropico.** Nel menu VR: *Texture filtering (anisotropic)*, Game default / 2x / 4x / 8x / 16x. Si applica subito e vale solo per i campionatori lineari con mipmap. Il gioco chiede di solito 1x, quindi il pavimento della piazza e i muri visti di sbieco sono sfocati. Raccomando di provare 4x nel visore e di tenerlo se la nitidezza vale il ~5%.
+- **Risoluzione per occhio.** C'è davvero margine GPU (0,64 a 545 MHz), ma più pixel non danno più FPS: il limite è la CPU (thread di render e di gioco). A 1080p la GPU sale a 0,72 e il gioco scende del 13%, perché anche il thread di render paga per target più grandi (copie, resolve).
+- **MSAA 4x.** Non provato e non provabile in modo sicuro in questa sessione. Il gioco disegna su render target GX2 emulati che poi rilegge come texture (copie EFB, post-processing, profondità convertita in colore). Un MSAA vero richiede target multisample, resolve a ogni copia e shader che campionano MSAA. È un cambio architetturale del renderer, non un flag. Su Adreno il costo GPU sarebbe basso, ma il rischio di rompere inchiostro e post-processing è alto. La smussatura del compositor (esp. 7) è già attiva e gratis.
+- **Multiview / stereo.** Non applicabile: il port mostra la stessa immagine ai due occhi (rendering mono). Il multiview serve solo se c'è uno stereo vero da rendere.
+- **Foveated rendering fisso.** Non applicato: la GPU non è il collo di bottiglia (64%), quindi la foveazione non darebbe FPS. Servirebbe solo per alzare la risoluzione allo stesso costo, e l'esp. 10 mostra che il costo di 1080p è soprattutto CPU.
+
+### 13. ThinLTO sul solo runtime (renderer, OS HLE) — **SCARTATO**
+
+`-flto=thin` su `gambit_runtime` e al link, con il codice generato escluso (in passato faceva fallire `lld`). Build 322 s. Risultato 43,58 / 42,91 (media 43,2) contro il controllo 44,50 / 44,80 (media 44,7): −3%. Mai committato. **PGO non provato**: servirebbe una build strumentata del gioco sul visore, la raccolta del profilo e la ricompilazione dei ~450 MB di C++ generato. Il costo in tempo è alto e, visto che `-O2`, `-O3` e ThinLTO danno risultati entro il ±3%, il guadagno atteso è piccolo.
+
+### 14. Stutter da compilazione shader: cache e warm-up — **misura, nessun cambio**
+
+Primi 45 s dal lancio (titolo, poi piazza), dal CSV del gioco:
+
+| Stato | Compilazioni | Attesa shader | Frame >50 ms | Frame >100 ms | Frame peggiore |
+|---|---|---|---|---|---|
+| Cache calda (la tua, `files/vulkan_cache`) | 0 | 0 ms | 8 | 2 | 207 ms |
+| Cache vuota (cartella nuova, `RBREW_VK_CACHE_DIR`) | 537 | 33.030 ms | 14 | 9 | **29.266 ms** |
+| Secondo avvio sulla stessa cache | 29 | 2.159 ms | 14 | 11 | 670 ms |
+| Cache calda, warm-up off (`RBREW_SHADER_WARMUP=0`) | 0 | 682 ms | 7 | 3 | 866 ms |
+
+- La cache persistente delle pipeline e il warm-up esistono già e funzionano: a cache calda zero compilazioni. Il warm-up toglie anche le attese residue (frame peggiore da 866 a 207 ms), quindi resta acceso.
+- **Problema aperto:** il primo avvio a cache vuota blocca un frame per 29 s. Inoltre dopo un avvio a freddo chiuso con force-stop restano 29 compilazioni: `pipelines.bin` viene salvato solo dopo 10 s senza nuove pipeline (`autosave_loop`), quindi un'uscita durante una raffica di compilazioni perde il lavoro. Possibili rimedi, non fatti in questa sessione: salvare anche su `onPause` dell'Activity e spostare le compilazioni del primo avvio fuori dal frame (già asincrone per i draw ricorrenti, sincrone per quelli nuovi). Non c'era tempo di farlo e misurarlo bene.
+
+### Codice: pulizia (`078b648`)
+
+- I 2.042 warning `-Wparentheses-equality` vengono dal C++ generato: l'emitter scrive `if ((a == b))`. Sono innocui e sono stati silenziati sul solo target generato. La build ora ha **0 warning**, contro 2.048.
+- I 4 warning residui (`-Wexceptions`, `-Wswitch`) erano nel decompilatore Cemu di terze parti, che resta com'è. Nel nostro codice non c'erano warning con i flag del progetto.
+- Una passata con `-Wunused*` sul nostro codice ha trovato 4 simboli del renderer senza riferimenti, ora rimossi. Altri ~200 avvisi sono variabili usate solo nei log (compilati via nell'APK) o implementazioni HLE di API Wii U che Splatoon non importa: lasciati, toglierli non cambia niente e rompe le build diagnostiche.
+- `rbrew_call_indirect_mem` (1,4–2,4% del thread di gioco) è già una lookup diretta in tabella. Il costo è il salto indiretto in sé: qui non c'è niente da guadagnare.
+
+### Scoperta sul benchmark: titolo invece della piazza giocabile
+
+Gli screenshot hanno mostrato che lo script con A restava sulla **schermata del titolo** ("Press ZL + ZR"). Il titolo mostra la piazza in 3D con un volo di camera (~3.300 draw, stessi stream-out), ma non è il gioco in prima persona. Tutti gli esperimenti 1–14 sono stati misurati lì: il confronto tra le varianti resta valido, perché la scena è la stessa per tutte. Lo script ora preme ZL+ZR e riconosce la piazza giocabile da più di 4.500 draw per frame. Qui sotto il confronto finale rifatto nella piazza vera: personaggio fermo allo spawn, visuale in prima persona che segue il visore sulla scrivania, **~6.200 draw per frame**.
+
+## Risultato finale — piazza giocabile, prima persona, 720p, 120 Hz
+
+Baseline = APK ricompilato dal commit di partenza `7e29056`. Finale = questo branch. Stessa scena, 3 run da 40 s ciascuna.
+
+| | FPS (run) | Media FPS | P95 | 1% low | Hitch >50 ms / 40 s | Stale/s | GPU | CPU |
+|---|---|---|---|---|---|---|---|---|
+| Baseline `7e29056` | 21,41 / 21,64 / 21,52 | 21,5 | 52,3 ms | 15,7 | ~97 | 1,3 | 0,50 | 0,60 |
+| **Finale** | 28,75 / 29,49 / 28,43 | **28,9 (+34%)** | **41,1 ms** | **20,0** | **~3,7 (−96%)** | 0,7 | 0,64 | 0,77 |
+| Finale + anisotropico 4x | 27,91 / 28,05 | 28,0 (−3%) | 43,0 ms | 16,9 | ~12 | 0,6 | 0,65 | 0,78 |
+
+Sul titolo-piazza (esp. 1–14): baseline 33,1 FPS, finale 44,0 FPS (+33%).
+
+Screenshot (dump del frame del gioco, 960×960, titolo-piazza, stessa inquadratura): `docs/screenshots/plaza-aniso-off.png`, `docs/screenshots/plaza-aniso-16x.png` e il confronto `docs/screenshots/plaza-aniso-compare.png` (sopra: gioco, sotto: 16x). Il 3,2% dei pixel cambia oltre una soglia del 3%: soprattutto i pannelli e il pavimento in lontananza, che diventano più nitidi.
+
+## Riassunto
+
+**Miglioramenti in ordine di impatto**
+1. Submit ogni 300 draw su Android (esp. 2): +23%. La GPU lavora mentre la CPU registra.
+2. Submit asincrono sul thread recorder (esp. 5): +3,4% e frame stale del compositor −60%.
+3. Pubblicazione degli stream-out legata alla sola submission degli export (esp. 1): +3%. È ciò che permette alle altre due di funzionare.
+4. Opzione anisotropico nel menu VR, spenta di default: nitidezza in cambio del 3–5%.
+5. Build senza warning e un po' di codice morto in meno. Nessun effetto sulle prestazioni, per costruzione.
+
+**Cosa non ha funzionato:** frame overlap con stream-out, submit anticipato degli export, fast-path texture con stream-out, `-O2`, ThinLTO del runtime. Erano tutti nel rumore o peggiori.
+
+**Cosa non vale la pena toccare (ora):**
+- Risoluzione, upscaling, smussatura e foveazione: la GPU non è il limite, quindi abbassarli rende poco e l'upscaling e la smussatura sono già gratis.
+- Refresh 90 contro 120 Hz: nessuna differenza misurabile.
+- Dispatch indiretto: già ottimale.
+- MSAA: troppo invasivo per il guadagno visivo, vedi sopra.
+- Multiview: c'è un solo punto di vista.
+
+Il collo di bottiglia ora è la CPU: il thread di render (traduzione dei draw in `issue_draw_program` e `build_stage`) e il thread di gioco. Il prossimo grande passo sarebbe ridurre il lavoro per draw del renderer, non la GPU.
+
+**Da verificare indossando il visore:** la sensazione dei frame stale (ora 0,7/s nella piazza vera), l'anisotropico 4x e la sessione lunga per la temperatura.
