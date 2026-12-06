@@ -21,6 +21,7 @@ struct Options {
     bool square_view = true; // use the render budget for the field of view covered by the headset
     bool upscale = true;
     bool antialias = true;
+    int anisotropy = 1;        // minimum texture anisotropy: 1 (as the game asks), 2, 4, 8 or 16
     float user_eye = 1.6f;     // the player's standing eye height (metres): sets the world scale
     float eye_units = 0.0f;    // the character's eye height in game units, 0 = from the game camera's focus
     float squid_ratio = 0.35f; // squid eye height, as a share of the character's
@@ -56,6 +57,7 @@ template <class Visit> void each_option(Options& o, Visit&& visit) {
     visit("square_view", "RBREW_VR_SQUARE_VIEW", o.square_view);
     visit("upscale", "RBREW_VR_UPSCALE", o.upscale);
     visit("antialias", "RBREW_VR_ANTIALIAS", o.antialias);
+    visit("anisotropy", "RBREW_VR_ANISOTROPY", o.anisotropy);
     visit("user_eye", "RBREW_VR_USER_EYE", o.user_eye);
     visit("eye_units", "RBREW_VR_EYE_UNITS", o.eye_units);
     visit("squid_eye", "RBREW_VR_SQUID_EYE", o.squid_ratio);
@@ -97,6 +99,7 @@ inline void normalize(Options& o) {
     o.user_eye = std::max(o.user_eye, 0.8f);
     o.aim_gain = std::clamp(o.aim_gain, 0.1f, 1.0f);
     o.refresh = std::clamp(o.refresh, 60, 120);
+    o.anisotropy = o.anisotropy >= 16 ? 16 : o.anisotropy >= 8 ? 8 : o.anisotropy >= 4 ? 4 : o.anisotropy >= 2 ? 2 : 1;
     o.screen_width = std::clamp(o.screen_width, 0.5f, 10.0f);
     o.screen_distance = std::clamp(o.screen_distance, 0.5f, 10.0f);
 }

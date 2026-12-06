@@ -1150,6 +1150,13 @@ void build_vr_page() {
         dirty |= ImGui::Checkbox("Spatial upscaling (up to 1.5x)", &o.upscale);
         dirty |= ImGui::Checkbox("Smooth jagged edges", &o.antialias);
         ImGui::SetItemTooltip("Softens edges during upscaling and enables smoothing on supported headsets.");
+        static const char* const kAnisotropy[] = {"Game default", "2x", "4x", "8x", "16x"};
+        int level = o.anisotropy >= 16 ? 4 : o.anisotropy >= 8 ? 3 : o.anisotropy >= 4 ? 2 : o.anisotropy >= 2 ? 1 : 0;
+        if (ImGui::Combo("Texture filtering (anisotropic)", &level, kAnisotropy, 5)) {
+            o.anisotropy = level ? 1 << level : 1;
+            dirty = true;
+        }
+        ImGui::SetItemTooltip("Sharper ground and walls at grazing angles; costs GPU time.");
     }
     auto settings = rs::get();
     int resolution = settings.resolution;

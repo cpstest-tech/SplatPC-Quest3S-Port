@@ -138,6 +138,8 @@ inline std::atomic<bool> g_plaza_60fps{true};
 inline std::atomic<bool> g_fps120{false}; // 120 or 180: in-between frames
 inline std::atomic<bool> g_fps180{false}; // 180: two in-between frames per step
 inline std::atomic<bool> g_fps30{false};  // 30: two steps per drawn frame
+// Mipmapped linear samplers filter at least this anisotropically (1 = as the game asks).
+inline std::atomic<int> g_min_anisotropy{1};
 inline std::atomic<bool> g_gsync{false};
 inline std::atomic<bool> g_rumble{false};
 inline std::atomic<bool> g_gyro{true};

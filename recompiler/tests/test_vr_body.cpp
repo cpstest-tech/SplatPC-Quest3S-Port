@@ -336,6 +336,7 @@ static void options() {
     o.square_view = true;
     o.upscale = false;
     o.antialias = false;
+    o.anisotropy = 8;
     o.body.weapon = WeaponClass::Charger;
     o.body.left_handed = true;
     o.refresh = 90;
@@ -346,6 +347,10 @@ static void options() {
     check(back.fovy == 100 && back.square_view && back.body.weapon == WeaponClass::Charger, "vr.ini round trip");
     check(!back.upscale, "spatial upscaling preference round trips");
     check(!back.antialias, "edge smoothing preference round trips");
+    check(back.anisotropy == 8, "texture filtering preference round trips");
+    Options rounded;
+    decode("anisotropy=5\n", rounded);
+    check(rounded.anisotropy == 4, "anisotropy rounds down to a supported ratio");
     check(back.body.left_handed && back.refresh == 90 && !back.boost && back.theater, "vr.ini round trip (flags)");
 
     Options odd;

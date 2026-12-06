@@ -1,5 +1,6 @@
 // vr_first_person.cpp - first-person VR: tracking in, game aim and view out (vr_first_person.h).
 #include "vr_first_person.h"
+#include "../runtime/port_settings.h"
 #include "gx2_guest_memory.h"
 #include "vr_game_probe.h"
 #include "../os/gx2/vk/gx2_xr.h"
@@ -65,6 +66,8 @@ State& state() {
             decode(text, created->options);
         }
         apply_environment(created->options);
+        normalize(created->options);
+        rbrew_settings::g_min_anisotropy.store(created->options.anisotropy, std::memory_order_relaxed);
         return created;
     }();
     return s;
@@ -99,6 +102,7 @@ void set_options(const Options& options, bool save) {
         std::lock_guard lock(s.options_lock);
         s.options = normalized;
     }
+    rbrew_settings::g_min_anisotropy.store(normalized.anisotropy, std::memory_order_relaxed);
     s.generation.fetch_add(1, std::memory_order_release);
     if (!save) return;
     if (std::FILE* file = std::fopen(kOptionsFile, "wb")) {

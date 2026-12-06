@@ -1523,9 +1523,13 @@ static void apply_native_sampler(unsigned sampler) {
     p.min_lod = float(w1 & 1023) / 64.0f;
     p.max_lod = float((w1 >> 10) & 1023) / 64.0f;
     p.lod_bias = float(int32_t(w1) >> 20) / 64.0f;
-    p.anisotropy = S.sampler_max_anisotropy > 1
-                       ? std::min(S.sampler_max_anisotropy, float(1u << std::min((w0 >> 19) & 7, 4u)))
-                       : 1.0f;
+    // The game's ratio, raised to the player's minimum for mipmapped linear filtering.
+    const float guest_ratio = float(1u << std::min((w0 >> 19) & 7, 4u));
+    const float wanted =
+        mip != 0 && linear_min
+            ? std::max(guest_ratio, float(rbrew_settings::g_min_anisotropy.load(std::memory_order_relaxed)))
+            : guest_ratio;
+    p.anisotropy = S.sampler_max_anisotropy > 1 ? std::min(S.sampler_max_anisotropy, wanted) : 1.0f;
     p.border = {};
     switch ((w0 >> 22) & 3) {
     case 1: p.border[3] = 1; break;
