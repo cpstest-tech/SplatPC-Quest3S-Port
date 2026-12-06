@@ -18,6 +18,12 @@ bool gx2_render_vk_read_stencil(const uint8_t* descriptor, uint8_t* mem, std::ve
 bool gx2_render_vk_sampler_params(uint32_t unit, uint32_t* wrap_s, uint32_t* min_filter, uint32_t* compare);
 // Live counters of the Vulkan device layer.
 uint64_t gx2_render_vk_submissions();
+// Stream-out exports and their publication to guest memory (each publication waits for the GPU).
+struct Gx2StreamOutStats {
+    uint64_t exports = 0, flushes = 0, finish_flushes = 0, flushes_submitted = 0;
+    uint64_t frames = 0, export_draw_sum = 0, frame_draw_sum = 0; // draw index of a frame's first export
+};
+Gx2StreamOutStats gx2_render_vk_streamout_stats();
 uint64_t gx2_render_vk_shader_compiles();
 double gx2_render_vk_shader_wait_ms();
 uint64_t gx2_render_vk_validation_errors();

@@ -29,6 +29,7 @@
 #include <type_traits>
 #if defined(__ANDROID__)
 #include "../gx2_display_list.h"
+#include "../gx2_render_vk_debug.h"
 #include <SDL_syswm.h>
 #include <android/log.h>
 #include <android/native_window.h>
@@ -565,12 +566,16 @@ void report_android_present_timing() {
     static uint64_t last_barriers = 0, last_folded = 0, last_flushed = 0, last_faults = 0;
     const auto tracker = rbrew_write_tracker_stats();
     const auto dl = gx2_dl_maintenance_counts();
+    static Gx2StreamOutStats last_xfb;
+    const auto xfb = gx2_render_vk_streamout_stats();
     const double frames = double(std::max<size_t>(count, 1));
     __android_log_print(ANDROID_LOG_DEBUG, tag,
                         "submit %.1f FPS p95 %.2f ms p99 %.2f ms rebuilds %llu | game %.1f FPS p95 %.2f ms "
                         "p99 %.2f ms present wait %.2f ms vsync wait %.2f ms | per frame: barriers %.1f "
                         "clears folded %.1f flushed %.1f write faults %.1f | hot pages %llu | "
-                        "dl res %llu MB sweeps %llu inc %llu freed %llu evict %llu restores %llu",
+                        "dl res %llu MB sweeps %llu inc %llu freed %llu evict %llu restores %llu | "
+                        "stream-out exports %.1f publishes %.1f at DrawDone %.1f (exports already submitted %.1f) "
+                        "first at draw %.0f of %.0f",
                         count / seconds, intervals[(count - 1) * 95 / 100], intervals[(count - 1) * 99 / 100],
                         static_cast<unsigned long long>(s_swapchain_generation - generation), game.avg_fps,
                         game.p95_frame_time_ms, game.p99_frame_time_ms, game.present_wait_ms, game.vsync_wait_ms,
@@ -579,7 +584,15 @@ void report_android_present_timing() {
                         static_cast<unsigned long long>(tracker.hot_pages),
                         static_cast<unsigned long long>(dl[8] >> 20), static_cast<unsigned long long>(dl[4]),
                         static_cast<unsigned long long>(dl[7]), static_cast<unsigned long long>(dl[5]),
-                        static_cast<unsigned long long>(dl[0]), static_cast<unsigned long long>(dl[1]));
+                        static_cast<unsigned long long>(dl[0]), static_cast<unsigned long long>(dl[1]),
+                        (xfb.exports - last_xfb.exports) / frames, (xfb.flushes - last_xfb.flushes) / frames,
+                        (xfb.finish_flushes - last_xfb.finish_flushes) / frames,
+                        (xfb.flushes_submitted - last_xfb.flushes_submitted) / frames,
+                        double(xfb.export_draw_sum - last_xfb.export_draw_sum) /
+                            double(std::max<uint64_t>(xfb.frames - last_xfb.frames, 1)),
+                        double(xfb.frame_draw_sum - last_xfb.frame_draw_sum) /
+                            double(std::max<uint64_t>(xfb.frames - last_xfb.frames, 1)));
+    last_xfb = xfb;
     last_barriers = s_barriers;
     last_folded = s_clears_folded;
     last_flushed = s_clears_flushed;
