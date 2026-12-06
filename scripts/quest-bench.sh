@@ -2,7 +2,7 @@
 # Unattended plaza benchmark on the Quest: no need to wear the headset.
 #
 # Keeps the headset awake (proximity override), starts the installed app with
-# an input script that presses ZL+ZR at the title and A through its dialogs,
+# an input script that presses ZL+ZR at the title (the manifest skips the news),
 # waits until the playable plaza draws (more than 4500 draws per frame: the
 # title's plaza fly-by draws about 3300), waits WARMUP seconds, then measures
 # MEASURE seconds from the guest frame CSV and the VrApi/SplatPCPerf logs.
@@ -11,6 +11,7 @@
 #
 #   scripts/quest-bench.sh <name> ["RBREW_X=1;RBREW_Y=2"]
 #   RUNS=3 WARMUP=30 MEASURE=60 scripts/quest-bench.sh baseline
+#   PROFILE=1 scripts/quest-bench.sh turn "RBREW_VR_TEST_TURN=180"   # also simpleperf + spike report
 set -euo pipefail
 
 name=${1:?usage: $0 <name> [env]}
@@ -29,12 +30,10 @@ mkdir -p "$out"
 
 script=$out/title-to-plaza.txt
 {
-    echo "# frame buttons lx ly rx ry touched x y: ZL+ZR at the title, then A through dialogs"
+    echo "# frame buttons lx ly rx ry touched x y: ZL+ZR at the title (the news are skipped)"
     for ((f = 240; f < 1500; f += 90)); do
         echo "$f c0 0 0 0 0 0 0 0"
         echo "$((f + 10)) 0 0 0 0 0 0 0 0"
-        echo "$((f + 45)) 8000 0 0 0 0 0 0 0"
-        echo "$((f + 53)) 0 0 0 0 0 0 0 0"
     done
 } > "$script"
 "${adb[@]}" push "$script" /data/local/tmp/title-to-plaza.txt > /dev/null
@@ -85,7 +84,12 @@ for ((run = 1; run <= runs; run++)); do
     sleep "$warmup"
     from=$(csv_rows)
     "${adb[@]}" logcat -c
+    if [[ ${PROFILE:-0} == 1 ]]; then
+        "${adb[@]}" shell simpleperf record --app "$package" -e cpu-clock -f 1000 --clockid monotonic \
+            --call-graph fp --duration "$measure" -o /data/local/tmp/bench.data > "$tag.simpleperf.log" 2>&1 &
+    fi
     sleep "$measure"
+    wait
     "${adb[@]}" logcat -d -s VrApi:I SplatPCPerf:D > "$tag.log"
     "${adb[@]}" exec-out run-as "$package" cat files/bench.csv > "$tag.csv"
     "${adb[@]}" shell dumpsys thermalservice | grep -E "Thermal Status|mType=[0-3]," > "$tag.thermal" || true
@@ -93,4 +97,11 @@ for ((run = 1; run <= runs; run++)); do
     restore_ini
     python3 "$repo/scripts/quest-bench-summary.py" "$tag.csv" "$tag.log" --from-row "$from" \
         --scene "$plaza_scene" --boot "$boot" --name "$name run $run" | tee "$tag.txt"
+    if [[ ${PROFILE:-0} == 1 ]]; then
+        "${adb[@]}" pull /data/local/tmp/bench.data "$tag.data" > /dev/null
+        simpleperf=${SIMPLEPERF:-$HOME/Android/Sdk/ndk/28.2.13676358/simpleperf/bin/linux/x86_64/simpleperf}
+        "$simpleperf" report-sample -i "$tag.data" --show-callchain --symdir "$repo/build/quest/game-runtime" \
+            > "$tag.samples.txt" 2> /dev/null
+        python3 "$repo/scripts/quest-spike-report.py" "$tag.csv" "$tag.samples.txt" | tee "$tag.spikes.txt"
+    fi
 done

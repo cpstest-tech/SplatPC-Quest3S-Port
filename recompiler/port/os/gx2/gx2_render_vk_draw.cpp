@@ -3792,6 +3792,7 @@ struct VertexBindings {
 
 void flush_streamouts(uint8_t* mem);
 void flush_streamouts_for_draw(uint8_t* mem);
+bool streamout_pending_overlaps(uint32_t address, uint64_t size);
 
 // gx2_setup_vertex_attribs: fetch attributes -> one binding per location.
 void setup_vertex_attribs(uint8_t* mem, Program& prog, VertexBindings& out) {
@@ -5036,7 +5037,11 @@ struct StreamOutBatch {
     gx2vk::Buffer pool_data[kMaxBatch][4];
     gx2vk::Buffer pool_counter[kMaxBatch][4];
 };
-static StreamOutBatch s_streamout_batch;
+// The frame's exports; with deferred publication (streamouts_deferred) the previous frame's wait in
+// s_streamout_previous until the next GX2DrawDone or a draw that reads them.
+static StreamOutBatch s_streamout_storage[2];
+static StreamOutBatch* s_streamout_batch = &s_streamout_storage[0];
+static StreamOutBatch* s_streamout_previous = &s_streamout_storage[1];
 static uint8_t* s_last_mem = nullptr;
 // Statistics for the SplatPCPerf log (render thread, read racily).
 static Gx2StreamOutStats s_streamout_stats;
@@ -5074,7 +5079,7 @@ struct GuestStreamOut {
             RBREW_LOG_INFO("gx2", "stream-out shader uses a disabled output buffer\n");
             return false;
         }
-        if (s_streamout_batch.pending_count >= StreamOutBatch::kMaxBatch) {
+        if (s_streamout_batch->pending_count >= StreamOutBatch::kMaxBatch) {
             flush_streamouts(mem);
         }
         uint64_t assembled = vertices;
@@ -5090,7 +5095,7 @@ struct GuestStreamOut {
             s_streamout_limits_valid = true;
         }
         const auto& tf = s_streamout_limits;
-        const size_t batch_idx = s_streamout_batch.pending_count;
+        const size_t batch_idx = s_streamout_batch->pending_count;
         for (unsigned i = 0; i < 4; ++i) {
             if (!(mask & (1u << i))) continue;
             count = i + 1;
@@ -5111,8 +5116,8 @@ struct GuestStreamOut {
                 RBREW_LOG_ERROR("gx2", "stream-out exceeds native device limits\n");
                 return false;
             }
-            auto& b_data = s_streamout_batch.pool_data[batch_idx][i];
-            auto& b_ctr = s_streamout_batch.pool_counter[batch_idx][i];
+            auto& b_data = s_streamout_batch->pool_data[batch_idx][i];
+            auto& b_ctr = s_streamout_batch->pool_counter[batch_idx][i];
             if (b_data.size < capacity) {
                 gx2vk::destroy_buffer(b_data);
                 b_data = gx2vk::create_buffer(capacity, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT,
@@ -5170,7 +5175,7 @@ struct GuestStreamOut {
 
         ++s_streamout_stats.exports;
         if (s_first_export_draw == UINT64_MAX) s_first_export_draw = g_gx2_gpu_draws.load(std::memory_order_relaxed);
-        auto& entry = s_streamout_batch.entries[s_streamout_batch.pending_count++];
+        auto& entry = s_streamout_batch->entries[s_streamout_batch->pending_count++];
         g_gx2_has_pending_streamouts = true;
         for (unsigned i = 0; i < 4; ++i) entry.expected[i] = S.regs[0xA2B7 + i * 4];
         entry.mask = mask;
@@ -5185,7 +5190,7 @@ struct GuestStreamOut {
             entry.offsets[i] = offsets[i];
         }
 
-        if (trace || s_streamout_batch.pending_count >= StreamOutBatch::kMaxBatch) {
+        if (trace || s_streamout_batch->pending_count >= StreamOutBatch::kMaxBatch) {
             flush_streamouts(mem);
             if (trace) {
                 uint64_t passed = 0;
@@ -5198,22 +5203,19 @@ struct GuestStreamOut {
     }
 };
 
-void flush_streamouts(uint8_t* mem) {
-    if (!s_streamout_batch.pending_count) return;
-    if (!mem) mem = s_last_mem;
-    if (!mem) return;
+void publish_streamouts(StreamOutBatch& batch, uint8_t* mem) {
+    if (!batch.pending_count) return;
     ++s_streamout_stats.flushes;
     {
         // Only the submissions that recorded the exports must complete.
         uint64_t last_export = 0;
-        for (size_t b = 0; b < s_streamout_batch.pending_count; ++b)
-            last_export = std::max(last_export, s_streamout_batch.entries[b].serial);
+        for (size_t b = 0; b < batch.pending_count; ++b) last_export = std::max(last_export, batch.entries[b].serial);
         if (last_export < gx2vk::recording_serial()) ++s_streamout_stats.flushes_submitted;
         Gx2PerfScope wait_scope(kPerfSubmitWait);
         if (!gx2vk::wait_serial(last_export)) return;
     }
-    for (size_t b = 0; b < s_streamout_batch.pending_count; ++b) {
-        auto& entry = s_streamout_batch.entries[b];
+    for (size_t b = 0; b < batch.pending_count; ++b) {
+        auto& entry = batch.entries[b];
         for (unsigned i = 0; i < entry.count; ++i)
             if (entry.mask & (1u << i)) {
                 if (!gx2vk::invalidate_mapped(entry.counter[i].memory) ||
@@ -5257,8 +5259,29 @@ void flush_streamouts(uint8_t* mem) {
                 if (S.regs[0xA2B7 + i * 4] == entry.expected[i]) S.regs[0xA2B7 + i * 4] = written;
             }
     }
-    s_streamout_batch.pending_count = 0;
-    g_gx2_has_pending_streamouts = false;
+    batch.pending_count = 0;
+}
+
+// Older exports first: a newer export to the same memory must win.
+void flush_streamouts(uint8_t* mem) {
+    if (!mem) mem = s_last_mem;
+    if (!mem) return;
+    publish_streamouts(*s_streamout_previous, mem);
+    publish_streamouts(*s_streamout_batch, mem);
+    g_gx2_has_pending_streamouts = s_streamout_previous->pending_count || s_streamout_batch->pending_count;
+}
+
+// GX2DrawDone publishes the previous frame's exports, which the GPU has finished by then, instead of
+// waiting for this frame's: the render thread no longer waits for the GPU at every frame end, so CPU and
+// GPU overlap. Gambit double-buffers its per-frame exports (lighting read from a 3D texture per object)
+// and reads them a frame later, so one more frame of latency only delays that lighting by a frame.
+// Draws that read pending exports still publish first. RBREW_XFB_DEFER=0 waits at every DrawDone.
+bool streamouts_deferred() {
+    static const bool deferred = [] {
+        const char* value = std::getenv("RBREW_XFB_DEFER");
+        return !(value && value[0] == '0');
+    }();
+    return deferred;
 }
 
 // Lazy stream-out publication. Copying exports back to guest memory needs a
@@ -5276,24 +5299,26 @@ bool streamouts_lazy() {
     return lazy;
 }
 bool streamout_pending_overlaps(uint32_t address, uint64_t size) {
-    if (!s_streamout_batch.pending_count || !address || !size) return false;
+    if (!g_gx2_has_pending_streamouts || !address || !size) return false;
     const uint64_t begin = address, end = uint64_t(address) + size;
-    for (size_t b = 0; b < s_streamout_batch.pending_count; ++b) {
-        const auto& entry = s_streamout_batch.entries[b];
-        for (unsigned i = 0; i < entry.count; ++i)
-            if (entry.mask & (1u << i)) {
-                const uint64_t out_begin = entry.addresses[i], out_end = uint64_t(entry.addresses[i]) + entry.sizes[i];
-                if (begin < out_end && out_begin < end) return true;
-            }
-    }
+    for (const StreamOutBatch* batch : {s_streamout_previous, s_streamout_batch})
+        for (size_t b = 0; b < batch->pending_count; ++b) {
+            const auto& entry = batch->entries[b];
+            for (unsigned i = 0; i < entry.count; ++i)
+                if (entry.mask & (1u << i)) {
+                    const uint64_t out_begin = entry.addresses[i],
+                                   out_end = uint64_t(entry.addresses[i]) + entry.sizes[i];
+                    if (begin < out_end && out_begin < end) return true;
+                }
+        }
     return false;
 }
 void flush_streamouts_if_overlaps(uint8_t* mem, uint32_t address, uint64_t size) {
-    if (!s_streamout_batch.pending_count) return;
+    if (!g_gx2_has_pending_streamouts) return;
     if (!streamouts_lazy() || streamout_pending_overlaps(address, size)) flush_streamouts(mem);
 }
 void flush_streamouts_for_draw(uint8_t* mem) {
-    if (!s_streamout_batch.pending_count) return;
+    if (!g_gx2_has_pending_streamouts) return;
     bool needed = !streamouts_lazy();
     for (unsigned slot = 0; !needed && slot < 32; ++slot)
         needed = streamout_pending_overlaps(S.attrib[slot].guest_addr, S.attrib[slot].size);
@@ -6315,7 +6340,7 @@ void gx2_render_vk_flush() {
         const char* v = std::getenv("RBREW_STREAMOUT_FLUSH_PUBLISH");
         return v && v[0] == '1';
     }();
-    if (s_streamout_batch.pending_count && (publish || !streamouts_lazy())) flush_streamouts(s_last_mem);
+    if (g_gx2_has_pending_streamouts && (publish || !streamouts_lazy())) flush_streamouts(s_last_mem);
     end_rendering();
     gx2vk::submit(false);
     gx2_render_query_poll();
@@ -6331,9 +6356,9 @@ bool gx2_render_vk_finish() {
     }
     // GX2DrawDone (Gambit calls it at every frame end) waited for the GPU to
     // go idle, and the game with it. Keep at most one previous submission in
-    // flight, so CPU and GPU overlap. Pending stream-out exports are published
-    // first: the guest may read them after GX2DrawDone, and publishing waits
-    // only for the submissions that recorded them.
+    // flight, so CPU and GPU overlap. Stream-out exports are published here:
+    // the previous frame's (streamouts_deferred), or else this frame's, which
+    // waits for the submissions that recorded them.
     // RBREW_DRAWDONE_GPU_WAIT=1 always waits for the GPU (old behaviour).
     static const bool always_wait = [] {
         const char* v = std::getenv("RBREW_DRAWDONE_GPU_WAIT");
@@ -6347,7 +6372,14 @@ bool gx2_render_vk_finish() {
         gx2_render_query_poll();
         return ok;
     }
-    if (s_streamout_batch.pending_count) {
+    if (streamouts_deferred()) {
+        if (s_streamout_previous->pending_count) {
+            ++s_streamout_stats.finish_flushes;
+            publish_streamouts(*s_streamout_previous, s_last_mem);
+        }
+        std::swap(s_streamout_previous, s_streamout_batch);
+        g_gx2_has_pending_streamouts = s_streamout_previous->pending_count != 0;
+    } else if (g_gx2_has_pending_streamouts) {
         ++s_streamout_stats.finish_flushes;
         flush_streamouts(s_last_mem);
     }
@@ -6358,6 +6390,9 @@ bool gx2_render_vk_finish() {
 }
 Gx2StreamOutStats gx2_render_vk_streamout_stats() {
     return s_streamout_stats;
+}
+bool gx2_render_vk_streamouts_deferred() {
+    return streamouts_deferred();
 }
 // Texture uploads read guest storage at bind time (gx2_render_vk.cpp).
 void gx2r_streamout_flush_if_overlaps(uint8_t* mem, uint32_t address, uint64_t size) {
@@ -6717,13 +6752,15 @@ void gx2r::shutdown_draw_state() {
         std::lock_guard lock(s_layout_mutex);
         s_program_layouts.clear();
     }
-    for (size_t b = 0; b < StreamOutBatch::kMaxBatch; ++b) {
-        for (unsigned i = 0; i < 4; ++i) {
-            gx2vk::destroy_buffer(s_streamout_batch.pool_data[b][i]);
-            gx2vk::destroy_buffer(s_streamout_batch.pool_counter[b][i]);
+    for (StreamOutBatch& batch : s_streamout_storage) {
+        for (size_t b = 0; b < StreamOutBatch::kMaxBatch; ++b) {
+            for (unsigned i = 0; i < 4; ++i) {
+                gx2vk::destroy_buffer(batch.pool_data[b][i]);
+                gx2vk::destroy_buffer(batch.pool_counter[b][i]);
+            }
         }
+        batch.pending_count = 0;
     }
-    s_streamout_batch.pending_count = 0;
     g_gx2_has_pending_streamouts = false;
     s_streamout_limits_valid = false;
     for (auto& [key, pipeline] : s_transfer_pipelines)

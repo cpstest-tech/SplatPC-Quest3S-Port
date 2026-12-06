@@ -2045,6 +2045,10 @@ hash = 0x7829017D56100E35
 # The instruction is PowerPC assembly (cmpwi, li, stw, b, ...).
 # Branch targets are absolute guest addresses.
 hash = Undefined
+# News skip: the "is there news to show" check after boot always answers no, so the game goes
+# straight to the plaza (port of the v288 "News Skip" Cemu pack by splatoon1enjoyer, GameBanana 478604).
+0x027F6838 = li r3, 0
+0x027F683C = blr
 
 [globals]
 # Guest addresses the port code needs by name (not covered by a hash).
