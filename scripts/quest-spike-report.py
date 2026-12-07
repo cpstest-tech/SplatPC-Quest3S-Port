@@ -63,6 +63,7 @@ def main():
     parser.add_argument("--top", type=int, default=40)
     parser.add_argument("--caller", type=int, default=0, help="attribute to the n-th caller instead of the leaf")
     parser.add_argument("--inclusive", action="store_true", help="count every function on the call chain")
+    parser.add_argument("--average", action="store_true", help="rank by total time instead of slow-frame excess")
     args = parser.parse_args()
 
     with open(args.csv, newline="") as f:
@@ -102,13 +103,18 @@ def main():
           f"normal frames: {len(frames_seen[False])}, mean {avg(norm_times):.1f} ms")
     print("\nCPU ms per frame by thread:  slow  normal  diff")
     threads = set(thread_ms[True]) | set(thread_ms[False])
-    for t in sorted(threads, key=lambda t: -(thread_ms[True][t] / n_slow - thread_ms[False][t] / n_norm)):
+    order = (lambda t: -(thread_ms[True][t] + thread_ms[False][t])) if args.average else (
+        lambda t: -(thread_ms[True][t] / n_slow - thread_ms[False][t] / n_norm))
+    for t in sorted(threads, key=order):
         a, b = thread_ms[True][t] / n_slow, thread_ms[False][t] / n_norm
         if a > 0.2 or b > 0.2:
             print(f"  {t:<24} {a:7.2f} {b:7.2f} {a - b:+7.2f}")
     print("\nCPU ms per frame by function: slow  normal  diff  thread  function")
     keys = set(per[True]) | set(per[False])
-    ranked = sorted(keys, key=lambda k: -(per[True][k] / n_slow - per[False][k] / n_norm))
+    if args.average:
+        ranked = sorted(keys, key=lambda k: -(per[True][k] + per[False][k]))
+    else:
+        ranked = sorted(keys, key=lambda k: -(per[True][k] / n_slow - per[False][k] / n_norm))
     for k in ranked[: args.top]:
         a, b = per[True][k] / n_slow, per[False][k] / n_norm
         print(f"  {a:7.2f} {b:7.2f} {a - b:+7.2f}  {k[0][:22]:<22} {k[1]}")

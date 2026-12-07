@@ -1664,6 +1664,9 @@ void gx2_dl_record_snapshot(Gx2DescriptorFn fn, const CPUState* cpu, std::span<c
     push_command(std::move(c), cpu->mem, cpu->lr);
 }
 
+// Commands a core's builder keeps room for between lists (5 MB): longer lists give it back.
+constexpr size_t kBuilderCapacity = 32768;
+
 // GX2BeginDisplayListEx(void* buffer, u32 bytes, BOOL profiling) - gx2.rpl 02003d6c
 static void GX2BeginDisplayListEx(CPUState* cpu) {
     const auto core = builder_slot();
@@ -1733,7 +1736,9 @@ static void GX2EndDisplayList(CPUState* cpu) {
     list.active = false;
     list.buffer = list.capacity = 0;
     list.commands.clear();
-    if (list.commands.capacity() > 4096) std::vector<Command>().swap(list.commands); // an unusually long list
+    // The plaza's largest lists hold thousands of commands every frame: dropping the capacity above 4096
+    // made the next one grow again from empty (1.4 ms of reallocation per frame on the game thread).
+    if (list.commands.capacity() > kBuilderCapacity) std::vector<Command>().swap(list.commands);
     const bool tagged = capacity >= 12 && rbrew_memory_accessible(MEM, buffer, 12);
     RegistryLock lock;
     s_guest_mem = MEM;
