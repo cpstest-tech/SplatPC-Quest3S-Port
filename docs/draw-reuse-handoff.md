@@ -93,6 +93,16 @@ Fonti di invalidazione già presenti nel codice, tutte da rispettare:
 
 Dove memorizzare: in una tabella per draw indicizzata da (lista chiamante, indice dell'op nella lista) non funziona, perché le liste sono nuove a ogni frame. Funziona invece una tabella indicizzata dall'**hash dello stato** del passo 0, come le cache direct-mapped di oggi, con verifica completa della chiave in caso di hit.
 
+## Come capire se è cambiato qualcosa, e come verificarlo
+
+Non si ragiona sui casi del gioco, ma sugli **ingredienti** che la traduzione legge: shader, stato della pipeline, memoria dei vertici e degli indici, texture, render target. Se nessuno è cambiato, il risultato è per forza lo stesso. Ogni kit salva, insieme alla traduzione, i **numeri di versione** con cui è stato fatto: generazioni di scrittura della memoria, revisioni dei render target, `s_streamout_publishes`, epoca della cache delle pipeline. Al frame dopo, se i numeri sono gli stessi si usa il kit, altrimenti si rifà.
+
+**Autoverifica** (da scrivere insieme al riutilizzo):
+- **completa**, per i test (`RBREW_DRAW_REUSE_VERIFY=1`): per ogni draw riutilizzato si rifà anche la traduzione completa e si confrontano programma, pipeline, buffer e descriptor. Ogni differenza va nel log con il draw, la scena e l'ingrediente cambiato. Gira con gli script di input automatici (titolo → piazza, piazza in rotazione, Octo Valley, Battle Dojo): nessun bisogno di giocare a mano;
+- **a campione, lasciata nel gioco dell'utente**: controlla ~1 draw riutilizzato su 100 (costo trascurabile) e scrive le differenze in un file in `files/` sul visore (le build release hanno `RBREW_DISABLE_LOGGING`, quindi non va nel log normale), leggibile con `adb exec-out run-as org.rebrewu.splatoon cat files/<nome>`. Così, se mentre gioca vede un glitch, il file dice quale draw e perché.
+
+**Preferenza dell'utente:** un piccolo glitch grafico raro è accettabile in cambio di prestazioni; un calo di prestazioni o i frame lenti ("frame troppo brutti") lo sono meno. Comunque niente glitch frequenti o gravi, e ogni caso noto va registrato.
+
 ## Rischi noti
 
 - **Sono errori subdoli, non crash.** Stanotte una scorciatoia sul bind delle texture legata agli export ha prodotto una fascia sfocata in 2 avvii su 5 (perf-log, esperimento 1b). La sovrapposizione dei frame con stream-out ha mostrato la mappa del GamePad sfocata sopra la piazza in 6 avvii su 36. Ogni versione va verificata su **molti avvii** e in più scene.
