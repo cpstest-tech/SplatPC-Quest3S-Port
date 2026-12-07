@@ -467,17 +467,15 @@ bool use_recording(uint32_t id, Commands& out, std::shared_ptr<const BakedList>&
     }
     recording->last_use = ++s_use_clock;
     recording->flags |= kUsed;
-    out = recording->commands;
+    // Callers replay the baked form when there is one: sharing the commands too only touches a cold reference
+    // count.
+    if (!recording->baked) out = recording->commands;
     baked_out = recording->baked;
     if (s_resident_recordings > kMaxRecordings || s_resident_bytes > kMaxResidentBytes) {
         maybe_sweep();
         evict_old_recordings();
     }
     return true;
-}
-bool use_recording(uint32_t id, Commands& out) {
-    std::shared_ptr<const BakedList> dummy;
-    return use_recording(id, out, dummy);
 }
 
 void evict_old_recordings(bool allow_sweep) {
@@ -1393,7 +1391,6 @@ struct ListCall final : Gx2AsyncWork {
 };
 bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out,
                     std::shared_ptr<const BakedList>& baked_out);
-bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out);
 // GX2CallDisplayList / GX2DirectCallDisplayList, set at registration.
 Gx2CommandFn s_list_call_fns[2] = {};
 
@@ -1447,10 +1444,6 @@ bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out,
     RegistryLock lock;
     if (auto it = s_lists.find(list); it != s_lists.end()) return use_recording(it->second, out, baked_out);
     return false;
-}
-bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out) {
-    std::shared_ptr<const BakedList> dummy;
-    return find_recording(mem, list, size, out, dummy);
 }
 
 // Render thread: lists called by id, thousands per frame in the plaza. An entry keeps its list alive.

@@ -40,6 +40,16 @@ Conseguenza: spostare lavoro tra i thread o sovrapporli non accorcia il frame (e
 | Livello CPU 8 forzato | +2,6% col cavo | manuale, via adb |
 | `quest-awake.sh` (una sola esecuzione) e `quest-bench.sh` con `TOUCH`/`SCENE`/`MIN_DRAWS` | | tenuti |
 
+## Risultati della notte (aggiornati man mano)
+
+| # | Modifica | Piazza | Octo Valley | Esito |
+|---|---|---|---|---|
+| 24 | Codice generato senza controllo `mem != nullptr` | 34,6 → 35,3 FPS, CPU 0,86 → 0,80, meno scatti | **52,0 → 57,5** | tenuto (`cc73a92`) |
+| 25 | Fusione confronto+salto e scritture `cr` morte nel ricompilatore | rumore | −2% | scartato (`archive/recompiler-dead-cr`) |
+| 26 | Paired single float inline | rumore | **57,0 → 59,2** | tenuto (`dcc7eb5`) |
+
+Nota: in piazza il limite è il render thread, quindi i miglioramenti al codice del gioco si vedono soprattutto dove il limite è il thread di gioco (Octo Valley, e presumibilmente le partite con molti oggetti).
+
 ## Piano della notte: il codice generato del gioco
 
 Il thread di gioco esegue Splatoon tradotto da PowerPC a C++. Guardando l'assembly ARM di una funzione calda (`Gambit_fn_02829C54`) si vedono due sprechi:
