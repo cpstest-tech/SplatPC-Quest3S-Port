@@ -14,6 +14,7 @@
 #include "gx2_perf.h"
 #include "gx2_render_vk_debug.h"
 #include "gx2_write_watch.h"
+#include "gx2_draw_prefetch.h"
 #include "gx2_weather.h"
 #include "gx2_vr_hud.h"
 #include "gx2_material_response.h"
@@ -2191,6 +2192,27 @@ void (*s_warm_progress)(double) = nullptr;
 void warm_record_program(uint64_t key, uint32_t rect, uint32_t points);
 void warm_record_masks(uint64_t base, const ExactReads& reads);
 
+// RBREW_DRAW_PREFETCH=<lines>: prefetch the cache entries the next draw read in the previous frame, at most
+// <lines> cache lines each (0: off).
+unsigned draw_prefetch_lines() {
+    static const unsigned lines = [] {
+        const char* v = std::getenv("RBREW_DRAW_PREFETCH");
+        return v ? unsigned(std::clamp(std::atoi(v), 0, 8)) : 0u;
+    }();
+    return lines;
+}
+bool draw_prefetch_enabled() {
+    return draw_prefetch_lines() != 0;
+}
+Gx2DrawPrefetch& draw_prefetch() {
+    static Gx2DrawPrefetch prefetch(draw_prefetch_lines());
+    return prefetch;
+}
+bool s_prefetch_on = false;
+inline void prefetch_touch(const void* p, size_t bytes = 1) {
+    if (s_prefetch_on && p) draw_prefetch().touch(p, bytes);
+}
+
 Program* resolve_active_program(uint8_t* mem) {
     Gx2PerfScope perf_scope(kPerfShader);
     warm_start(); // first draw: rebuild the recorded programs and pipelines
@@ -2322,6 +2344,7 @@ Program* resolve_active_program(uint8_t* mem) {
                 memo_hit = hit(*memo_slot);
             }
             s_last_exact_key_memo = memo_slot;
+            prefetch_touch(memo_slot, sizeof(*memo_slot));
         }
         if (memo_hit) {
             key = memo_slot->key;
@@ -2405,6 +2428,7 @@ Program* resolve_active_program(uint8_t* mem) {
     auto& pm = s_prog_mru[key & (s_prog_mru.size() - 1)];
     bool prog_hit = false;
     Program* cached_prog = nullptr;
+    prefetch_touch(&pm, sizeof(pm));
     if (!fresh_key && pm.valid && pm.key == key) {
         prog_hit = true;
         cached_prog = pm.prog;
@@ -2412,7 +2436,9 @@ Program* resolve_active_program(uint8_t* mem) {
         prog_hit = true;
         cached_prog = it->second;
         pm = {key, cached_prog, true};
+        prefetch_touch(&*it, sizeof(*it));
     }
+    prefetch_touch(cached_prog, 256);
 #ifdef RBREW_GX2_KEY_TEST_HOOKS
     if (exact) s_last_exact_key = key;
 #endif
@@ -2940,6 +2966,7 @@ VkPipeline get_pipeline(const PipelineRequest& r) {
     ph *= 0x9E3779B1u;
     auto& table = pipeline_req_mru();
     auto& mru = table[(ph >> 16 | ph << 16) & (table.size() - 1)];
+    prefetch_touch(&mru, sizeof(mru));
     if (mru.epoch == cur_epoch && mru.val != VK_NULL_HANDLE && r.program == mru.req.program &&
         r.topology == mru.req.topology && r.xfb == mru.req.xfb && r.ps_uint_mask == mru.req.ps_uint_mask &&
         r.ps_sint_mask == mru.req.ps_sint_mask && r.depth == mru.req.depth && r.stencil == mru.req.stencil &&
@@ -3577,7 +3604,16 @@ struct IdxMru {
     IndexKey key{};
     CachedIndices* entry = nullptr;
 };
-std::array<IdxMru, 16> s_idx_mru{};
+// Direct-mapped front of s_index_spans (RBREW_IDX_MRU entries): the plaza draws thousands of index
+// ranges per frame, and a map lookup costs a few cache misses.
+std::vector<IdxMru>& idx_mru() {
+    static std::vector<IdxMru> table = [] {
+        const char* value = std::getenv("RBREW_IDX_MRU");
+        const size_t wanted = value ? size_t(std::max(1, std::atoi(value))) : 16;
+        return std::vector<IdxMru>(std::bit_ceil(wanted));
+    }();
+    return table;
+}
 // Uniform blocks in guest memory: one resident ring copy per guest range and
 // padded size, valid until a write to its pages (or byte mismatch) or chunk reuse.
 struct UniformKey {
@@ -3709,6 +3745,7 @@ BufferRef cached_vertex_buffer(uint8_t* mem, uint32_t addr, uint32_t size, uint6
     const VkDeviceSize storage_size = VkDeviceSize(size) + padding;
     const uint64_t key = uint64_t(addr) << 32 | size;
     VboMru& mru = vbo_mru_slot(key);
+    prefetch_touch(&mru, sizeof(mru));
     CachedVertexBuffer* b_ptr = nullptr;
     if (mru.ptr && mru.key == key) {
         b_ptr = mru.ptr;
@@ -3752,6 +3789,7 @@ BufferRef cached_vertex_buffer(uint8_t* mem, uint32_t addr, uint32_t size, uint6
         mru = {key, b_ptr};
     }
     auto& b = *b_ptr;
+    prefetch_touch(b_ptr, sizeof(b));
     b.last_use = ++s_vertex_clock;
     const bool untracked = written == kGx2WriteUntracked;
     const uint64_t epoch = g_gx2_frame_epoch.load(std::memory_order_relaxed);
@@ -4297,6 +4335,7 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
             rbrew_memory_accessible(mem, block.address, block.size)) {
             host_ubo_ptr = mem + block.address;
             host_ubo_len = block.size;
+            prefetch_touch(host_ubo_ptr, std::min<size_t>(block.size, 256));
             const uint64_t written = block_generations[bank];
             const VkDeviceSize declared = VkDeviceSize(vk.uniform_buffer_vec4s[bank]) * 16;
             const VkDeviceSize bytes = std::max<VkDeviceSize>(std::max<VkDeviceSize>(block.size, declared), 16);
@@ -4327,6 +4366,7 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
                         size_t(((uint64_t(ubo_addr) << 32 | ubo_size) ^ key.bytes) * 0x9E3779B97F4A7C15ull >> 40) &
                         (ubo_table.size() - 1);
                     CachedUniform* cached = nullptr;
+                    prefetch_touch(&ubo_table[ubo_slot], sizeof(UboMru));
                     if (memo.entry && memo.key == key) {
                         cached = memo.entry;
                     } else if (ubo_table[ubo_slot].entry && ubo_table[ubo_slot].key == key) {
@@ -4337,6 +4377,7 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
                     }
                     bool unchanged = false;
                     bool hit = false;
+                    prefetch_touch(cached, sizeof(CachedUniform));
                     if (cached) {
                         if (written != kGx2WriteUntracked) {
                             unchanged = written <= cached->written;
@@ -4508,6 +4549,10 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
         const auto& sampler = S.samplers[(stage == 0 ? 18 : 0) + t];
         TexParams params = tex ? tex->params : TexParams{};
         if (tex && sampler.valid) params = sampler.params; // a bound GPU sampler object overrides texture parameters
+        if (tex) {
+            prefetch_touch(tex, 128);
+            prefetch_touch(tex->image, 64);
+        }
         bool complete = tex && tex->image && tex->image->image && tex->complete_storage;
         // GPU: integer textures are incomplete unless both filters are NEAREST.
         if (complete && tex->integer &&
@@ -5848,6 +5893,9 @@ bool issue_draw(uint8_t* mem, uint32_t prim, uint32_t count, uint32_t first_vert
     if (xfb && gx2interp::replaying()) return true;
     s_async_draw = async_shaders_enabled() && !xfb && !hook && !s_query_segment && !(S.regs[0xA2AC] & 1) &&
                    recurring_target(S.framebuffer);
+    s_prefetch_on = draw_prefetch_enabled();
+    if (s_prefetch_on)
+        if (const auto* next = draw_prefetch().begin_draw(gx2vk::present_count())) Gx2DrawPrefetch::prefetch(*next);
     Program* prog = resolve_active_program(mem);
     bool drawn = false;
 #if RBREW_GAME_REVISION == 288
@@ -6130,22 +6178,28 @@ void gx2_render_draw_indexed(uint32_t prim_type, uint32_t count, uint32_t index_
         stream.restart = restart_on;
         const IndexKey key{mem, uint64_t(idx_guest_addr) << 32 | idx_bytes, index_type};
         const auto written = gx2_write_generation(mem, idx_guest_addr, idx_bytes);
-        const size_t mru_idx = (key.range ^ (key.range >> 16) ^ (key.range >> 32)) & (s_idx_mru.size() - 1);
+        auto& idx_table = idx_mru();
+        const size_t mru_idx =
+            idx_table.size() > 16
+                ? size_t((key.range ^ key.type) * 0x9E3779B97F4A7C15ull >> 40) & (idx_table.size() - 1)
+                : (key.range ^ (key.range >> 16) ^ (key.range >> 32)) & (idx_table.size() - 1);
         CachedIndices* cached_idx = nullptr;
-        if (s_idx_mru[mru_idx].entry && s_idx_mru[mru_idx].key == key) {
-            cached_idx = s_idx_mru[mru_idx].entry;
+        if (idx_table[mru_idx].entry && idx_table[mru_idx].key == key) {
+            cached_idx = idx_table[mru_idx].entry;
         } else if (s_last_idx_entry && s_last_idx_key == key) {
             cached_idx = s_last_idx_entry;
-            s_idx_mru[mru_idx] = {key, cached_idx};
+            idx_table[mru_idx] = {key, cached_idx};
         } else {
             const auto found = s_index_spans.find(key);
             if (found != s_index_spans.end()) {
                 cached_idx = &found->second;
                 s_last_idx_key = key;
                 s_last_idx_entry = cached_idx;
-                s_idx_mru[mru_idx] = {key, cached_idx};
+                idx_table[mru_idx] = {key, cached_idx};
             }
         }
+        // Recorded in the previous draw's list: the indices are set up before the draw starts.
+        prefetch_touch(cached_idx, sizeof(CachedIndices));
         const bool untracked = written == kGx2WriteUntracked;
         const uint64_t epoch = g_gx2_frame_epoch.load(std::memory_order_relaxed);
         bool hit = false;
@@ -6195,13 +6249,13 @@ void gx2_render_draw_indexed(uint32_t prim_type, uint32_t count, uint32_t index_
                                   [](const auto& item) { return !gx2vk::span_resident(item.second.span); });
                     s_index_chunk = stream.span.chunk_id;
                     s_last_idx_entry = nullptr;
-                    s_idx_mru.fill({});
+                    std::fill(idx_table.begin(), idx_table.end(), IdxMru{});
                 }
                 auto& inserted_idx = s_index_spans[key];
                 inserted_idx = {stream.span, written, content, epoch};
                 s_last_idx_key = key;
                 s_last_idx_entry = &inserted_idx;
-                s_idx_mru[mru_idx] = {key, &inserted_idx};
+                idx_table[mru_idx] = {key, &inserted_idx};
             }
         }
         index_scope.stop();
@@ -6994,7 +7048,7 @@ void gx2r::shutdown_draw_state() {
     s_index_chunk = 0;
     s_last_idx_key = {};
     s_last_idx_entry = nullptr;
-    s_idx_mru.fill({});
+    std::fill(idx_mru().begin(), idx_mru().end(), IdxMru{});
     s_uniform_spans.clear();
     s_uniform_chunk = 0;
     std::fill(ubo_mru().begin(), ubo_mru().end(), UboMru{});
