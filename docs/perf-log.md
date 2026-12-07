@@ -195,3 +195,60 @@ Screenshot (dump del frame del gioco, 960×960, titolo-piazza, stessa inquadratu
 Il collo di bottiglia ora è la CPU: il thread di render (traduzione dei draw in `issue_draw_program` e `build_stage`) e il thread di gioco. Il prossimo grande passo sarebbe ridurre il lavoro per draw del renderer, non la GPU.
 
 **Da verificare indossando il visore:** la sensazione dei frame stale (ora 0,7/s nella piazza vera), l'anisotropico 4x e la sessione lunga per la temperatura.
+
+---
+
+# Sessione notturna 6–7 dicembre 2026 (branch `main`)
+
+## Metodo
+
+- **Impostazioni del giocatore**, non quelle del vecchio registro: `settings.ini` del visore con preset **1080p** (render target 1440×1440), anisotropico **4x**, Shader Quality 0, 120 Hz, upscaling e smussatura accesi. `quest-bench.sh` le salva e le ripristina dopo ogni run.
+- **Luminosità del display al minimo** (`screen_brightness=1`), visore sempre acceso (`svc power stayon true`, timeout schermo massimo, `prox_close`).
+- **Notizie saltate all'avvio.** Patch nel manifest della rev16 (`0x027F6838 = li r3, 0` / `blr`), porting della mod Cemu "News Skip" per la v288 (GameBanana 478604): la funzione "ci sono notizie da mostrare?" risponde sempre no. Lo script di benchmark ora preme solo ZL+ZR al titolo.
+- **Rotazione della testa ripetibile.** `RBREW_VR_TEST_TURN=<gradi/s>` fa ruotare la vista senza controller, come una testa che gira veloce. Usato a 180°/s.
+- **Picchi.** `PROFILE=1 scripts/quest-bench.sh` registra anche `simpleperf` con orologio monotono. `scripts/quest-spike-report.py` assegna ogni campione al frame del CSV in cui cade e confronta i frame lenti (>45 ms) con quelli normali, per thread e per funzione (`--average` per il costo medio).
+- **Controllo visivo.** `scripts/quest-shots.sh` salva il frame del gioco (e con `GAMEPAD=1` quello del GamePad) a frame fissi. Ogni modifica al renderer è stata controllata su più avvii.
+- Run alternati prima/dopo sulla stessa build, quando possibile tramite variabile d'ambiente. Il rumore tra run della stessa build arriva al ±5–10%, quindi le modifiche piccole sono state verificate anche sul tempo CPU per frame del thread o della funzione nel profilo.
+- **Attenzione alle variabili lette in inizializzazioni statiche.** `rbrew_env` viene applicato dopo il caricamento della libreria: una variabile letta da un inizializzatore statico di namespace non vede il valore passato all'avvio. Un primo A/B sullo sweep confrontava per questo due configurazioni identiche, ed è stato rifatto.
+
+## Dove andava il tempo (piazza ferma, 1080p, prima delle modifiche)
+
+- 23 FPS, ~6.500 draw per frame. Il tempo per frame segue quasi linearmente il numero di draw (~6,6 µs per draw). Girando la testa verso il centro della piazza si scende verso i 20 FPS.
+- Profilo off-CPU: il thread di render passava ~25% del frame fermo in `flush_streamouts → wait_serial`, ad aspettare la GPU a ogni `GX2DrawDone`. Il thread di gioco restava fermo ~47% ad aspettare lui. GPU occupata solo al ~55% (`ovrgpuprofiler`), CPU e GPU in serie.
+- L'app può usare solo **3 core (3–5)**.
+- Ogni ~4 s uno sweep delle display list libera ~25.000 liste e ~160 MB. Le liste residenti stavano tra 700 e 870 MB: ~40 MB/s di comandi creati e distrutti. I frame lenti si raggruppano al ritmo degli sweep.
+
+## Esperimenti
+
+| # | Modifica | Misura | Verdetto |
+|---|---|---|---|
+| 1 | Stream-out pubblicati un frame dopo a `GX2DrawDone` (sono luce ambientale per oggetto letta da una texture 3D, che il gioco tiene in doppio buffer e legge un frame dopo) | 22,6 → 24,9 FPS (3+3 run) | **TENUTO** (`9cb6184`) |
+| 1b | Scorciatoie del bind texture legate alla sovrapposizione reale con gli export | Fascia sfocata in 2 avvii su 5 | **SCARTATO** |
+| 2 | Nessuna attesa GPU a `GX2DrawDone`: il fetch dei vertici guarda solo gli slot che legge; un flusso scritto da un export in sospeso viene letto dal buffer GPU dell'export; export messi da parte pubblicati quando la GPU li ha finiti; "un frame in volo" contato per presentazioni (il gioco chiama `DrawDone` prima e dopo la presentazione TV) | Attese GPU del render thread da ~10 ms a 0 per frame; 22,3 → 25,6 FPS | **TENUTO** (`3be1ac9`) |
+| 3 | Worker delle display list a priorità bassa (ereditava −8 dal thread che lo crea) | 25,5 contro 26,1 FPS, nel rumore o peggio | **SCARTATO** |
+| 4 | Il builder delle display list tiene la capacità fino a 32.768 comandi (sopra 4.096 la buttava, e le liste della piazza sono più lunghe) | Thread di gioco 28,8 → 27,4 ms/frame; riallocazioni 1,29 → 0 ms | **TENUTO** (`28f4ab9`) |
+| 5 | Intervallo di indirizzi degli export in sospeso per scartare subito i controlli di sovrapposizione (costo introdotto dal punto 1) | `streamout_pending_overlaps` 1,05 → 0,29 ms/frame | **TENUTO** (`d06803c`) |
+| 6 | Sweep senza attività (solo misura) | La memoria delle liste sale a ~2 GB, 18–22 FPS | Lo sweep è indispensabile |
+| 7 | Sweep a passi più piccoli (128 liste/ms, 2 MB di scansione per pausa) | 24,4 contro 26,5 FPS: gli sweep finiscono più tardi e resta più memoria | **SCARTATO** |
+| 8 | Liste lunghe (>512 comandi, rifatte a ogni frame) solo in forma baked, senza i `Command` (circa 1/5 della memoria, liberate senza visitare i comandi) | 26,0 → 28,5 FPS; frame >50 ms 108 → 47 per 40 s; P95 56 → 48 ms | **TENUTO** (`97af6c6`), test di regressione in `test_write_tracker` |
+| 9 | Sovrapposizione dei frame di nuovo spenta quando il gioco usa stream-out (il punto 1 l'aveva riattivata) | Correttezza: con il punto 2 la vista TV mostrava, in ~1 avvio su 6, la mappa del GamePad sfocata sopra la piazza (6 su 36 avvii; 0 su 21 con la vecchia attesa o senza sovrapposizione; 0 su 13 sulla build di partenza). Stessi FPS (27,6), P95 49 → 43 ms, frame >50 ms 43 → 11 | **TENUTO** (`57b16f5`) |
+| 10 | Riordino dei campi di `Command` per toccare una sola linea di cache in distruzione | Calcolato, non implementato: con 160 byte per elemento gli inizi cadono a offset 0 e 32, media identica (1,5 linee) | **SCARTATO** |
+
+Altre osservazioni:
+- Risoluzione 960×960 contro 1440×1440 sulla stessa build: 27,3 contro 25,4 FPS (+7%). La GPU non è il limite principale.
+- `Gambit_fn_02829C54` (il più costoso del thread di gioco) è logica generica del gioco, un ciclo sugli oggetti con chiamate virtuali: niente da sostituire con un hook.
+- La telemetria di sistema Meta (`OVR::RuntimeTel`) legge file nei frame lenti (+3 ms): fuori dal nostro controllo.
+- Il server online configurato (`92.4.210.35:60000`) ha smesso di rispondere alle ~03:40. Il gioco si fermava alla schermata di login anche con `RBREW_OFFLINE=1`: corretto (`needs_startup_login`). Il confronto finale è fatto offline per entrambe le build.
+
+## Risultato finale della notte
+
+APK di partenza (`d40d5ee` + salta-notizie + test di rotazione) contro `main` attuale. Stesse impostazioni del giocatore, offline (`RBREW_OFFLINE=1`) per entrambe perché il server online non rispondeva. 3 run alternati da 40 s per caso.
+
+| Scena | FPS (run) prima | FPS (run) dopo | Media | P95 | P99 | 1% low | Frame >50 ms / 40 s |
+|---|---|---|---|---|---|---|---|
+| Piazza ferma | 22,23 / 22,67 / 25,23 | 27,68 / 28,08 / 27,32 | 23,4 → **27,7 (+18%)** | 50,6 → 42,9 ms | 57,5 → 48,8 ms | 13,3 → 18,7 | 60 → **9** |
+| Rotazione 180°/s | 31,60 / 32,11 / 32,67 | 40,69 / 40,91 / 42,27 | 32,1 → **41,3 (+29%)** | 45,5 → 36,8 ms | 52,0 → 41,7 ms | 18,1 → 21,9 | 23 → **2** |
+
+GPU dal ~0,67 al ~0,78 di utilizzo: CPU e GPU ora lavorano in parallelo. La grafica non è stata toccata: stesse impostazioni, e controllo visivo su 8 avvii della build finale.
+
+**Ancora aperto:** il caso "rompi qualcosa / uccidi / muori" non è stato misurato in una partita, perché la piazza non ha nemici. Il menu del GamePad in piazza ha i pulsanti Octo Valley (tocco ≈ 512, 54) e Battle Dojo (≈ 534, 331), raggiungibili con `RBREW_INPUT_SCRIPT`: è la strada per un benchmark ripetibile con nemici e palloncini. Lo sweep delle display list resta la fonte principale dei frame lenti residui, con scansione e liberazione ogni ~4 s.
