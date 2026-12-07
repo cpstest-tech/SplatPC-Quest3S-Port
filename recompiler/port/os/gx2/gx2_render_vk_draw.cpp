@@ -5046,6 +5046,7 @@ struct StreamOutBatch {
     };
     Entry entries[kMaxBatch];
     size_t pending_count = 0;
+    uint64_t begin = UINT64_MAX, end = 0; // guest range holding every pending export, for quick rejects
     uint64_t frame = 0; // deferred publication: the present count when the batch was set aside
     gx2vk::Buffer pool_data[kMaxBatch][4];
     gx2vk::Buffer pool_counter[kMaxBatch][4];
@@ -5203,6 +5204,10 @@ struct GuestStreamOut {
             entry.addresses[i] = addresses[i];
             entry.sizes[i] = sizes[i];
             entry.offsets[i] = offsets[i];
+            if (mask & (1u << i)) {
+                s_streamout_batch->begin = std::min<uint64_t>(s_streamout_batch->begin, addresses[i]);
+                s_streamout_batch->end = std::max(s_streamout_batch->end, uint64_t(addresses[i]) + sizes[i]);
+            }
         }
 
         if (trace || s_streamout_batch->pending_count >= StreamOutBatch::kMaxBatch) {
@@ -5275,6 +5280,8 @@ void publish_streamouts(StreamOutBatch& batch, uint8_t* mem) {
             }
     }
     batch.pending_count = 0;
+    batch.begin = UINT64_MAX;
+    batch.end = 0;
 }
 
 // Older exports first: a newer export to the same memory must win.
@@ -5316,7 +5323,8 @@ bool streamouts_lazy() {
 bool streamout_pending_overlaps(uint32_t address, uint64_t size) {
     if (!g_gx2_has_pending_streamouts || !address || !size) return false;
     const uint64_t begin = address, end = uint64_t(address) + size;
-    for (const StreamOutBatch* batch : {s_streamout_previous, s_streamout_batch})
+    for (const StreamOutBatch* batch : {s_streamout_previous, s_streamout_batch}) {
+        if (end <= batch->begin || batch->end <= begin) continue;
         for (size_t b = 0; b < batch->pending_count; ++b) {
             const auto& entry = batch->entries[b];
             for (unsigned i = 0; i < entry.count; ++i)
@@ -5326,6 +5334,7 @@ bool streamout_pending_overlaps(uint32_t address, uint64_t size) {
                     if (begin < out_end && out_begin < end) return true;
                 }
         }
+    }
     return false;
 }
 // The newest pending export that wrote [address, address + size): its buffer holds the bytes that
@@ -6831,6 +6840,8 @@ void gx2r::shutdown_draw_state() {
             }
         }
         batch.pending_count = 0;
+        batch.begin = UINT64_MAX;
+        batch.end = 0;
     }
     g_gx2_has_pending_streamouts = false;
     s_streamout_limits_valid = false;
