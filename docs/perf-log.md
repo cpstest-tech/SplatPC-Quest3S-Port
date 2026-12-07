@@ -309,3 +309,4 @@ Taratura (2 run per caso, stessa build):
 | Quota di predizione 0,8 / 1,0 / 1,2 (oscillazione ±45° a 180°/s, senza bordo) | Offset medio 1,37 / **1,12** / 1,45° | 1,0 |
 | Bordo 6 / 8 / 10° a 240°/s | Refresh con nero 10,9% / 2,6% / **0,35%** (0,14 / 0,05 / 0,01° medi); FPS 47,90 / 47,41 / 46,99, GPU 0,85 / 0,84 / 0,87 (nel rumore) | 10° |
 | Bordo 6 contro 10°, piazza ferma (3 run) | 32,59 contro 32,83 FPS, GPU 0,81 in entrambi | nessun costo |
+| 10 | Recorder: attesa di nuovo lavoro con un futex diretto invece di `std::atomic::wait` (che prima fa poll e `sched_yield` per decine di µs ogni volta che il thread resta senza lavoro) | CPU del recorder 10,84 / 10,77 / 9,85 → 9,27 / 9,12 / 9,09 ms per frame (`sched_yield` 1,3 → 0 ms), ma il thread di gioco sale di ~1 ms (22,2 → 23,5) e gli FPS restano uguali (31,2 / 31,3 / 33,5 contro 31,2 / 31,8 / 31,6) | **SCARTATO** |
