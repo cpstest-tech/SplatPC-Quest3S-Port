@@ -243,6 +243,12 @@ uint32_t recording_bytes(const std::vector<Command>& commands) {
     for (const Command& c : commands) bytes += c.words.size() * sizeof(uint32_t) + c.descriptor.size();
     return uint32_t(std::min<uint64_t>(bytes, UINT32_MAX));
 }
+uint32_t baked_bytes(const BakedList& baked) {
+    const uint64_t bytes = sizeof(BakedList) + 64 + baked.ops.size() * sizeof(BakedOp) +
+                           baked.call_pool.size() * sizeof(BakedCall) + baked.word_pool.size() * sizeof(uint32_t) +
+                           baked.desc_pool.size();
+    return uint32_t(std::min<uint64_t>(bytes, UINT32_MAX));
+}
 std::unordered_map<uint32_t, uint32_t> s_lists; // buffer address -> latest id
 uint32_t s_next_id = 0;
 uint64_t s_use_clock = 0;
@@ -445,8 +451,9 @@ std::shared_ptr<const BakedList> bake_commands(const std::vector<Command>& comma
 
 bool use_recording(uint32_t id, Commands& out, std::shared_ptr<const BakedList>& baked_out) {
     Recording* recording = s_recordings.find(id);
-    if (!recording || (recording->flags & kDead) || (!recording->commands && !recording->archived())) return false;
-    if (!recording->commands) {
+    if (!recording || (recording->flags & kDead)) return false;
+    if (!recording->commands && !recording->baked) { // evicted
+        if (!recording->archived()) return false;
         recording->commands = restore_commands(recording->archive_offset);
         recording->baked.reset();
         ++s_resident_recordings;
@@ -879,7 +886,7 @@ void sweep_recordings(uint32_t limit) {
                 kept.push_back(id);
                 continue;
             }
-            if (r->commands) {
+            if (r->commands || r->baked) {
                 retired.push_back({std::move(r->commands), std::move(r->baked)});
                 --s_resident_recordings;
                 s_resident_bytes -= r->bytes;
@@ -1557,7 +1564,7 @@ void gx2_dl_test_sweep_now() {
 bool gx2_dl_test_recording_alive(uint32_t id) {
     std::lock_guard lock(s_mutex);
     const Recording* r = s_recordings.find(id);
-    return r && !(r->flags & kDead) && (r->commands || r->archived());
+    return r && !(r->flags & kDead) && (r->commands || r->baked || r->archived());
 }
 #endif
 
@@ -1722,15 +1729,26 @@ static void GX2EndDisplayList(CPUState* cpu) {
     // carries up to half its capacity unused for as long as the recording
     // stays resident (up to kMaxRecordings of them). One allocation replaces
     // the growth reallocations; the builder keeps its capacity.
+    // A list too long to be hashed for reuse keeps only its baked form (what
+    // replays use), about a fifth of the commands' size and freed without
+    // visiting them: the plaza's long lists made up most of the ~800 MB of
+    // resident recordings and of the sweeps' work. RBREW_DL_KEEP_COMMANDS=1
+    // keeps the commands of every list.
+    static const bool keep_commands = [] {
+        const char* v = std::getenv("RBREW_DL_KEEP_COMMANDS");
+        return v && v[0] == '1';
+    }();
     std::shared_ptr<std::vector<Command>> commands;
     std::shared_ptr<const BakedList> prebaked;
     auto queries = reuse ? nullptr : scan_list_queries(list.commands);
-    if (!reuse) {
+    if (!reuse && (hashable || keep_commands)) {
         commands = std::make_shared<std::vector<Command>>();
         commands->reserve(list.commands.size());
         commands->insert(commands->end(), std::make_move_iterator(list.commands.begin()),
                          std::make_move_iterator(list.commands.end()));
         prebaked = bake_commands(*commands);
+    } else if (!reuse) {
+        prebaked = bake_commands(list.commands);
     }
     const uint32_t buffer = list.buffer, capacity = list.capacity;
     list.active = false;
@@ -1756,8 +1774,10 @@ static void GX2EndDisplayList(CPUState* cpu) {
         id = s_next_id++;
         Recording recording{commands ? Commands(std::move(commands)) : std::move(candidate), ++s_use_clock};
         if (recording.commands) recording.baked = prebaked ? std::move(prebaked) : bake_commands(*recording.commands);
+        else
+            recording.baked = std::move(prebaked);
         recording.buffer = buffer;
-        recording.bytes = recording_bytes(*recording.commands);
+        recording.bytes = recording.commands ? recording_bytes(*recording.commands) : baked_bytes(*recording.baked);
         recording.flags = tagged ? kTagged : 0;
         s_resident_bytes += recording.bytes;
         s_recordings.insert(id, std::move(recording));
