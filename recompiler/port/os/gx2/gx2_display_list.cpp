@@ -1435,6 +1435,26 @@ bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out) {
     return find_recording(mem, list, size, out, dummy);
 }
 
+// Render thread: lists called by id, thousands per frame in the plaza. An entry keeps its list alive.
+struct CallMru {
+    uint32_t id = UINT32_MAX;
+    Commands commands;
+    std::shared_ptr<const BakedList> baked;
+};
+std::vector<CallMru>& call_mru() {
+    thread_local std::vector<CallMru> table = [] {
+        const char* value = std::getenv("RBREW_DL_MRU");
+        return std::vector<CallMru>(std::bit_ceil(size_t(value ? std::max(1, std::atoi(value)) : 1024)));
+    }();
+    return table;
+}
+// The call_mru() slots of the lists being replayed, outermost first.
+thread_local std::array<size_t, 32> t_call_slots{};
+struct DepthScope {
+    explicit DepthScope(size_t slot) { t_call_slots[std::min<size_t>(t_depth++, t_call_slots.size() - 1)] = slot; }
+    ~DepthScope() { --t_depth; }
+};
+
 void call_display_list(CPUState* cpu, const char* api) {
     Gx2PerfScope perf_scope(kPerfDisplayList);
     const uint32_t list = ARG0, size = ARG1;
@@ -1444,37 +1464,38 @@ void call_display_list(CPUState* cpu, const char* api) {
     if (size >= 12 && rbrew_memory_accessible(MEM, list, 12) && rbrew_read32(MEM, list) == kTagNop &&
         rbrew_read32(MEM, list + 4) == kTagMagic) {
         const uint32_t id = rbrew_read32(MEM, list + 8);
-        struct DlMru {
-            uint32_t id = UINT32_MAX;
-            Commands commands;
-            std::shared_ptr<const BakedList> baked;
-        };
-        thread_local DlMru t_call_mru[64]{};
-        const size_t slot = id & 63;
-        if (t_call_mru[slot].id == id && t_call_mru[slot].baked) {
-            baked = t_call_mru[slot].baked;
-            found = true;
-        } else if (t_call_mru[slot].id == id && t_call_mru[slot].commands) {
-            recorded = t_call_mru[slot].commands;
-            found = true;
-        } else {
-            RegistryLock lock;
-            if (use_recording(id, recorded, baked)) {
-                t_call_mru[slot] = {id, recorded, baked};
-                found = true;
+        auto& table = call_mru();
+        const size_t slot = id & (table.size() - 1);
+        CallMru& entry = table[slot];
+        if (entry.id != id || (!entry.baked && !entry.commands)) {
+            {
+                RegistryLock lock;
+                found = use_recording(id, recorded, baked);
             }
+            // The entry an outer list is replaying from stays put.
+            const auto active = t_call_slots.begin() + std::min<size_t>(t_depth, t_call_slots.size());
+            if (found && std::find(t_call_slots.begin(), active, slot) == active)
+                entry = {id, std::move(recorded), std::move(baked)};
+        }
+        if (entry.id == id && (entry.baked || entry.commands)) {
+            // Replayed from the entry, which keeps the list alive: no reference counting per call.
+            DepthScope depth(slot);
+            if (entry.baked)
+                replay_baked(cpu, *entry.baked, t_depth);
+            else
+                replay(cpu, *entry.commands, t_depth);
+            return;
         }
     } else {
         RegistryLock lock;
         if (auto it = s_lists.find(list); it != s_lists.end()) found = use_recording(it->second, recorded, baked);
     }
     if (found) {
-        ++t_depth;
+        DepthScope depth(SIZE_MAX);
         if (baked)
             replay_baked(cpu, *baked, t_depth);
         else if (recorded)
             replay(cpu, *recorded, t_depth);
-        --t_depth;
         return;
     }
     if (!list || !size || !rbrew_memory_accessible(MEM, list, size)) return;
@@ -1773,7 +1794,8 @@ static void GX2EndDisplayList(CPUState* cpu) {
     } else {
         id = s_next_id++;
         Recording recording{commands ? Commands(std::move(commands)) : std::move(candidate), ++s_use_clock};
-        if (recording.commands) recording.baked = prebaked ? std::move(prebaked) : bake_commands(*recording.commands);
+        if (recording.commands)
+            recording.baked = prebaked ? std::move(prebaked) : bake_commands(*recording.commands);
         else
             recording.baked = std::move(prebaked);
         recording.buffer = buffer;
