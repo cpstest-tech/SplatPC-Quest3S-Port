@@ -12,6 +12,7 @@
 #   scripts/quest-bench.sh <name> ["RBREW_X=1;RBREW_Y=2"]
 #   RUNS=3 WARMUP=30 MEASURE=60 scripts/quest-bench.sh baseline
 #   PROFILE=1 scripts/quest-bench.sh turn "RBREW_VR_TEST_TURN=180"   # also simpleperf + spike report
+#   TOUCH="1100:512:54" SCENE=<id> MIN_DRAWS=1000 scripts/quest-bench.sh octo   # GamePad touch, other scene
 #
 # RBREW_VR_TEST_TURN=<degrees/s> adds a head turn to the headset on the desk (RBREW_VR_TEST_SWING=<degrees>:
 # a swing to either side at that peak speed). The "turn" line of the summary says how far the shown image
@@ -25,6 +26,7 @@ runs=${RUNS:-2}
 warmup=${WARMUP:-20}
 measure=${MEASURE:-40}
 plaza_scene=${SCENE:-2}
+min_draws=${MIN_DRAWS:-4500}
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 out=${OUT_DIR:-$repo/build/quest/bench}/$name
 package=org.rebrewu.splatoon
@@ -39,7 +41,13 @@ script=$out/title-to-plaza.txt
         echo "$f c0 0 0 0 0 0 0 0"
         echo "$((f + 10)) 0 0 0 0 0 0 0 0"
     done
-} > "$script"
+    # TOUCH="frame:x:y ...": GamePad touches held for 10 frames (e.g. 512:54 Octo Valley, 534:331 Battle Dojo).
+    for touch in ${TOUCH:-}; do
+        IFS=: read -r tf tx ty <<< "$touch"
+        echo "$tf 0 0 0 0 0 1 $tx $ty"
+        echo "$((tf + 10)) 0 0 0 0 0 0 0 0"
+    done
+} | sort -n > "$script" # frames must increase
 "${adb[@]}" push "$script" /data/local/tmp/title-to-plaza.txt > /dev/null
 "${adb[@]}" shell "run-as $package cp /data/local/tmp/title-to-plaza.txt files/"
 "${adb[@]}" shell setprop log.tag.SplatPCPerf DEBUG
@@ -59,7 +67,7 @@ restore_ini() {
 csv_rows() { "${adb[@]}" exec-out run-as "$package" cat files/bench.csv 2> /dev/null | wc -l; }
 plaza_frames() {
     "${adb[@]}" exec-out run-as "$package" cat files/bench.csv 2> /dev/null |
-        awk -F, -v s="$plaza_scene" 'NR > 1 && $2 == s && $9 > 4500 { n++ } END { print n + 0 }'
+        awk -F, -v s="$plaza_scene" -v d="$min_draws" 'NR > 1 && $2 == s && $9 > d { n++ } END { print n + 0 }'
 }
 
 for ((run = 1; run <= runs; run++)); do

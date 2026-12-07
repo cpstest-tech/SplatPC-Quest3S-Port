@@ -1,6 +1,7 @@
 #pragma once
 // Test/diagnostic inspection of the Vulkan GX2 back-end's native objects
 // (the GPU test suite reads the same facts through GPU queries).
+#include "gx2_draw_repeats.h"
 #include <cstdint>
 #include <vector>
 
@@ -24,6 +25,8 @@ struct Gx2StreamOutStats {
     uint64_t frames = 0, export_draw_sum = 0, frame_draw_sum = 0; // draw index of a frame's first export
 };
 Gx2StreamOutStats gx2_render_vk_streamout_stats();
+// Draws that repeat a draw of the previous frame (RBREW_DRAW_REUSE_STATS=1; zero otherwise).
+Gx2DrawRepeatTotals gx2_render_vk_draw_repeats();
 uint64_t gx2_render_vk_shader_compiles();
 double gx2_render_vk_shader_wait_ms();
 uint64_t gx2_render_vk_validation_errors();

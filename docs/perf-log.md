@@ -337,3 +337,20 @@ La build di stamattina non ha la misura del nero: il 9,3° viene dalla build nuo
 | 16 | Cache delle mesh 2048 / 8192 / 32768 voci (2 run, poi altre 2 per 8192 e 32768) | Render thread 24,69 / 24,62 / 24,41 ms; `issue_draw_program` 3,41 / 3,28 / **3,10 ms**; FPS 32,16 / 32,14 / 32,40. Piccolo ma coerente sulla funzione; 512 KB di memoria | **32768** di default |
 | 17 | Cache degli uniform 2048 contro 8192 voci (2+2 run profilati) | `build_stage` 2,54 contro 2,54 ms; render thread 24,71 contro 24,57 ms, nel rumore | resta **2048** |
 | 18 | Cache delle pipeline 1024 contro 4096 voci (4+4 run profilati) | `issue_draw_program` 3,15 / 3,27 / 3,13 / 3,12 → **2,95 / 3,01 / 3,03 / 3,01 ms**; render thread 24,56 → 24,30 ms; FPS 32,22 → 32,47. ~4 MB di memoria | **4096** di default |
+
+## Riutilizzo dello stato dei draw, passo 0: quanti draw si ripetono (7 dicembre, sera)
+
+Contatore dietro `RBREW_DRAW_REUSE_STATS=1` (`gx2_draw_repeats.h`, riga `draw repeats` nel log SplatPCPerf ogni 2 s). Per ogni draw che arriva a Vulkan si calcolano due hash. Il primo descrive lo **stato senza dati**: programma, pipeline, target, mesh (indirizzo, dimensione e stride degli stream letti), indici (indirizzo e numero), texture e sampler. Il secondo aggiunge il **contenuto**: le copie caricate di vertici e indici, e lo considera cambiato se c'è stato un caricamento di vertici o texture dal draw precedente. Un draw "si ripete" se il frame prima aveva un draw con lo stesso hash. Offline, impostazioni del giocatore, 2 run per scena.
+
+| Scena | Draw a Vulkan per frame | Stesso stato | Stesso stato e contenuto | FPS |
+|---|---|---|---|---|
+| Piazza ferma | 1760 | **99,2%** | **90,2%** | 34,1 |
+| Rotazione 180°/s | 960 | **91,0%** | **75,1%** | 47,4 |
+| Octo Valley (hub) | 580 | **96,8%** | **83,2%** | 50,9 |
+| Piazza, visore girato verso un muro (run 1 dopo il riavvio) | 478 | 98,0% | 66,9% | 58,6 |
+
+**Decisione: si procede** (soglia del piano: 70%). Il contatore non costa nulla di misurabile (34,1 FPS contro ~33 della build di partenza).
+
+**Correzione al piano:** i ~6.400 "draw per frame" della piazza sono le chiamate GX2 del gioco (colonna `Draws` del CSV). Comprendono i draw saltati prima del renderer (rendering condizionale) e probabilmente quelli dentro le display list contati due volte. Quelli che arrivano a `issue_draw_program` sono **~1.770**, e coincidono con il contatore dei draw GPU (`first at draw … of 1771` nel log). Il costo di traduzione per draw reale è quindi ~4 volte più alto di quanto stimato (≈5 µs per `issue_draw_program` + `build_stage` + `resolve_active_program`), e il tetto in ms resta quello del piano (~6–7 ms).
+
+Octo Valley con `quest-bench.sh`: `TOUCH="1100:512:54" SCENE=3 MIN_DRAWS=1000`. Il visore resta sveglio con `scripts/quest-awake.sh`, da lanciare una volta sola: le impostazioni restano finché il visore non si riavvia.

@@ -5078,6 +5078,7 @@ struct IndexStream {
     VkIndexType type = VK_INDEX_TYPE_UINT32;
     uint32_t count = 0;
     bool restart = false;
+    uint32_t guest_addr = 0; // source indices in guest memory (0: generated)
 };
 
 // Native transform feedback for guest stream exports. Copy GPU-produced
@@ -5495,6 +5496,58 @@ struct PipelineReqTemplate {
 };
 static PipelineReqTemplate s_req_tpl{};
 
+// RBREW_DRAW_REUSE_STATS=1: count draws whose translated state repeats a draw of the previous frame.
+bool draw_repeat_stats_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("RBREW_DRAW_REUSE_STATS");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+Gx2DrawRepeats s_draw_repeats;
+uint64_t s_draw_repeat_uploads = 0; // vertex + texture uploads up to the previous counted draw
+
+template <typename Handle> uint64_t handle_bits(Handle h) {
+    if constexpr (std::is_pointer_v<Handle>)
+        return uint64_t(reinterpret_cast<uintptr_t>(h));
+    else
+        return uint64_t(h);
+}
+
+// State: what the translation reads, without per-frame data (uniform values and their guest blocks).
+// Content: the same plus the uploaded copies; any vertex or texture upload since the previous draw counts
+// as changed content.
+void note_draw_repeat(const Program& prog, VkPipeline pipeline, const VertexBindings& vb, const StageDescriptors& sd,
+                      const IndexStream& indices, uint32_t count, uint32_t first_vertex) {
+    auto mix = [](uint64_t h, uint64_t v) {
+        h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+        return h * 0xFF51AFD7ED558CCDull;
+    };
+    uint64_t state = mix(prog.id, handle_bits(pipeline));
+    state = mix(state, uint64_t(S.current_fbo_id) << 32 | S.target_masks);
+    state = mix(state, uint64_t(count) << 32 | first_vertex);
+    state = mix(state, uint64_t(S.draw_instances) << 32 | S.draw_first_instance);
+    state = mix(state, uint64_t(indices.guest_addr) << 32 | indices.count);
+    state = mix(state, uint64_t(indices.type) << 1 | indices.indexed);
+    for (uint32_t m = prog.vertex_fetch.used_slots; m; m &= m - 1) {
+        const auto& ab = S.attrib[std::countr_zero(m)];
+        state = mix(state, uint64_t(ab.guest_addr) << 32 | ab.size);
+        state = mix(state, ab.stride);
+    }
+    for (uint32_t i = 0; i < sd.image_count; ++i) {
+        state = mix(state, handle_bits(sd.images[i].imageView));
+        state = mix(state, handle_bits(sd.images[i].sampler));
+    }
+    uint64_t content = state;
+    for (uint32_t i = 0; i < vb.input.count; ++i)
+        content = mix(mix(content, handle_bits(vb.buffers[i])), vb.offsets[i]);
+    content = mix(mix(content, handle_bits(indices.span.buffer)), indices.span.offset);
+    const uint64_t uploads = C.vertex_uploads + C.texture_uploads;
+    if (uploads != s_draw_repeat_uploads) content = mix(content, ~uploads); // never matches an earlier frame
+    s_draw_repeat_uploads = uploads;
+    s_draw_repeats.draw(gx2vk::present_count(), state, content);
+}
+
 bool issue_draw_program(Program* prog, uint8_t* mem, uint32_t prim, uint32_t count, uint32_t first_vertex,
                         const IndexStream& indices, bool xfb, void (*hook)(bool, VkCommandBuffer)) {
     gx2vk::CommandBatch command_batch;
@@ -5694,6 +5747,7 @@ bool issue_draw_program(Program* prog, uint8_t* mem, uint32_t prim, uint32_t cou
             stages_ok = build_stage(mem, *prog, 0, sd) && build_stage(mem, *prog, 1, sd);
         }
         if (!stages_ok) return any;
+        if (draw_repeat_stats_enabled()) note_draw_repeat(*prog, pipeline, vb, sd, indices, count, first_vertex);
         // Refreshing a sampled depth array can end rendering for its copies.
         if (!ensure_rendering(streamout_only)) return any;
         // A trace readback or capture may have submitted since the state was
@@ -6063,6 +6117,7 @@ void gx2_render_draw_indexed(uint32_t prim_type, uint32_t count, uint32_t index_
     const VkPrimitiveTopology topology = vk_topology(prim_type);
     IndexStream stream;
     stream.indexed = true;
+    stream.guest_addr = idx_guest_addr;
     // Ordinary indexed primitives need no expansion. Preserve their native
     // width and fill the mapped upload directly, without a heap-backed u32
     // vector or a second copy. Fixed restart uses the sentinel of that width.
@@ -6536,6 +6591,9 @@ bool gx2_render_vk_finish() {
 }
 Gx2StreamOutStats gx2_render_vk_streamout_stats() {
     return s_streamout_stats;
+}
+Gx2DrawRepeatTotals gx2_render_vk_draw_repeats() {
+    return s_draw_repeats.totals();
 }
 // Texture uploads read guest storage at bind time (gx2_render_vk.cpp).
 void gx2r_streamout_flush_if_overlaps(uint8_t* mem, uint32_t address, uint64_t size) {

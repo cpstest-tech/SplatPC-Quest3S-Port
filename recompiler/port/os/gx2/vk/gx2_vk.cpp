@@ -597,6 +597,16 @@ void report_android_present_timing() {
         (unsigned long long)(waits.ages[2] - last_waits.ages[2]),
         (unsigned long long)(waits.ages[3] - last_waits.ages[3]),
         double(waits.behind - last_waits.behind) / double(std::max<uint64_t>(waits.waits - last_waits.waits, 1)));
+    static Gx2DrawRepeatTotals last_repeats;
+    const auto repeats = gx2_render_vk_draw_repeats();
+    if (const uint64_t draws = repeats.draws - last_repeats.draws) {
+        __android_log_print(ANDROID_LOG_DEBUG, tag,
+                            "draw repeats: %.0f draws per frame, same state %.1f%%, same content %.1f%%",
+                            double(draws) / double(std::max<uint64_t>(repeats.frames - last_repeats.frames, 1)),
+                            100.0 * double(repeats.same_state - last_repeats.same_state) / double(draws),
+                            100.0 * double(repeats.same_content - last_repeats.same_content) / double(draws));
+    }
+    last_repeats = repeats;
     last_waits = waits;
     last_xfb = xfb;
     last_barriers = s_barriers;
