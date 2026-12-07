@@ -21,6 +21,8 @@
 #endif
 #if defined(_M_X64) || defined(__x86_64__)
 #include <emmintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 #include <algorithm>
 #include <array>
@@ -646,6 +648,22 @@ void mark_tags(const uint8_t* begin, size_t bytes, uint32_t limit, uint64_t* liv
             check(i + unsigned(std::countr_zero(unsigned(mask))));
             mask &= mask - 1;
         }
+    }
+#elif defined(__aarch64__)
+    // A cache line per step; tags are rare, so a line without one costs a few vector compares.
+    static const bool scalar = [] {
+        const char* v = std::getenv("RBREW_SWEEP_SCALAR");
+        return v && v[0] == '1';
+    }();
+    const uint32x4_t wanted = vdupq_n_u32(nop);
+    for (; !scalar && i + 16 <= count; i += 16) {
+        const uint32x4_t a = vceqq_u32(vld1q_u32(words + i), wanted);
+        const uint32x4_t b = vceqq_u32(vld1q_u32(words + i + 4), wanted);
+        const uint32x4_t c = vceqq_u32(vld1q_u32(words + i + 8), wanted);
+        const uint32x4_t d = vceqq_u32(vld1q_u32(words + i + 12), wanted);
+        if (vmaxvq_u32(vorrq_u32(vorrq_u32(a, b), vorrq_u32(c, d))) == 0) continue;
+        for (size_t j = i; j < i + 16; ++j)
+            if (words[j] == nop) check(j);
     }
 #endif
     for (; i < count; ++i)
