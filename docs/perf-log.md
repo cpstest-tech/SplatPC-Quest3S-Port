@@ -317,3 +317,16 @@ Taratura (2 run per caso, stessa build):
 **Controllo visivo fuori dalla piazza:** hub di Octo Valley (tocco sul pulsante del GamePad in (512, 54) al frame 1100, frame 1800 / 2100 / 2400), stessa build con tutte le modifiche al renderer del pomeriggio disattivate dalle variabili (`RBREW_VBO_MRU=32;RBREW_PIPELINE_MRU=64;RBREW_UBO_MRU=256;RBREW_UBO_PUBLISH_EPOCH=0;RBREW_DL_MRU=64;RBREW_XFB_ALL_BINDINGS=1;RBREW_SWEEP_SCALAR=1`) e attive: stesse immagini (cambia solo il colore dell'inchiostro, casuale a ogni avvio).
 | 12 | Render thread a priorità più alta del thread di gioco (nice −12 contro −8, verificato con `ps`): il profilo off-CPU lo mostrava pronto ma senza core per ~15% del tempo | 33,23 / 33,09 / 35,41 contro 33,42 / 33,73 / 32,67 FPS: la differenza media (+0,6) viene da una sola run | **SCARTATO** |
 | 13 | **La telecamera legge la testa più recente** (`view()` rilegge la posa che il thread XR aggiorna a ogni refresh, invece di quella letta con l'input a inizio frame). `RBREW_VR_LATE_HEAD=0` torna alla lettura con l'input | Oscillazione ±45° a 180°/s, senza bordo, 3+3 run: età dell'immagine **33,60 → 30,13 ms**; offset 1,12 → 1,09° (la predizione lo compensava già); FPS 36,5 → 37,8 (rumore). Serve soprattutto per la posizione della testa, che non è predetta né corretta dal compositor | **TENUTO** |
+
+## Risultato del pomeriggio
+
+APK di stamattina (`3b6d062`) contro `main` finale (`4b20760`), installati a turno sullo stesso visore, impostazioni del giocatore, offline.
+
+| Scena | FPS prima (run) | FPS dopo (run) | Media | P95 | Nero girando |
+|---|---|---|---|---|---|
+| Piazza ferma | 30,73 / 31,21 / 30,90 | 33,82 / 31,90 / 33,37 | 30,95 → **33,03 (+6,7%)** | 38,2 → 36,2 ms | 2,5° fissi → **0** |
+| Rotazione 180°/s | 45,61 / 44,98 | 47,48 / 47,42 | 45,30 → **47,45 (+4,7%)** | 32,7 → 31,5 ms | 9,3° medi in ogni refresh → **0,00°** medi (0,05% dei refresh, max 1,2°) |
+
+La build di stamattina non ha la misura del nero: il 9,3° viene dalla build nuova con `RBREW_VR_PREDICT=0;RBREW_VR_OVERSCAN=0`, che presenta il layer come prima.
+
+**Aperto:** con il bordo da 10° i refresh stale del compositor durante la rotazione salgono (11 → 28/s): lo swapchain più grande allunga la copia sulla GPU (0,84 → 0,87). In quei refresh il compositor riproietta l'immagine precedente con la testa aggiornata, quindi la rotazione resta fluida; da verificare indossando il visore. Il resto del render thread è dominato da cache miss su migliaia di mesh e uniform per frame: servono cambi più grandi (stato dei draw risolto per lista).
