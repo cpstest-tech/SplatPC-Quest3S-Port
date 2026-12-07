@@ -333,3 +333,4 @@ La build di stamattina non ha la misura del nero: il 9,3° viene dalla build nuo
 | 14 | Drain del recorder prima del lock in `present()`, rimisurato sugli stale (4+4 run, rotazione 180°/s) | Stale 32,4 / 31,0 / 27,8 / 28,5 → 25,3 / 27,0 / 30,3 / 25,2 per secondo (intervalli sovrapposti); FPS 47,53 contro 47,44, età dell'immagine 27,25 contro 27,20 ms | **SCARTATO** |
 
 **Build finale (`4b20760`), 5 minuti di oscillazione** (±60° a 150°/s di picco): 39,38 FPS, P95 31,4 ms, 5 frame oltre 50 ms (max 69 ms); età dell'immagine 28,7 ms (31,6 nella sessione lunga prima della lettura tardiva della testa); **nero 0,00° anche al massimo**; stale 0,1/s. Gli stale alti si vedono solo nella rotazione continua a 180°/s, dove il gioco gira a ~47 FPS.
+| 15 | Cache davanti ai programmi 128 → 2048 voci (`s_prog_mru`) | `resolve_active_program` 1,21 → 1,12 ms per frame; render thread 24,33 contro 24,66 ms e FPS 32,7 contro 32,1, nel rumore | **SCARTATO** |
