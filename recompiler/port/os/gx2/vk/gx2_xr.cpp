@@ -5,11 +5,14 @@
 #include "gx2_vk_upscale.h"
 #include "gx2_imgui_overlay.h"
 #include "../../../hooks/vr_first_person.h"
+#include "../../../hooks/vr_latency.h"
 #include "../../../hooks/vr_presentation.h"
 #include "../../../runtime/host_thread_role.h"
 #include "../../../runtime/rbrew_diagnostics.h"
 #include <SDL.h>
 #include <SDL_system.h>
+#include <android/log.h>
+#include <sys/system_properties.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <pthread.h>
@@ -76,6 +79,7 @@ namespace {
     X(xrGetActionStateVector2f)                                                                                        \
     X(xrCreateActionSpace)                                                                                             \
     X(xrLocateSpace)                                                                                                   \
+    X(xrLocateViews)                                                                                                   \
     X(xrApplyHapticFeedback)
 
 struct Api {
@@ -140,9 +144,11 @@ struct Content {
     bool first_person = false;
     XrCompositionLayerSettingsFlagsFB projection_filters = 0;
     rbrew_vr::RenderedView view;
-    bool hud = false;                // the HUD is on its own layer (s_hud), not in the projection
-    std::array<float, 2> hud_size{}; // metres, at kHudDistance
-    bool wrist = false;              // the wrist map is shown
+    uint32_t sequence = 0;                     // counts the first-person images
+    std::array<float, 2> overscan{1.0f, 1.0f}; // the swapchain's size over the frame's, around it (repeated edge)
+    bool hud = false;                          // the HUD is on its own layer (s_hud), not in the projection
+    std::array<float, 2> hud_size{};           // metres, at kHudDistance
+    bool wrist = false;                        // the wrist map is shown
     bool gauge = false;
     float ink = 0;
     bool menu = false;       // the settings menu panel has an image
@@ -320,7 +326,117 @@ rbrew_vr::Pose locate(XrSpace space, XrTime time) {
     pose.orientation = {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w};
     pose.velocity_valid = (velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) != 0;
     pose.linear_velocity = {velocity.linearVelocity.x, velocity.linearVelocity.y, velocity.linearVelocity.z};
+    pose.angular_valid = (velocity.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT) != 0;
+    pose.angular_velocity = {velocity.angularVelocity.x, velocity.angularVelocity.y, velocity.angularVelocity.z};
     return pose;
+}
+
+const rbrew_vr::TestTurn& test_turn() {
+    static const rbrew_vr::TestTurn turn = [] {
+        constexpr float kDegrees = rbrew_vr::kDegreesToRadians;
+        const char* rate = std::getenv("RBREW_VR_TEST_TURN");
+        const char* swing = std::getenv("RBREW_VR_TEST_SWING");
+        return rbrew_vr::TestTurn{rate ? float(std::atof(rate)) * kDegrees : 0.0f,
+                                  swing ? float(std::atof(swing)) * kDegrees : 0.0f};
+    }();
+    return turn;
+}
+
+// Frame thread: how late the game's images reach the display (vr_latency.h).
+rbrew_vr::LatencyEstimate s_latency;
+
+// The head for the game: with the test turn added, and turned ahead by the share of the render delay the options
+// ask for, so the image shown later was rendered close to the head that sees it.
+rbrew_vr::Pose game_head(XrTime time) {
+    rbrew_vr::Pose head = locate(s_view_space, time);
+    if (!head.valid) return head;
+    const double seconds = double(time) * 1e-9;
+    const rbrew_vr::TestTurn& test = test_turn();
+    if (test.active()) {
+        head.orientation = rbrew_vr::yaw_rotation(test.yaw(seconds)) * head.orientation;
+        head.angular_velocity = head.angular_velocity + rbrew_vr::Vec3{0, -test.speed(seconds), 0};
+        head.angular_valid = true;
+    }
+    const float lead = float(s_latency.value()) * rbrew_vr::options().predict;
+    if (head.angular_valid && s_latency.ready() && lead > 0 && rbrew_vr::enabled())
+        head.orientation = rbrew_vr::integrate(head.orientation, head.angular_velocity, std::min(lead, 0.15f));
+    return head;
+}
+
+// Display frames with a first-person layer: how far the layer is from the head that sees it, and how much of the
+// eyes' view it leaves black, logged every 2 s with `adb shell setprop log.tag.SplatPCPerf D`.
+struct TurnStats {
+    double start = 0;
+    uint32_t frames = 0, uncovered_frames = 0, images = 0;
+    double offset = 0, offset_max = 0, uncovered = 0, uncovered_max = 0, age = 0;
+    std::array<rbrew_vr::Fov, 2> eyes{};
+    // The frame loop: waiting for the queue lock, and in xrEndFrame (seconds).
+    uint32_t loops = 0;
+    double lock_wait = 0, lock_wait_max = 0, end = 0, end_max = 0;
+};
+TurnStats s_turn_stats;
+
+bool perf_log_enabled() {
+    static const bool enabled = [] {
+        char level[PROP_VALUE_MAX]{};
+        __system_property_get("log.tag.SplatPCPerf", level);
+        return level[0] == 'D' || level[0] == 'V';
+    }();
+    return enabled;
+}
+
+double deg(float radians) {
+    return radians / rbrew_vr::kDegreesToRadians;
+}
+
+void report_turn(TurnStats& t, double now) {
+    if (t.start == 0) t.start = now;
+    if (now - t.start < 2.0) return;
+    if (t.frames)
+        __android_log_print(ANDROID_LOG_DEBUG, "SplatPCPerf",
+                            "vr turn: frames %u images %u age %.1f ms lead %.1f ms | offset %.2f max %.2f deg | "
+                            "uncovered %.2f max %.2f deg, frames %.1f%% | eye fov %.1f %.1f %.1f %.1f / %.1f %.1f "
+                            "%.1f %.1f | loop %u lock %.2f max %.2f ms end %.2f max %.2f ms",
+                            t.frames, t.images, t.images ? t.age / t.images * 1e3 : 0.0, s_latency.value() * 1e3,
+                            t.offset / t.frames, t.offset_max, t.uncovered / t.frames, t.uncovered_max,
+                            100.0 * t.uncovered_frames / t.frames, deg(t.eyes[0].left), deg(t.eyes[0].right),
+                            deg(t.eyes[0].up), deg(t.eyes[0].down), deg(t.eyes[1].left), deg(t.eyes[1].right),
+                            deg(t.eyes[1].up), deg(t.eyes[1].down), t.loops,
+                            t.loops ? t.lock_wait / t.loops * 1e3 : 0.0, t.lock_wait_max * 1e3,
+                            t.loops ? t.end / t.loops * 1e3 : 0.0, t.end_max * 1e3);
+    t = {};
+    t.start = now;
+}
+
+void measure_turn(const XrFrameState& state, rbrew_vr::Quat layer, float half_x, float half_y) {
+    XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO};
+    info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    info.displayTime = state.predictedDisplayTime;
+    info.space = s_space;
+    XrViewState view_state{XR_TYPE_VIEW_STATE};
+    std::array<XrView, 2> views{XrView{XR_TYPE_VIEW}, XrView{XR_TYPE_VIEW}};
+    uint32_t count = 0;
+    if (!XR_SUCCEEDED(x.xrLocateViews(s_session, &info, &view_state, uint32_t(views.size()), &count, views.data())) ||
+        count != views.size() || !(view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT))
+        return;
+    float uncovered = 0, offset = 0;
+    TurnStats& t = s_turn_stats;
+    for (size_t i = 0; i < views.size(); ++i) {
+        const XrView& v = views[i];
+        const XrQuaternionf& q = v.pose.orientation;
+        const rbrew_vr::Quat eye{q.x, q.y, q.z, q.w};
+        const rbrew_vr::Fov fov{v.fov.angleLeft, v.fov.angleRight, v.fov.angleUp, v.fov.angleDown};
+        t.eyes[i] = fov;
+        uncovered = std::max(uncovered, rbrew_vr::uncovered_degrees(eye, fov, layer, half_x, half_y));
+        offset = std::max(offset, rbrew_vr::angle_between(eye, layer) / rbrew_vr::kDegreesToRadians);
+    }
+    ++t.frames;
+    t.offset += offset;
+    t.offset_max = std::max<double>(t.offset_max, offset);
+    t.uncovered += uncovered;
+    t.uncovered_max = std::max<double>(t.uncovered_max, uncovered);
+    t.uncovered_frames += uncovered > 0.1f;
+    report_turn(t, double(state.predictedDisplayTime) * 1e-9);
 }
 
 XrPosef to_xr(const rbrew_vr::Pose& pose) {
@@ -382,7 +498,7 @@ void update_pad(XrTime time) {
     Pad pad;
     rbrew_vr::Frame frame;
     frame.time = double(time) * 1e-9;
-    frame.head = locate(s_view_space, time);
+    frame.head = game_head(time);
     if (focused) {
         XrActiveActionSet active{s_actions, XR_NULL_PATH};
         XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -841,10 +957,25 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
         const float half_y = 0.5f * c.view.fovy * rbrew_vr::kDegreesToRadians;
         const float aspect = c.view.aspect;
         const float half_x = std::atan(std::tan(half_y) * aspect);
+        const float layer_x = std::atan(std::tan(half_x) * c.overscan[0]);
+        const float layer_y = std::atan(std::tan(half_y) * c.overscan[1]);
+        const double display = double(state.predictedDisplayTime) * 1e-9;
+        static uint32_t shown = 0;
+        // The head moves on while an image stays up for several display frames: every one of them counts.
+        s_latency.add(display - c.view.time);
+        if (std::exchange(shown, c.sequence) != c.sequence) {
+            s_turn_stats.age += display - c.view.time;
+            ++s_turn_stats.images;
+        }
+        rbrew_vr::Pose head = c.view.head;
+        // The test turn moves no real head: the layer goes where a head turning that way would see it.
+        if (test_turn().active())
+            head.orientation = rbrew_vr::yaw_rotation(-test_turn().yaw(display)) * head.orientation;
+        if (perf_log_enabled()) measure_turn(state, head.orientation, layer_x, layer_y);
         for (XrCompositionLayerProjectionView& view : layers.views) {
             view = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
-            view.pose = to_xr(c.view.head);
-            view.fov = {-half_x, half_x, half_y, -half_y};
+            view.pose = to_xr(head);
+            view.fov = {-layer_x, layer_x, layer_y, -layer_y};
             view.subImage.swapchain = s_screen.handle;
             view.subImage.imageRect = {{0, 0}, {width, height}};
         }
@@ -1108,9 +1239,18 @@ void frame_loop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
+        using Clock = std::chrono::steady_clock;
+        auto seconds = [](Clock::time_point from) {
+            return std::chrono::duration<double>(Clock::now() - from).count();
+        };
+        TurnStats& t = s_turn_stats;
         XrFrameBeginInfo begin_info{XR_TYPE_FRAME_BEGIN_INFO};
         {
+            const auto asked = Clock::now();
             std::lock_guard lock(gx2vk::queue_mutex());
+            const double waited = seconds(asked);
+            t.lock_wait += waited;
+            t.lock_wait_max = std::max(t.lock_wait_max, waited);
             if (!ok(x.xrBeginFrame(s_session, &begin_info), "xrBeginFrame")) continue;
         }
         s_rendering = bool(state.shouldRender);
@@ -1122,7 +1262,11 @@ void frame_loop() {
             hands = s_frame;
         }
         update_panels(hands, double(state.predictedDisplayPeriod) * 1e-9);
+        const auto asked = Clock::now();
         std::lock_guard lock(gx2vk::queue_mutex());
+        const double waited = seconds(asked);
+        t.lock_wait += waited;
+        t.lock_wait_max = std::max(t.lock_wait_max, waited);
         Layers layers;
         build_layers(layers, state, hands);
         if (state.shouldRender) add_panels(layers);
@@ -1131,7 +1275,12 @@ void frame_loop() {
         end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         end.layerCount = layers.count;
         end.layers = layers.list;
+        const auto ending = Clock::now();
         ok(x.xrEndFrame(s_session, &end), "xrEndFrame");
+        const double ended = seconds(ending);
+        t.end += ended;
+        t.end_max = std::max(t.end_max, ended);
+        ++t.loops;
     }
 }
 
@@ -1325,22 +1474,30 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     const bool split = first_person && options.hud_layer && scene && scene->image && scene->desc.format == format &&
                        s_hud_extract.prepare(source, *scene, srgb_of(format));
     gx2vk::Image& world = split ? *scene : source;
-    if (world && output != std::array{width, height} && rbrew_vr::enabled() && options.upscale && !s_upscale_rejected)
+    const bool upscale = output != std::array{width, height} && rbrew_vr::enabled() && options.upscale;
+    const std::array<uint32_t, 2> frame = upscale ? output : std::array{width, height};
+    const auto border = first_person
+                            ? rbrew_vr::overscan_border(frame[0], frame[1], view.aspect, view.fovy, options.overscan)
+                            : std::array<uint32_t, 2>{};
+    const std::array<uint32_t, 2> padded{frame[0] + 2 * border[0], frame[1] + 2 * border[1]};
+    if (world && (upscale || border[0] || border[1]) && !s_upscale_rejected)
         input = s_upscale.prepare(world, srgb_of(format));
 
     std::lock_guard lock(gx2vk::queue_mutex());
     if (!s_running.load() || !s_rendering.load()) return false;
     Batch batch;
     bool copied = false;
-    if (input && !ensure_swapchain(s_screen, format, output[0], output[1], true)) {
+    if (input && !ensure_swapchain(s_screen, format, padded[0], padded[1], true)) {
         s_upscale_rejected = true;
         input = VK_NULL_HANDLE;
     }
     if (world && width && height && (input || ensure_swapchain(s_screen, format, width, height)))
         if (const VkImage target = batch.acquire(s_screen)) {
             if (input) {
+                const gx2vk::UpscaleArea area{
+                    {padded[0], padded[1]}, {int32_t(border[0]), int32_t(border[1])}, {frame[0], frame[1]}};
                 s_upscale.record(batch.cmd(), input, {width, height}, s_screen.views[s_screen.pending], s_screen.format,
-                                 {output[0], output[1]}, options.antialias);
+                                 area, options.antialias);
             } else {
                 record_copy(batch.cmd(), world.image, target, width, height);
             }
@@ -1375,14 +1532,18 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     Content& c = s_content;
     copied = copied && s_screen.pending == UINT32_MAX && s_screen.released;
     if (copied) {
-        const auto filters = projection_filters(input != VK_NULL_HANDLE, options.antialias);
+        const bool upscaled = input && upscale;
+        const auto filters = projection_filters(upscaled, options.antialias);
         if (first_person && (!c.first_person || c.projection_filters != filters))
             RBREW_LOG_INFO("xr", "first-person scanout %ux%u -> %ux%u, spatial AA %d, compositor flags 0x%llx", width,
-                           height, s_screen.width, s_screen.height, int(input && options.antialias),
+                           height, s_screen.width, s_screen.height, int(upscaled && options.antialias),
                            static_cast<unsigned long long>(filters));
+        c.overscan = input ? std::array{float(padded[0]) / float(frame[0]), float(padded[1]) / float(frame[1])}
+                           : std::array{1.0f, 1.0f};
         c.first_person = first_person;
         c.projection_filters = filters;
         c.view = view;
+        c.sequence += first_person;
         // A HUD image that missed this frame still matches its layout; a frame with the HUD inside has none.
         c.hud = split && s_hud.ready() && s_hud.width == hud.width && s_hud.height == hud.height;
         if (c.hud) c.hud_size = rbrew_vr::hud_quad_size(hud, width, height, view.aspect, view.fovy, kHudDistance);

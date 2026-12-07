@@ -23,6 +23,20 @@ inline std::array<uint32_t, 2> upscaled_size(uint32_t width, uint32_t height, ui
     return {uint32_t(std::lround(width * scale)), uint32_t(std::lround(height * scale))};
 }
 
+// Pixels added on each side of a first-person frame of `width` x `height` (rendered with `aspect` and `fovy`) so its
+// layer reaches `degrees` further out: the reprojection of a turning head shows the frame's repeated edge, not black.
+inline std::array<uint32_t, 2> overscan_border(uint32_t width, uint32_t height, float aspect, float fovy,
+                                               float degrees) {
+    if (!(degrees > 0)) return {0, 0};
+    const float half_y = fovy * kDegreesToRadians * 0.5f;
+    const float half_x = std::atan(std::tan(half_y) * aspect);
+    auto border = [&](uint32_t size, float half) {
+        const float wider = std::min(half + degrees * kDegreesToRadians, 80 * kDegreesToRadians);
+        return uint32_t(std::lround(size * (std::tan(wider) / std::tan(half) - 1.0f) * 0.5f));
+    };
+    return {border(width, half_x), border(height, half_y)};
+}
+
 inline std::array<float, 2> hud_scale(float aspect, float fovy) {
     // Fit the TV layout inside the central 76 degrees and keep its proportions in the headset.
     const float half_width = std::tan(fovy * kDegreesToRadians * 0.5f) * aspect;

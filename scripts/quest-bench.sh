@@ -12,6 +12,10 @@
 #   scripts/quest-bench.sh <name> ["RBREW_X=1;RBREW_Y=2"]
 #   RUNS=3 WARMUP=30 MEASURE=60 scripts/quest-bench.sh baseline
 #   PROFILE=1 scripts/quest-bench.sh turn "RBREW_VR_TEST_TURN=180"   # also simpleperf + spike report
+#
+# RBREW_VR_TEST_TURN=<degrees/s> adds a head turn to the headset on the desk (RBREW_VR_TEST_SWING=<degrees>:
+# a swing to either side at that peak speed). The "turn" line of the summary says how far the shown image
+# lags the head and how many degrees of the eyes' view it leaves black (hooks/vr_latency.h).
 set -euo pipefail
 
 name=${1:?usage: $0 <name> [env]}

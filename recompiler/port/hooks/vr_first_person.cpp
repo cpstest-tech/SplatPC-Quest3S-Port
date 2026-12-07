@@ -85,16 +85,6 @@ Vec3 to_vec(const float v[3]) {
     return {v[0], v[1], v[2]};
 }
 
-// Benchmarks: RBREW_VR_TEST_TURN=<degrees per second> keeps turning the view, as a fast head turn does,
-// with the headset still on a desk.
-float test_turn_rate() {
-    static const float rate = [] {
-        const char* value = std::getenv("RBREW_VR_TEST_TURN");
-        return value ? float(std::atof(value)) * kDegrees : 0.0f;
-    }();
-    return rate;
-}
-
 } // namespace
 
 bool enabled() {
@@ -271,7 +261,6 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     const double now = f.time;
     const float dt = s.last_view_time < 0 ? 1.0f : float(std::clamp(now - s.last_view_time, 0.0, 0.1));
     s.last_view_time = now;
-    if (test_turn_rate() != 0) s.world_yaw = wrap_angle(s.world_yaw + test_turn_rate() * dt);
     const float ease = std::min(dt * 15.0f, 1.0f);
     s.eye_now += (eye_target - s.eye_now) * ease;
     s.squid_blend += ((squid ? 1.0f : 0.0f) - s.squid_blend) * ease;
@@ -293,7 +282,8 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     up[0] = head_up.x, up[1] = head_up.y, up[2] = head_up.z;
 
     std::lock_guard lock(s.shared);
-    s.rendered = {f.head, turn(game_forward, -s.world_yaw), aspect, std::clamp(fovy, 20.0f, 120.0f), s.aim_valid};
+    s.rendered = {f.head,     f.time, turn(game_forward, -s.world_yaw), aspect, std::clamp(fovy, 20.0f, 120.0f),
+                  s.aim_valid};
     s.frames_since_view.store(0, std::memory_order_relaxed);
     s.in_first_person.store(true, std::memory_order_release);
     return true;

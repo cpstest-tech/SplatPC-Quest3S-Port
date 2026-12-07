@@ -1146,6 +1146,11 @@ void build_vr_page() {
         dirty |= ImGui::SliderFloat("Field of view", &o.fovy, 60.0f, 110.0f, "%.0f degrees");
         dirty |= ImGui::Checkbox("Square view (sharper: no pixels outside the lenses)", &o.square_view);
         ImGui::TextDisabled("Experimental. Turn it off if the picture looks stretched.");
+        dirty |= ImGui::SliderFloat("Head prediction", &o.predict, 0.0f, 1.5f, "%.2f");
+        ImGui::SetItemTooltip("Renders where your head will be when the picture is shown: smaller black edges "
+                              "when turning. 1 = the measured delay, 0 = off.");
+        dirty |= ImGui::SliderFloat("Edge fill", &o.overscan, 0.0f, 20.0f, "%.0f degrees");
+        ImGui::SetItemTooltip("Repeats the picture's edge this far around it, instead of black, when you turn.");
         dirty |= ImGui::SliderFloat("Your eye height", &o.user_eye, 1.0f, 2.0f, "%.2f m");
         dirty |= ImGui::Checkbox("Spatial upscaling (up to 1.5x)", &o.upscale);
         dirty |= ImGui::Checkbox("Smooth jagged edges", &o.antialias);

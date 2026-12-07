@@ -260,3 +260,25 @@ GPU dal ~0,67 al ~0,78 di utilizzo: CPU e GPU ora lavorano in parallelo. La graf
 **Dove va il tempo adesso** (profilo della build finale, piazza ferma): render thread 29 ms di CPU per frame (`issue_draw_program` 4,6, `build_stage` 2,8, `use_recording` 1,9, `gx2_render_upload_texture` 1,8, `replay_baked` 1,7, `call_display_list` 1,7), thread di gioco 24 ms, recorder 12 ms. Il limite ora è il render thread. Nei frame lenti rimasti pesano lo sweep delle display list (+10 ms sul suo thread) e la telemetria di sistema Meta (+5,6 ms). Prossimi passi possibili: lavoro per draw del render thread; scansione dello sweep solo sulle pagine scritte dall'ultimo sweep; `count_list_queries` (1,2 ms/frame sul thread di gioco, con mutex e hash per ogni chiamata di lista).
 
 **Submit ogni N draw, ritarato dopo le modifiche** (offline, 2 run per valore): 200 → 28,65 / 29,40 FPS, 300 → 28,19 / 28,42, 500 → 28,35 / 27,82. 200 è ~2,5% sopra 300, dentro il rumore, con più frame stale del compositor (0,4–0,8/s contro 0,0–0,1). **Nessun cambio**: resta 300.
+
+---
+
+# Bordi neri girando la testa (7 dicembre 2026, pomeriggio)
+
+## Misura
+
+Il compositor del Quest mostra l'ultima immagine del gioco ruotata verso la testa del momento. Se la testa è girata rispetto a quella con cui il gioco ha renderizzato, una parte della vista resta fuori dall'immagine: nero.
+
+- **`RBREW_VR_TEST_TURN` ora gira la testa, non solo la vista del gioco.** Al gioco arriva la testa ruotata, e il layer viene presentato dove lo vedrebbe una testa che gira davvero (sul tavolo la testa vera è ferma). Così il benchmark riproduce anche la riproiezione e i bordi. `RBREW_VR_TEST_SWING=<gradi>` fa un'oscillazione a destra e sinistra alla stessa velocità di picco, con accelerazioni e frenate come una testa vera. Il carico per il gioco è lo stesso del vecchio test (la vista ruota alla stessa velocità).
+- **Riga `vr turn` nel log SplatPCPerf** (ogni 2 s), riassunta da `quest-bench-summary.py`: età dell'immagine al primo refresh che la mostra, angolo tra il layer e la testa che lo vede (offset) e **gradi della vista degli occhi lasciati neri** (`hooks/vr_latency.h`, `uncovered_degrees`, dai FOV reali degli occhi letti con `xrLocateViews`).
+- **FOV degli occhi del Quest 3S:** esterno 49°, interno 45°, su 48°, giù 50°. Il layer a 95° copre 47,5° per lato: **anche a testa ferma restano neri 2,5° in basso e 1,5° sul lato esterno**, in ogni frame.
+
+## Esperimenti
+
+| # | Modifica | Misura (3 run alternati per caso, 1080p, offline) | Verdetto |
+|---|---|---|---|
+| 1 | **Predizione della testa.** Il gioco riceve la testa ruotata in avanti (velocità angolare del visore) di quanto dura davvero il percorso posa → display, misurato a ogni refresh (media mobile, i blocchi la spostano poco). Opzione `predict` (`RBREW_VR_PREDICT`), 1 = tutto il ritardo misurato | Rotazione 180°/s: offset medio 6,76 → **1,62°**, gradi neri medi 9,30 → **3,56°**. Oscillazione ±45°: offset 5,24 → **1,26°**, neri 7,27 → **3,22°**. FPS uguali (46,9 / 46,1 e 35,5 / 36,2, nel rumore). I massimi (15–23°) restano legati ai blocchi da 100–190 ms, in cui l'immagine resta ferma comunque | **TENUTO** |
+| 2 | **Bordo che ripete l'immagine (overscan).** Lo swapchain del layer è più grande dell'immagine del gioco e il layer copre 6° in più per lato; i pixel fuori dall'immagine ripetono il suo bordo (clamp nello shader di upscale, che a 1:1 copia i pixel senza filtro). Nessun draw in più per il gioco. Opzione `overscan` (`RBREW_VR_OVERSCAN`, gradi, 6 di default), nel menu VR come "Edge fill" | Rotazione 180°/s (con predizione): gradi neri medi 3,59 → **0,05°**, frame del display con nero 100% → **4%**. Testa ferma: 2,50° → **0**. FPS 31,56 → 31,38 da fermo (±0,35 tra run) e 46,65 → 46,22 girando, GPU 0,80 / 0,86 in entrambi. Screenshot del compositor da fermo: stessa inquadratura e nitidezza | **TENUTO** |
+| 3 | Drain del recorder prima di prendere il lock della coda in `present()`: l'ipotesi era che il thread XR (`xrBeginFrame`/`xrEndFrame`) aspettasse quel lock e perdesse refresh | Attesa del lock nel loop XR già 0,01 ms in media (max 0,3–2,6 ms) senza la modifica; frame stale 24,2 → 18,3/s, FPS 46,65 → 45,93, nel rumore. Il loop XR gira a ~103 Hz invece di 120 durante la rotazione per un altro motivo | **SCARTATO** |
+
+La predizione e il bordo insieme: girando a 180°/s la parte nera passa da 9,30° medi in ogni frame (rotazione, senza nessuna delle due) a 0,05° medi, presente in 1 frame su 25. I picchi rimasti coincidono con i blocchi del gioco (100–190 ms con la stessa immagine), che nessuna delle due modifiche può coprire.
