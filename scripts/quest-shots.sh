@@ -28,7 +28,7 @@ for tag in $tags; do
     env="$env;RBREW_INPUT_SCRIPT=$input${extra_env:+;$extra_env}"
     "${adb[@]}" shell am start -a android.intent.action.MAIN -c com.oculus.intent.category.VR \
         -n "$package/.SplatoonActivity" --es rbrew_env "'$env'" > /dev/null
-    sleep $((40 + to / 40))
+    sleep $((40 + to / 25))
     for f in $("${adb[@]}" shell "run-as $package ls files/dump"); do
         "${adb[@]}" exec-out run-as "$package" cat "files/dump/$f" > "$out/$tag-$f"
     done
