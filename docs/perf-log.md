@@ -301,3 +301,11 @@ Durante un'oscillazione della testa (±60° a 90°/s di picco) con predizione e 
 Profilo off-CPU della piazza (`simpleperf --trace-offcpu`): il thread di gioco passa ~22% del tempo in `GX2DrawDone` (`gx2_native_gpu_finish`) ad aspettare che il render thread svuoti la coda; il render thread è pronto ma senza CPU per buona parte del suo tempo fermo (3 core per gioco, render, recorder, XR, audio, sweep). Togliere CPU sprecata agli altri thread aiuta il render thread.
 | 8 | Recorder: attesa del lock della coda con breve spin e poi sleep da 50 µs invece di `sched_yield` in ciclo | `sched_yield` 1,36 → 1,35 ms per frame, render thread 25,25 → 25,46 ms, FPS 31,78 → 31,33: nessun effetto. Il `sched_yield` del profilo viene dal backoff interno di `std::atomic::wait` di libc++ (attese del render thread, `record::drain`, `GX2SwapScanBuffers`, `GX2DrawDone`), non da quel ciclo | **SCARTATO** |
 | 9 | Thread `xr-frame` a priorità più alta (nice −15 invece di −8, verificato con `ps`) per i refresh persi durante la rotazione | Frame stale 21,8/s, come prima: non manca CPU al loop XR. Più probabilmente l'immagine nuova non ha finito sulla GPU al momento del refresh (la copia nello swapchain viene dopo tutto il frame del gioco in coda); il compositor riproietta comunque l'immagine precedente con la testa aggiornata | **SCARTATO** |
+
+Taratura (2 run per caso, stessa build):
+
+| Prova | Misura | Scelta |
+|---|---|---|
+| Quota di predizione 0,8 / 1,0 / 1,2 (oscillazione ±45° a 180°/s, senza bordo) | Offset medio 1,37 / **1,12** / 1,45° | 1,0 |
+| Bordo 6 / 8 / 10° a 240°/s | Refresh con nero 10,9% / 2,6% / **0,35%** (0,14 / 0,05 / 0,01° medi); FPS 47,90 / 47,41 / 46,99, GPU 0,85 / 0,84 / 0,87 (nel rumore) | 10° |
+| Bordo 6 contro 10°, piazza ferma (3 run) | 32,59 contro 32,83 FPS, GPU 0,81 in entrambi | nessun costo |

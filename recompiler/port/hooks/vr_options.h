@@ -31,7 +31,7 @@ struct Options {
     float eye_forward = 0.35f;    // view this far ahead of the head (metres), out of the character's own model
     float aim_gain = 0.85f;       // share of the aim error the game camera turns by per frame
     float predict = 1.0f;         // the head is predicted this share of the measured render delay ahead (vr_latency.h)
-    float overscan = 6.0f;        // degrees past the rendered view on each side, filled with its repeated edge
+    float overscan = 10.0f;       // degrees past the rendered view on each side, filled with its repeated edge
     int refresh = 120;            // display refresh rate asked for (Hz)
     bool boost = true;            // highest CPU/GPU clocks; off = the level the headset holds without heating up
     float screen_width = 2.4f, screen_distance = 2.2f; // theater screen (metres)
