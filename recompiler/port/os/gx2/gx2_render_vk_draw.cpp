@@ -6471,9 +6471,6 @@ bool gx2_render_vk_finish() {
 Gx2StreamOutStats gx2_render_vk_streamout_stats() {
     return s_streamout_stats;
 }
-bool gx2_render_vk_streamouts_deferred() {
-    return streamouts_deferred();
-}
 // Texture uploads read guest storage at bind time (gx2_render_vk.cpp).
 void gx2r_streamout_flush_if_overlaps(uint8_t* mem, uint32_t address, uint64_t size) {
     flush_streamouts_if_overlaps(mem, address, size);

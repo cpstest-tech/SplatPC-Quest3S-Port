@@ -364,7 +364,6 @@ void await_count(const std::atomic<uint64_t>& done, uint64_t target) {
 } // namespace
 
 extern bool g_gx2_has_pending_streamouts; // gx2_render_vk_draw.cpp, render thread
-bool gx2_render_vk_streamouts_deferred(); // gx2_render_vk_draw.cpp
 
 bool gx2_native_frame_overlap() {
     return overlap_requested() && gx2_native_async_active() && !s_overlap_disabled.load(std::memory_order_relaxed);
@@ -376,8 +375,7 @@ bool gx2_native_gpu_finish() {
         struct Finish final : Gx2AsyncWork {
             bool replayable() const override { return false; }
             void run() override {
-                if (g_gx2_has_pending_streamouts && !gx2_render_vk_streamouts_deferred() &&
-                    !s_overlap_disabled.exchange(true))
+                if (g_gx2_has_pending_streamouts && !s_overlap_disabled.exchange(true))
                     RBREW_LOG_INFO("gx2", "frame overlap off: the game reads stream-out results\n");
                 if (gx2_render_vk_finish()) s_finishes.fetch_add(1, std::memory_order_relaxed);
                 s_overlap_done.fetch_add(1, std::memory_order_release);
