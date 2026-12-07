@@ -70,6 +70,7 @@
 using namespace gx2r;
 
 bool g_gx2_has_pending_streamouts = false;
+uint64_t s_streamout_publishes = 0;    // stream-out results copied to guest memory (render thread)
 extern uint64_t g_gx2_render_presents; // gx2_render_vk.cpp, render thread
 
 namespace {
@@ -2918,7 +2919,15 @@ struct PipelineReqMru {
     VkPipeline val = VK_NULL_HANDLE;
     uint64_t epoch = 0;
 };
-static std::array<PipelineReqMru, 64> s_pipeline_req_mru{};
+// Direct-mapped: the plaza binds a few hundred pipelines per frame, and a miss builds and compares a ~1 KB key.
+std::vector<PipelineReqMru>& pipeline_req_mru() {
+    static std::vector<PipelineReqMru> table = [] {
+        const char* value = std::getenv("RBREW_PIPELINE_MRU");
+        const size_t wanted = value ? size_t(std::max(1, std::atoi(value))) : 1024;
+        return std::vector<PipelineReqMru>(std::bit_ceil(wanted));
+    }();
+    return table;
+}
 
 VkPipeline get_pipeline(const PipelineRequest& r) {
     const PipelineSwitches s = pipeline_switches(*r.program);
@@ -2928,7 +2937,9 @@ VkPipeline get_pipeline(const PipelineRequest& r) {
                   (uint32_t(r.blend[0].colorWriteMask) << 19) ^ (r.input.count << 23) ^ (uint32_t(s.discard) << 28) ^
                   (uint32_t(r.xfb) << 29);
     ph ^= ph >> 15;
-    auto& mru = s_pipeline_req_mru[ph & (s_pipeline_req_mru.size() - 1)];
+    ph *= 0x9E3779B1u;
+    auto& table = pipeline_req_mru();
+    auto& mru = table[(ph >> 16 | ph << 16) & (table.size() - 1)];
     if (mru.epoch == cur_epoch && mru.val != VK_NULL_HANDLE && r.program == mru.req.program &&
         r.topology == mru.req.topology && r.xfb == mru.req.xfb && r.ps_uint_mask == mru.req.ps_uint_mask &&
         r.ps_sint_mask == mru.req.ps_sint_mask && r.depth == mru.req.depth && r.stencil == mru.req.stencil &&
@@ -3591,7 +3602,14 @@ struct UboMru {
     UniformKey key{};
     CachedUniform* entry = nullptr;
 };
-std::array<UboMru, 256> s_ubo_mru{};
+std::vector<UboMru>& ubo_mru() {
+    static std::vector<UboMru> table = [] {
+        const char* value = std::getenv("RBREW_UBO_MRU");
+        const size_t wanted = value ? size_t(std::max(1, std::atoi(value))) : 2048;
+        return std::vector<UboMru>(std::bit_ceil(wanted));
+    }();
+    return table;
+}
 // RBREW_UNIFORM_CACHE=0: ignore write-watch generations for uniform blocks and
 // compare guest bytes on every bind (the pre-cache behaviour).
 bool uniform_cache_enabled() {
@@ -3611,6 +3629,26 @@ struct UniformSlotMemo {
     CachedUniform* entry = nullptr;
 };
 UniformSlotMemo s_uniform_slot_memo[2][16];
+
+// Untracked uniform bytes compared once stay verified while the render batch lasts and no stream-out result is
+// copied to guest memory (those copies bypass the write watch). 0: compare at every bind.
+// RBREW_UBO_PUBLISH_EPOCH=0: compare at every bind while any stream-out result is pending.
+uint64_t uniform_verify_id() {
+    static const bool by_publish = [] {
+        const char* v = std::getenv("RBREW_UBO_PUBLISH_EPOCH");
+        return !(v && v[0] == '0');
+    }();
+    if (!by_publish) return g_gx2_has_pending_streamouts ? 0 : gx2_write_watch_batch_id();
+    static uint64_t batch = 0, publishes = 0, id = 0;
+    const uint64_t current = gx2_write_watch_batch_id();
+    if (!current) return 0;
+    if (current != batch || s_streamout_publishes != publishes) {
+        batch = current;
+        publishes = s_streamout_publishes;
+        ++id;
+    }
+    return id;
+}
 
 #ifndef RBREW_DISABLE_LOGGING
 // RBREW_CACHE_VERIFY=1 (diagnostic copies): every write-watch cache hit is
@@ -3646,24 +3684,37 @@ void cache_verify(const char* kind, const uint8_t* mem, uint32_t addr, uint32_t 
                        (unsigned long long)stale_pending, (unsigned long long)stale_missed);
 }
 #endif
+// Direct-mapped front of s_vertex_buffers: the plaza draws thousands of distinct meshes per frame, and a map
+// lookup costs a few cache misses. Entries point at map nodes, which stay put until erased.
 struct VboMru {
     uint64_t key = 0;
     CachedVertexBuffer* ptr = nullptr;
 };
-static std::array<VboMru, 32> s_vbo_mru{};
+std::vector<VboMru>& vbo_mru() {
+    static std::vector<VboMru> table = [] {
+        const char* value = std::getenv("RBREW_VBO_MRU");
+        const size_t wanted = value ? size_t(std::max(1, std::atoi(value))) : 8192;
+        return std::vector<VboMru>(std::bit_ceil(wanted));
+    }();
+    return table;
+}
+VboMru& vbo_mru_slot(uint64_t key) {
+    auto& table = vbo_mru();
+    return table[size_t((key * 0x9E3779B97F4A7C15ull) >> 32) & (table.size() - 1)];
+}
 
 BufferRef cached_vertex_buffer(uint8_t* mem, uint32_t addr, uint32_t size, uint64_t written, uint32_t stride) {
     // AMD bounds checks may cover a full stride after the attribute binding offset.
     const auto padding = std::max(16u, std::min(stride, gx2vk::caps().limits.maxVertexInputBindingStride));
     const VkDeviceSize storage_size = VkDeviceSize(size) + padding;
     const uint64_t key = uint64_t(addr) << 32 | size;
-    const size_t mru_idx = (key ^ (key >> 20) ^ (key >> 35)) & (s_vbo_mru.size() - 1);
+    VboMru& mru = vbo_mru_slot(key);
     CachedVertexBuffer* b_ptr = nullptr;
-    if (s_vbo_mru[mru_idx].ptr && s_vbo_mru[mru_idx].key == key) {
-        b_ptr = s_vbo_mru[mru_idx].ptr;
+    if (mru.ptr && mru.key == key) {
+        b_ptr = mru.ptr;
     } else if (s_last_vbo_ptr && s_last_vbo_key == key) {
         b_ptr = s_last_vbo_ptr;
-        s_vbo_mru[mru_idx] = {key, b_ptr};
+        mru = {key, b_ptr};
     } else {
         auto found = s_vertex_buffers.find(key);
         if (found == s_vertex_buffers.end()) {
@@ -3688,17 +3739,17 @@ BufferRef cached_vertex_buffer(uint8_t* mem, uint32_t addr, uint32_t size, uint6
                     if (it->second.buffer.buffer) s_vertex_bytes -= uint32_t(it->first);
                     gx2vk::destroy_buffer(it->second.buffer);
                     s_vertex_buffers.erase(it);
+                    if (VboMru& slot = vbo_mru_slot(stale); slot.key == stale) slot = {};
                 }
                 s_last_vbo_key = 0;
                 s_last_vbo_ptr = nullptr;
-                s_vbo_mru.fill({});
             }
             found = s_vertex_buffers.try_emplace(key).first;
         }
         b_ptr = &found->second;
         s_last_vbo_key = key;
         s_last_vbo_ptr = b_ptr;
-        s_vbo_mru[mru_idx] = {key, b_ptr};
+        mru = {key, b_ptr};
     }
     auto& b = *b_ptr;
     b.last_use = ++s_vertex_clock;
@@ -4257,7 +4308,7 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
                 const UniformKey key{mem, uint64_t(block.address) << 32 | block.size, uint32_t(bytes)};
                 auto& memo = s_uniform_slot_memo[stage][bank];
                 const uint64_t serial = gx2vk::recording_serial();
-                const uint64_t batch_id = g_gx2_has_pending_streamouts ? 0 : gx2_write_watch_batch_id();
+                const uint64_t batch_id = uniform_verify_id();
                 const bool memo_hit = memo.serial == serial && memo.key == key &&
                                       (written != kGx2WriteUntracked ? written <= memo.written
                                                                      : (batch_id != 0 && memo.batch == batch_id));
@@ -4271,17 +4322,18 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
                 } else {
                     const uint32_t ubo_addr = uint32_t(key.range >> 32);
                     const uint32_t ubo_size = uint32_t(key.range);
+                    auto& ubo_table = ubo_mru();
                     const size_t ubo_slot =
-                        ((ubo_addr >> 8) ^ (ubo_addr >> 16) ^ (ubo_addr >> 4) ^ (ubo_size >> 4) ^ (key.bytes >> 4)) &
-                        (s_ubo_mru.size() - 1);
+                        size_t(((uint64_t(ubo_addr) << 32 | ubo_size) ^ key.bytes) * 0x9E3779B97F4A7C15ull >> 40) &
+                        (ubo_table.size() - 1);
                     CachedUniform* cached = nullptr;
                     if (memo.entry && memo.key == key) {
                         cached = memo.entry;
-                    } else if (s_ubo_mru[ubo_slot].entry && s_ubo_mru[ubo_slot].key == key) {
-                        cached = s_ubo_mru[ubo_slot].entry;
+                    } else if (ubo_table[ubo_slot].entry && ubo_table[ubo_slot].key == key) {
+                        cached = ubo_table[ubo_slot].entry;
                     } else if (const auto found = s_uniform_spans.find(key); found != s_uniform_spans.end()) {
                         cached = &found->second;
-                        s_ubo_mru[ubo_slot] = {key, cached};
+                        ubo_table[ubo_slot] = {key, cached};
                     }
                     bool unchanged = false;
                     bool hit = false;
@@ -4329,7 +4381,7 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
                                 std::erase_if(s_uniform_spans,
                                               [](const auto& item) { return !gx2vk::span_resident(item.second.span); });
                                 s_uniform_chunk = span.chunk_id;
-                                s_ubo_mru.fill({});
+                                std::fill(ubo_table.begin(), ubo_table.end(), UboMru{});
                                 for (auto& st : s_uniform_slot_memo)
                                     for (auto& m_slot : st) m_slot.entry = nullptr;
                                 cached = nullptr;
@@ -4341,7 +4393,7 @@ bool build_stage(uint8_t* mem, Program& prog, unsigned stage, StageDescriptors& 
                             cached->verified_batch = batch_id;
                             if (written == kGx2WriteUntracked && (!unchanged || cached->shadow.size() != block.size))
                                 cached->shadow.assign(mem + block.address, mem + block.address + block.size);
-                            s_ubo_mru[ubo_slot] = {key, cached};
+                            ubo_table[ubo_slot] = {key, cached};
                         } else {
                             cached = nullptr;
                         }
@@ -5047,7 +5099,7 @@ struct StreamOutBatch {
     Entry entries[kMaxBatch];
     size_t pending_count = 0;
     uint64_t begin = UINT64_MAX, end = 0; // guest range holding every pending export, for quick rejects
-    uint64_t frame = 0; // deferred publication: the present count when the batch was set aside
+    uint64_t frame = 0;                   // deferred publication: the present count when the batch was set aside
     gx2vk::Buffer pool_data[kMaxBatch][4];
     gx2vk::Buffer pool_counter[kMaxBatch][4];
 };
@@ -5269,6 +5321,7 @@ void publish_streamouts(StreamOutBatch& batch, uint8_t* mem) {
                     }
                     rbrew_write_memory(mem, entry.addresses[i] + start, entry.data[i].memory.mapped + start,
                                        byte - start);
+                    ++s_streamout_publishes;
                 }
                 if (end > entry.offsets[i]) {
                     gx2_render_invalidate_textures(entry.addresses[i] + entry.offsets[i], end - entry.offsets[i]);
@@ -6672,7 +6725,7 @@ bool gx2_render_vk_test_pipeline_cache() {
         Program& program;
         ~Cleanup() {
             s_last_pipeline_lookup.reset();
-            s_pipeline_req_mru = {};
+            std::fill(pipeline_req_mru().begin(), pipeline_req_mru().end(), PipelineReqMru{});
             for (auto it = s_pipelines.begin(); it != s_pipelines.end();) {
                 uint32_t id = 0;
                 std::memcpy(&id, it->first.data(), sizeof(id));
@@ -6806,7 +6859,7 @@ void gx2r::shutdown_draw_state() {
     s_query_active = s_trace_query_open = false;
     s_trace_query = UINT32_MAX;
     s_last_pipeline_lookup.reset();
-    s_pipeline_req_mru.fill({});
+    std::fill(pipeline_req_mru().begin(), pipeline_req_mru().end(), PipelineReqMru{});
     for (auto& [key, job] : s_pipelines) {
         try {
             if (auto pipeline = await_compile(job)) vkDestroyPipeline(device, pipeline, nullptr);
@@ -6865,7 +6918,7 @@ void gx2r::shutdown_draw_state() {
     s_vertex_stale.clear();
     s_last_vbo_key = 0;
     s_last_vbo_ptr = nullptr;
-    s_vbo_mru.fill({});
+    std::fill(vbo_mru().begin(), vbo_mru().end(), VboMru{});
     s_index_spans.clear();
     s_index_chunk = 0;
     s_last_idx_key = {};
@@ -6873,7 +6926,7 @@ void gx2r::shutdown_draw_state() {
     s_idx_mru.fill({});
     s_uniform_spans.clear();
     s_uniform_chunk = 0;
-    s_ubo_mru.fill({});
+    std::fill(ubo_mru().begin(), ubo_mru().end(), UboMru{});
     for (auto& stage : s_uniform_slot_memo)
         for (auto& memo : stage) memo = {};
     gx2vk::destroy_buffer(s_null_vertex);
