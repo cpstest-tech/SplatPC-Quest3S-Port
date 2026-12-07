@@ -2923,7 +2923,7 @@ struct PipelineReqMru {
 std::vector<PipelineReqMru>& pipeline_req_mru() {
     static std::vector<PipelineReqMru> table = [] {
         const char* value = std::getenv("RBREW_PIPELINE_MRU");
-        const size_t wanted = value ? size_t(std::max(1, std::atoi(value))) : 1024;
+        const size_t wanted = value ? size_t(std::max(1, std::atoi(value))) : 4096;
         return std::vector<PipelineReqMru>(std::bit_ceil(wanted));
     }();
     return table;
