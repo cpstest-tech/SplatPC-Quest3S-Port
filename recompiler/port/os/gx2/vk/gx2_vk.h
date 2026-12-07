@@ -136,6 +136,12 @@ uint64_t completed_serial();
 // Last completion already observed by the render thread; never polls/waits.
 // A stale answer is conservative for deciding whether storage can be reused.
 uint64_t known_completed_serial();
+// Waits that blocked (render thread): how many, their total time, and how old the awaited submission was.
+struct SerialWaitStats {
+    uint64_t waits = 0, wait_ns = 0, age_ns = 0, behind = 0;
+    uint64_t ages[4]{}; // awaited submission made <2, <10, <30, >=30 ms before
+};
+SerialWaitStats serial_wait_stats();
 bool wait_serial(uint64_t serial, uint64_t timeout_ns = UINT64_MAX);
 // Run f once every command recorded up to now has completed on the GPU.
 void defer(std::function<void()> f);

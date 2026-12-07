@@ -563,30 +563,41 @@ void report_android_present_timing() {
     const auto dl = gx2_dl_maintenance_counts();
     static Gx2StreamOutStats last_xfb;
     const auto xfb = gx2_render_vk_streamout_stats();
+    static SerialWaitStats last_waits;
+    const auto waits = serial_wait_stats();
     const double frames = double(std::max<size_t>(count, 1));
-    __android_log_print(ANDROID_LOG_DEBUG, tag,
-                        "submit %.1f FPS p95 %.2f ms p99 %.2f ms rebuilds %llu | game %.1f FPS p95 %.2f ms "
-                        "p99 %.2f ms present wait %.2f ms vsync wait %.2f ms | per frame: barriers %.1f "
-                        "clears folded %.1f flushed %.1f write faults %.1f | hot pages %llu | "
-                        "dl res %llu MB sweeps %llu inc %llu freed %llu evict %llu restores %llu | "
-                        "stream-out exports %.1f publishes %.1f at DrawDone %.1f (exports already submitted %.1f) "
-                        "first at draw %.0f of %.0f",
-                        count / seconds, intervals[(count - 1) * 95 / 100], intervals[(count - 1) * 99 / 100],
-                        static_cast<unsigned long long>(s_swapchain_generation - generation), game.avg_fps,
-                        game.p95_frame_time_ms, game.p99_frame_time_ms, game.present_wait_ms, game.vsync_wait_ms,
-                        (s_barriers - last_barriers) / frames, (s_clears_folded - last_folded) / frames,
-                        (s_clears_flushed - last_flushed) / frames, (tracker.faults - last_faults) / frames,
-                        static_cast<unsigned long long>(tracker.hot_pages),
-                        static_cast<unsigned long long>(dl[8] >> 20), static_cast<unsigned long long>(dl[4]),
-                        static_cast<unsigned long long>(dl[7]), static_cast<unsigned long long>(dl[5]),
-                        static_cast<unsigned long long>(dl[0]), static_cast<unsigned long long>(dl[1]),
-                        (xfb.exports - last_xfb.exports) / frames, (xfb.flushes - last_xfb.flushes) / frames,
-                        (xfb.finish_flushes - last_xfb.finish_flushes) / frames,
-                        (xfb.flushes_submitted - last_xfb.flushes_submitted) / frames,
-                        double(xfb.export_draw_sum - last_xfb.export_draw_sum) /
-                            double(std::max<uint64_t>(xfb.frames - last_xfb.frames, 1)),
-                        double(xfb.frame_draw_sum - last_xfb.frame_draw_sum) /
-                            double(std::max<uint64_t>(xfb.frames - last_xfb.frames, 1)));
+    __android_log_print(
+        ANDROID_LOG_DEBUG, tag,
+        "submit %.1f FPS p95 %.2f ms p99 %.2f ms rebuilds %llu | game %.1f FPS p95 %.2f ms "
+        "p99 %.2f ms present wait %.2f ms vsync wait %.2f ms | per frame: barriers %.1f "
+        "clears folded %.1f flushed %.1f write faults %.1f | hot pages %llu | "
+        "dl res %llu MB sweeps %llu inc %llu freed %llu evict %llu restores %llu | "
+        "stream-out exports %.1f publishes %.1f at DrawDone %.1f (exports already submitted %.1f) "
+        "first at draw %.0f of %.0f | gpu waits %.2f per frame, %.2f ms per frame, submitted %.2f ms before "
+        "(<2 %llu <10 %llu <30 %llu more %llu) behind %.1f",
+        count / seconds, intervals[(count - 1) * 95 / 100], intervals[(count - 1) * 99 / 100],
+        static_cast<unsigned long long>(s_swapchain_generation - generation), game.avg_fps, game.p95_frame_time_ms,
+        game.p99_frame_time_ms, game.present_wait_ms, game.vsync_wait_ms, (s_barriers - last_barriers) / frames,
+        (s_clears_folded - last_folded) / frames, (s_clears_flushed - last_flushed) / frames,
+        (tracker.faults - last_faults) / frames, static_cast<unsigned long long>(tracker.hot_pages),
+        static_cast<unsigned long long>(dl[8] >> 20), static_cast<unsigned long long>(dl[4]),
+        static_cast<unsigned long long>(dl[7]), static_cast<unsigned long long>(dl[5]),
+        static_cast<unsigned long long>(dl[0]), static_cast<unsigned long long>(dl[1]),
+        (xfb.exports - last_xfb.exports) / frames, (xfb.flushes - last_xfb.flushes) / frames,
+        (xfb.finish_flushes - last_xfb.finish_flushes) / frames,
+        (xfb.flushes_submitted - last_xfb.flushes_submitted) / frames,
+        double(xfb.export_draw_sum - last_xfb.export_draw_sum) /
+            double(std::max<uint64_t>(xfb.frames - last_xfb.frames, 1)),
+        double(xfb.frame_draw_sum - last_xfb.frame_draw_sum) /
+            double(std::max<uint64_t>(xfb.frames - last_xfb.frames, 1)),
+        double(waits.waits - last_waits.waits) / frames, double(waits.wait_ns - last_waits.wait_ns) / 1e6 / frames,
+        double(waits.age_ns - last_waits.age_ns) / 1e6 / double(std::max<uint64_t>(waits.waits - last_waits.waits, 1)),
+        (unsigned long long)(waits.ages[0] - last_waits.ages[0]),
+        (unsigned long long)(waits.ages[1] - last_waits.ages[1]),
+        (unsigned long long)(waits.ages[2] - last_waits.ages[2]),
+        (unsigned long long)(waits.ages[3] - last_waits.ages[3]),
+        double(waits.behind - last_waits.behind) / double(std::max<uint64_t>(waits.waits - last_waits.waits, 1)));
+    last_waits = waits;
     last_xfb = xfb;
     last_barriers = s_barriers;
     last_folded = s_clears_folded;
@@ -2132,17 +2143,34 @@ uint64_t known_completed_serial() {
     return s_completed;
 }
 
+namespace {
+// Statistics: when each recent submission was made, and the waits for them.
+std::array<std::chrono::steady_clock::time_point, 1024> s_submit_times;
+SerialWaitStats s_wait_stats;
+} // namespace
+SerialWaitStats serial_wait_stats() {
+    return s_wait_stats;
+}
+
 bool wait_serial(uint64_t serial, uint64_t timeout_ns) {
     if (serial >= s_next_serial) submit(false);
     if (serial <= s_completed) {
         poll_completed();
         return true;
     }
+    const auto wait_start = std::chrono::steady_clock::now();
     VkSemaphoreWaitInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     info.semaphoreCount = 1;
     info.pSemaphores = &s_timeline;
     info.pValues = &serial;
     const VkResult result = vkWaitSemaphores(s_device, &info, timeout_ns);
+    const auto wait_end = std::chrono::steady_clock::now();
+    ++s_wait_stats.waits;
+    s_wait_stats.wait_ns += uint64_t(std::chrono::nanoseconds(wait_end - wait_start).count());
+    const uint64_t age = uint64_t(std::chrono::nanoseconds(wait_start - s_submit_times[serial & 1023]).count());
+    s_wait_stats.age_ns += age;
+    ++s_wait_stats.ages[age < 2000000 ? 0 : age < 10000000 ? 1 : age < 30000000 ? 2 : 3];
+    s_wait_stats.behind += s_next_serial - serial;
     TXDIAG(if (result != VK_SUCCESS)
                txdiag::event("wait_failed", "\"waiting_for\":%llu,\"result\":%d", serial, int(result)));
     poll_completed();
@@ -2241,6 +2269,7 @@ uint64_t submit_with(const VkSemaphore* wait, VkPipelineStageFlags2 wait_stage, 
     const bool async = !wait && !signal && record::async_submit();
     if (!async) vkEndCommandBuffer(s_current);
     const uint64_t serial = s_next_serial++;
+    s_submit_times[serial & 1023] = std::chrono::steady_clock::now();
     VkCommandBufferSubmitInfo cbs[2]{{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
                                      {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
     uint32_t cb_count = 0;

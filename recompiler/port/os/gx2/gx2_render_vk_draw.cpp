@@ -70,6 +70,7 @@
 using namespace gx2r;
 
 bool g_gx2_has_pending_streamouts = false;
+extern uint64_t g_gx2_render_presents; // gx2_render_vk.cpp, render thread
 
 namespace {
 State& S = state();
@@ -3791,15 +3792,14 @@ struct VertexBindings {
 };
 
 void flush_streamouts(uint8_t* mem);
-void flush_streamouts_for_draw(uint8_t* mem);
+void flush_streamouts_for_draw(uint8_t* mem, uint32_t read_streams);
 bool streamout_pending_overlaps(uint32_t address, uint64_t size);
+bool streamout_vertex_source(uint32_t address, uint32_t size, BufferRef& out);
+bool streamouts_lazy();
 
 // gx2_setup_vertex_attribs: fetch attributes -> one binding per location.
 void setup_vertex_attribs(uint8_t* mem, Program& prog, VertexBindings& out) {
     Gx2PerfScope perf_scope(kPerfVertex);
-    // Publish pending stream-out results only if this draw can read them
-    // (see flush_streamouts_for_draw); RBREW_STREAMOUT_EAGER=1 always flushes.
-    flush_streamouts_for_draw(mem);
     out.input.count = 0;
     const auto& mapping = prog.info[0].attribute_locations;
     // Locations the vertex shader reads: every semantic with a location, up
@@ -3844,10 +3844,22 @@ void setup_vertex_attribs(uint8_t* mem, Program& prog, VertexBindings& out) {
                  attr.per_instance});
         }
     }
+    // Streams that a pending stream-out export wrote are read from the export's own buffer on the GPU,
+    // without waiting for the export to be published to guest memory. Other pending results this draw
+    // can read are published first (flush_streamouts_for_draw); RBREW_STREAMOUT_EAGER=1 always flushes.
+    uint32_t gpu_streams = 0;
+    if (g_gx2_has_pending_streamouts && streamouts_lazy())
+        for (uint32_t m = plan.used_slots; m; m &= m - 1) {
+            const uint32_t slot = uint32_t(std::countr_zero(m));
+            const auto& ab = S.attrib[slot];
+            if (ab.guest_addr && ab.size && streamout_vertex_source(ab.guest_addr, ab.size, vbo[slot]))
+                gpu_streams |= 1u << slot;
+        }
+    flush_streamouts_for_draw(mem, plan.used_slots & ~gpu_streams);
     std::array<Gx2WriteRange, 32> checks{};
     std::array<unsigned, 32> checked_slots{};
     unsigned check_count = 0;
-    for (uint32_t m = plan.used_slots; m; m &= m - 1) { // live streams, ascending
+    for (uint32_t m = plan.used_slots & ~gpu_streams; m; m &= m - 1) { // live streams, ascending
         const uint32_t slot = uint32_t(std::countr_zero(m));
         const auto& ab = S.attrib[slot];
         if (ab.guest_addr == 0 || ab.size == 0) continue;
@@ -5034,6 +5046,7 @@ struct StreamOutBatch {
     };
     Entry entries[kMaxBatch];
     size_t pending_count = 0;
+    uint64_t frame = 0; // deferred publication: the present count when the batch was set aside
     gx2vk::Buffer pool_data[kMaxBatch][4];
     gx2vk::Buffer pool_counter[kMaxBatch][4];
 };
@@ -5120,8 +5133,9 @@ struct GuestStreamOut {
             auto& b_ctr = s_streamout_batch->pool_counter[batch_idx][i];
             if (b_data.size < capacity) {
                 gx2vk::destroy_buffer(b_data);
-                b_data = gx2vk::create_buffer(capacity, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT,
-                                              gx2vk::MemoryUse::Readback);
+                b_data = gx2vk::create_buffer(
+                    capacity, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                    gx2vk::MemoryUse::Readback);
             }
             if (!b_ctr.buffer) {
                 b_ctr = gx2vk::create_buffer(4, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT,
@@ -5159,8 +5173,9 @@ struct GuestStreamOut {
         barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT;
         barrier.srcAccessMask =
             VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT | VK_ACCESS_2_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        // Read back by the host, or as vertices by later draws (streamout_vertex_source).
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT | VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
         VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dep.memoryBarrierCount = 1;
         dep.pMemoryBarriers = &barrier;
@@ -5313,15 +5328,43 @@ bool streamout_pending_overlaps(uint32_t address, uint64_t size) {
         }
     return false;
 }
+// The newest pending export that wrote [address, address + size): its buffer holds the bytes that
+// publishing would copy to guest memory. False when that export did not write the whole range.
+bool streamout_vertex_source(uint32_t address, uint32_t size, BufferRef& out) {
+    const uint64_t begin = address, end = uint64_t(address) + size;
+    for (const StreamOutBatch* batch : {s_streamout_batch, s_streamout_previous})
+        for (size_t b = batch->pending_count; b-- > 0;) {
+            const auto& entry = batch->entries[b];
+            for (unsigned i = entry.count; i-- > 0;) {
+                if (!(entry.mask & (1u << i))) continue;
+                const uint64_t base = entry.addresses[i];
+                if (end <= base || base + entry.sizes[i] <= begin) continue;
+                const uint32_t stride = entry.info->streamout_strides[i];
+                const auto& words = entry.info->streamout_written_words[i];
+                const uint64_t written_end = base + std::min(entry.expected[i], entry.sizes[i]);
+                bool every_word = stride && words.size() >= stride / 4;
+                for (uint32_t w = 0; every_word && w < stride / 4; ++w) every_word = words[w] != 0;
+                if (!every_word || begin < base + entry.offsets[i] || end > written_end ||
+                    end - base > entry.data[i].size)
+                    return false;
+                out = {entry.data[i].buffer, VkDeviceSize(begin - base), size};
+                return true;
+            }
+        }
+    return false;
+}
 void flush_streamouts_if_overlaps(uint8_t* mem, uint32_t address, uint64_t size) {
     if (!g_gx2_has_pending_streamouts) return;
     if (!streamouts_lazy() || streamout_pending_overlaps(address, size)) flush_streamouts(mem);
 }
-void flush_streamouts_for_draw(uint8_t* mem) {
+// read_streams: the vertex streams (attribute slots) the draw fetches from guest memory.
+void flush_streamouts_for_draw(uint8_t* mem, uint32_t read_streams) {
     if (!g_gx2_has_pending_streamouts) return;
     bool needed = !streamouts_lazy();
-    for (unsigned slot = 0; !needed && slot < 32; ++slot)
+    for (uint32_t m = read_streams; !needed && m; m &= m - 1) {
+        const uint32_t slot = uint32_t(std::countr_zero(m));
         needed = streamout_pending_overlaps(S.attrib[slot].guest_addr, S.attrib[slot].size);
+    }
     for (unsigned stage = 0; !needed && stage < 2; ++stage)
         for (unsigned bank = 0; !needed && bank < 16; ++bank)
             needed =
@@ -6372,19 +6415,47 @@ bool gx2_render_vk_finish() {
         gx2_render_query_poll();
         return ok;
     }
+    // Gambit calls GX2DrawDone more than once per frame, before and after the TV present: frames are
+    // counted by presents, and only work submitted before the previous present is waited for.
+    static uint64_t s_frame_at = 0, s_frame_end_serial = 0;
+    const uint64_t frame = g_gx2_render_presents;
+    const bool new_frame = s_frame_at != frame;
+    s_frame_at = frame;
     if (streamouts_deferred()) {
-        if (s_streamout_previous->pending_count) {
-            ++s_streamout_stats.finish_flushes;
-            publish_streamouts(*s_streamout_previous, s_last_mem);
+        // The set-aside exports are published once the GPU has finished them (waited for only when two
+        // frames old); then the exports recorded since take their place at the next frame.
+        StreamOutBatch& previous = *s_streamout_previous;
+        if (previous.pending_count) {
+            uint64_t last_export = 0;
+            for (size_t b = 0; b < previous.pending_count; ++b)
+                last_export = std::max(last_export, previous.entries[b].serial);
+            if (last_export <= gx2vk::completed_serial() || frame >= previous.frame + 2) {
+                ++s_streamout_stats.finish_flushes;
+                publish_streamouts(previous, s_last_mem);
+            }
         }
-        std::swap(s_streamout_previous, s_streamout_batch);
-        g_gx2_has_pending_streamouts = s_streamout_previous->pending_count != 0;
+        if (new_frame && !previous.pending_count) {
+            std::swap(s_streamout_previous, s_streamout_batch);
+            s_streamout_previous->frame = frame;
+        }
+        g_gx2_has_pending_streamouts = s_streamout_previous->pending_count || s_streamout_batch->pending_count;
     } else if (g_gx2_has_pending_streamouts) {
         ++s_streamout_stats.finish_flushes;
         flush_streamouts(s_last_mem);
     }
+    // RBREW_DRAWDONE_PER_FRAME=0: wait for the previous GX2DrawDone's submission instead, which made the
+    // GamePad view's DrawDone wait for the GPU to finish the TV view submitted just before.
+    static const bool per_frame = [] {
+        const char* v = std::getenv("RBREW_DRAWDONE_PER_FRAME");
+        return !(v && v[0] == '0');
+    }();
+    if (per_frame && new_frame) {
+        s_prev_finish_serial = s_frame_end_serial;
+        s_frame_end_serial = gx2vk::recording_serial() - 1;
+    }
     if (s_prev_finish_serial > gx2vk::known_completed_serial()) gx2vk::wait_serial(s_prev_finish_serial);
-    s_prev_finish_serial = gx2vk::submit(false);
+    const uint64_t submitted = gx2vk::submit(false);
+    if (!per_frame) s_prev_finish_serial = submitted;
     gx2_render_query_poll();
     return true;
 }
