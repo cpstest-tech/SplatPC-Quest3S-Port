@@ -213,6 +213,15 @@ bool view(const float player[3], const float focus[3], const float game_pos[3], 
     if (!enabled()) return false;
     State& s = state();
     if (!s.frame_valid) return false;
+    // The camera takes the newest head: the game reads its input well before it builds the camera.
+    static const bool late_head = [] {
+        const char* v = std::getenv("RBREW_VR_LATE_HEAD");
+        return !(v && v[0] == '0');
+    }();
+    if (Frame fresh; late_head && gx2xr::read_frame(fresh) && fresh.head.valid) {
+        s.frame.head = fresh.head;
+        s.frame.time = fresh.time;
+    }
     const Frame& f = s.frame;
     const Options o = options();
     const Vec3 delta = to_vec(game_at) - to_vec(game_pos);
