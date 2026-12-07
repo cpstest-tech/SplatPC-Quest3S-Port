@@ -334,3 +334,4 @@ La build di stamattina non ha la misura del nero: il 9,3° viene dalla build nuo
 
 **Build finale (`4b20760`), 5 minuti di oscillazione** (±60° a 150°/s di picco): 39,38 FPS, P95 31,4 ms, 5 frame oltre 50 ms (max 69 ms); età dell'immagine 28,7 ms (31,6 nella sessione lunga prima della lettura tardiva della testa); **nero 0,00° anche al massimo**; stale 0,1/s. Gli stale alti si vedono solo nella rotazione continua a 180°/s, dove il gioco gira a ~47 FPS.
 | 15 | Cache davanti ai programmi 128 → 2048 voci (`s_prog_mru`) | `resolve_active_program` 1,21 → 1,12 ms per frame; render thread 24,33 contro 24,66 ms e FPS 32,7 contro 32,1, nel rumore | **SCARTATO** |
+| 16 | Cache delle mesh 2048 / 8192 / 32768 voci (2 run, poi altre 2 per 8192 e 32768) | Render thread 24,69 / 24,62 / 24,41 ms; `issue_draw_program` 3,41 / 3,28 / **3,10 ms**; FPS 32,16 / 32,14 / 32,40. Piccolo ma coerente sulla funzione; 512 KB di memoria | **32768** di default |

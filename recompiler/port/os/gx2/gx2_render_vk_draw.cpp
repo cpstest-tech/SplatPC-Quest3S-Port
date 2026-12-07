@@ -3693,7 +3693,7 @@ struct VboMru {
 std::vector<VboMru>& vbo_mru() {
     static std::vector<VboMru> table = [] {
         const char* value = std::getenv("RBREW_VBO_MRU");
-        const size_t wanted = value ? size_t(std::max(1, std::atoi(value))) : 8192;
+        const size_t wanted = value ? size_t(std::max(1, std::atoi(value))) : 32768;
         return std::vector<VboMru>(std::bit_ceil(wanted));
     }();
     return table;
