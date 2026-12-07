@@ -466,6 +466,11 @@ target_compile_definitions(gambit_generated PRIVATE
 if(HYPER_OPTIMIZE)
     target_compile_definitions(gambit_generated PRIVATE RBREW_HYPER_OPTIMIZE=1)
 endif()
+# Generated code only: guest memory accesses skip the null check of the arena base (never null there).
+option(RBREW_GUEST_MEM_NONNULL "Generated code assumes a non-null guest arena base" ON)
+if(HYPER_OPTIMIZE AND RBREW_GUEST_MEM_NONNULL)
+    target_compile_definitions(gambit_generated PRIVATE RBREW_GUEST_MEM_NONNULL=1)
+endif()
 
 if(MSVC)
     if(CMAKE_GENERATOR MATCHES "Visual Studio")

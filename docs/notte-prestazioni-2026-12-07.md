@@ -1,0 +1,74 @@
+# Notte del 7–8 dicembre 2026: prestazioni sul Quest 3S
+
+Branch `draw-reuse`. Numeri completi in [perf-log.md](perf-log.md) (esperimenti 19–23 e sezioni del 7 dicembre sera). Lavoro autonomo fino a **15 ore** dall'inizio (circa fino alle 14 dell'8 dicembre), finché c'è credito.
+
+## Regole
+
+- **Ogni modifica si misura sul visore**, prima e dopo, alternando le build. Se non migliora in modo misurabile si scarta e si scrive nel perf-log con i numeri.
+- **Nessun errore di gioco o grafico.** Le modifiche al ricompilatore o al codice generato si controllano facendo girare il gioco: titolo → piazza → Octo Valley, con gli screenshot automatici.
+- Si lavora sul branch `draw-reuse`; gli esperimenti scartati vanno in un tag `archive/*`.
+- Risposte all'utente sempre in italiano.
+
+## Cosa sappiamo (misurato stasera)
+
+**I 3 core sono il limite.** Horizon OS mette ogni app VR nel cpuset `immersive`, cioè i core 3–5. È imposto dal kernel e nessuna opzione documentata da Meta ne dà di più. In piazza i 3 core sono occupati all'~86%: in totale ~63 ms di CPU per un frame di ~29 ms.
+
+| Thread | CPU per frame (piazza ferma) |
+|---|---|
+| Render thread | ~23 ms |
+| Thread di gioco (Splatoon ricompilato + runtime) | ~22 ms |
+| Recorder (comandi Vulkan) | ~10 ms |
+| Audio, XR, sweep e altri | ~8 ms |
+
+Conseguenza: spostare lavoro tra i thread o sovrapporli non accorcia il frame (esperimento 23). Servono **meno lavoro in totale** o **frequenze più alte**.
+
+**Frequenze della CPU** (livelli di Meta per Quest 3/3S): 4 = 1,92 GHz, 5 = 2,05, 6 = 2,21, 8 = 2,36.
+- Col cavo USB il visore sale da solo a 2,21 GHz (boost di ricarica): i benchmark girano lì.
+- Senza cavo il livello sostenuto è il 4 (1,92 GHz). Il boost che chiede il gioco dura ~10–45 s, poi Meta lo toglie ("CPU 8 -> 4, boost ran for too long").
+- `adb shell setprop debug.oculus.cpuLevel 8` forza 2,36 GHz fino al riavvio: +2,6% FPS col cavo, temperatura invariata nelle run da 1 minuto. Senza cavo il guadagno dovrebbe essere molto più grande, ma senza adb via Wi-Fi non si può misurare. **Da fare:** run lunga (10–15 minuti) per controllare il throttling termico, e aggiunta allo script `quest-awake.sh`.
+
+**Draw:** in piazza arrivano a Vulkan ~1.770 draw per frame (non 6.400: quelle sono le chiamate GX2 del gioco). Il 99% ha lo stesso stato del frame prima e il 90% anche lo stesso contenuto (`RBREW_DRAW_REUSE_STATS=1`).
+
+## Fatto stasera
+
+| Modifica | Risultato | Esito |
+|---|---|---|
+| Contatore dei draw ripetuti | 99% stato, 90% contenuto in piazza | tenuto (diagnostica) |
+| Prefetch del draw successivo | il prefetch costa quanto fa risparmiare | scartato (`archive/draw-prefetch`) |
+| Cache degli indici 16 → 8192 voci | render thread −0,4 ms, ~+1,5% FPS | **tenuto** |
+| Sovrapposizione gioco/render anche con stream-out | +0,7% FPS ma P95 +4 ms | scartato |
+| Livello CPU 8 forzato | +2,6% col cavo | manuale, via adb |
+| `quest-awake.sh` (una sola esecuzione) e `quest-bench.sh` con `TOUCH`/`SCENE`/`MIN_DRAWS` | | tenuti |
+
+## Piano della notte: il codice generato del gioco
+
+Il thread di gioco esegue Splatoon tradotto da PowerPC a C++. Guardando l'assembly ARM di una funzione calda (`Gambit_fn_02829C54`) si vedono due sprechi:
+
+1. **Controllo `mem != nullptr` su ogni accesso alla memoria del gioco.** Con `HYPER_OPTIMIZE` è l'unico controllo rimasto. Se fallisse chiamerebbe una funzione esterna (`rbrew_read32_checked`), e quella chiamata, mai eseguita in pratica, costringe il compilatore a rileggere e riscrivere in memoria i registri del gioco a ogni giro dei cicli. **Primo esperimento:** `RBREW_GUEST_MEM_NONNULL` (opzione CMake, solo per il codice generato), dove `mem` non viene più controllato.
+2. **Flag di confronto (`cr`) salvati in memoria a ogni confronto.** Il compilatore C++ unisce già da solo confronto e salto (`cbz`, `b.hs`), ma la scrittura di `cpu->cr[n]` resta. La fusione del ricompilatore (`fuse_compare_branches`) non scatta mai: il bit SO viene generato come `so = xer; so = so >> 31` e il riconoscitore accetta solo `xer >> 31`. Correggerla non toglie la scrittura del CR, quindi il guadagno atteso è piccolo: **non prioritaria**.
+
+Altri candidati, in ordine:
+- registri del gioco in variabili locali dentro le funzioni (spill solo alle chiamate);
+- eliminare le scritture di `cr`/`xer` che vengono sovrascritte prima di essere lette (analisi di vitalità nel ricompilatore);
+- lato runtime del thread di gioco: `count_list_queries` (~0,9 ms), `bake_commands` (~0,56), mutex (~0,64);
+- render thread: bind delle texture (~2,5 ms con gli alias), replay delle display list (~4,5 ms).
+
+## Come si lavora
+
+**Tempi sul PC (Ryzen 7 7700, 16 thread):** ricompilare tutto il codice del gioco richiede ~38 minuti di CPU, cioè ~3–6 minuti con `JOBS=16`. Un tentativo completo (modifica → build → A/B sul visore) sta in 35–45 minuti.
+
+```bash
+# build con un'opzione del codice generato
+GUEST_MEM_NONNULL=ON JAVA_HOME="$HOME/.jdks/jdk-17.0.21+9" VR=1 JOBS=16 \
+  scripts/build-android-game-apk.sh '/home/paolo/Scaricati/SPT_ziperto.com/Splatoon [AGMP01]/code/Gambit.rpx'
+
+# A/B tra due APK: installare a turno, poi una run per volta
+adb -s 340YC10G8B09ZC install --no-incremental -r <apk>
+RUNS=1 WARMUP=20 MEASURE=40 scripts/quest-bench.sh <nome>-<a|b>-r<N> "RBREW_OFFLINE=1"
+scripts/quest-ab-table.py <nome>
+
+# Octo Valley
+TOUCH="1100:512:54" SCENE=3 MIN_DRAWS=1000 scripts/quest-bench.sh <nome> "RBREW_OFFLINE=1"
+```
+
+Dopo ogni riavvio del Quest: indossarlo un attimo per sbloccarlo (lo storage resta cifrato fino allo sblocco), poi `scripts/quest-awake.sh`.

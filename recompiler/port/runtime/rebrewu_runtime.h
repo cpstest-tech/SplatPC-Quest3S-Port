@@ -251,7 +251,14 @@ static inline uint64_t rbrew_bswap64(uint64_t v) {
 // space (plus access-size slop) and is committed at startup, so every guest
 // effective address is a plain offset with no translation and no check.
 static inline bool rbrew_arena_access(const uint8_t* mem, uint32_t addr, uint32_t size) {
-#if defined(RBREW_HYPER_OPTIMIZE)
+#if defined(RBREW_HYPER_OPTIMIZE) && defined(RBREW_GUEST_MEM_NONNULL)
+    // Generated guest code always runs with the arena base. Without the null check there is no cold call
+    // per access, so the compiler can keep guest registers in host registers across loops.
+    (void)mem;
+    (void)addr;
+    (void)size;
+    return true;
+#elif defined(RBREW_HYPER_OPTIMIZE)
     (void)addr;
     (void)size;
     return mem != nullptr;

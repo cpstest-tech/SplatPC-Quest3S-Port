@@ -65,6 +65,7 @@ deps=$out/deps
     -DRBREW_BUILD_GAME=ON \
     -DRBREW_BUILD_TESTS=OFF \
     "-DRBREW_DIAGNOSTIC_RUNTIME=${DIAGNOSTIC:-OFF}" \
+    "-DRBREW_GUEST_MEM_NONNULL=${GUEST_MEM_NONNULL:-ON}" \
     "-DGAMBIT_GENERATED_DIR=$gen_dir" \
     "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include" \
     "-DRBREW_RPX=$rpx" \
