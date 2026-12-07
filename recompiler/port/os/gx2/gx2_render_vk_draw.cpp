@@ -3843,7 +3843,7 @@ struct VertexBindings {
 };
 
 void flush_streamouts(uint8_t* mem);
-void flush_streamouts_for_draw(uint8_t* mem, uint32_t read_streams);
+void flush_streamouts_for_draw(uint8_t* mem, const Program& prog, uint32_t read_streams);
 bool streamout_pending_overlaps(uint32_t address, uint64_t size);
 bool streamout_vertex_source(uint32_t address, uint32_t size, BufferRef& out);
 bool streamouts_lazy();
@@ -3906,7 +3906,7 @@ void setup_vertex_attribs(uint8_t* mem, Program& prog, VertexBindings& out) {
             if (ab.guest_addr && ab.size && streamout_vertex_source(ab.guest_addr, ab.size, vbo[slot]))
                 gpu_streams |= 1u << slot;
         }
-    flush_streamouts_for_draw(mem, plan.used_slots & ~gpu_streams);
+    flush_streamouts_for_draw(mem, prog, plan.used_slots & ~gpu_streams);
     std::array<Gx2WriteRange, 32> checks{};
     std::array<unsigned, 32> checked_slots{};
     unsigned check_count = 0;
@@ -5419,26 +5419,39 @@ void flush_streamouts_if_overlaps(uint8_t* mem, uint32_t address, uint64_t size)
     if (!g_gx2_has_pending_streamouts) return;
     if (!streamouts_lazy() || streamout_pending_overlaps(address, size)) flush_streamouts(mem);
 }
-// read_streams: the vertex streams (attribute slots) the draw fetches from guest memory.
-void flush_streamouts_for_draw(uint8_t* mem, uint32_t read_streams) {
+// read_streams: the vertex streams (attribute slots) the draw fetches from guest memory. The uniform blocks and
+// textures checked are the ones the program's stages read (RBREW_XFB_ALL_BINDINGS=1: every bound one).
+void flush_streamouts_for_draw(uint8_t* mem, const Program& prog, uint32_t read_streams) {
     if (!g_gx2_has_pending_streamouts) return;
+    static const bool all_bindings = [] {
+        const char* v = std::getenv("RBREW_XFB_ALL_BINDINGS");
+        return v && v[0] == '1';
+    }();
     bool needed = !streamouts_lazy();
     for (uint32_t m = read_streams; !needed && m; m &= m - 1) {
         const uint32_t slot = uint32_t(std::countr_zero(m));
         needed = streamout_pending_overlaps(S.attrib[slot].guest_addr, S.attrib[slot].size);
     }
-    for (unsigned stage = 0; !needed && stage < 2; ++stage)
-        for (unsigned bank = 0; !needed && bank < 16; ++bank)
-            needed =
-                streamout_pending_overlaps(S.uniform_blocks[stage][bank].address, S.uniform_blocks[stage][bank].size);
-    for (size_t unit = 0; !needed && unit < S.bound_textures.size(); ++unit) {
+    auto texture_overlaps = [](size_t unit) {
         const auto& bound = S.bound_textures[unit];
-        if (!bound.address) continue;
+        if (!bound.address) return false;
         const uint8_t* d = bound.descriptor.data();
-        needed =
-            streamout_pending_overlaps(descriptor_word(d, GX2SURF_IMAGE), descriptor_word(d, GX2SURF_IMAGE_SIZE)) ||
-            streamout_pending_overlaps(descriptor_word(d, GX2SURF_MIPMAPS), descriptor_word(d, GX2SURF_MIPMAP_SIZE));
+        return streamout_pending_overlaps(descriptor_word(d, GX2SURF_IMAGE), descriptor_word(d, GX2SURF_IMAGE_SIZE)) ||
+               streamout_pending_overlaps(descriptor_word(d, GX2SURF_MIPMAPS), descriptor_word(d, GX2SURF_MIPMAP_SIZE));
+    };
+    for (unsigned stage = 0; !needed && stage < 2; ++stage) {
+        const uint32_t banks = all_bindings ? 0xFFFFu : prog.live_banks[stage];
+        for (uint32_t m = banks; !needed && m; m &= m - 1) {
+            const auto& block = S.uniform_blocks[stage][std::countr_zero(m)];
+            needed = streamout_pending_overlaps(block.address, block.size);
+        }
+        // Texture units: pixel shader 0-17, vertex shader 32-49 (build_stage).
+        if (!all_bindings)
+            for (uint32_t m = prog.live_textures[stage]; !needed && m; m &= m - 1)
+                needed = texture_overlaps((stage == 0 ? 32 : 0) + size_t(std::countr_zero(m)));
     }
+    for (size_t unit = 0; all_bindings && !needed && unit < S.bound_textures.size(); ++unit)
+        needed = texture_overlaps(unit);
     if (needed) flush_streamouts(mem);
 }
 
