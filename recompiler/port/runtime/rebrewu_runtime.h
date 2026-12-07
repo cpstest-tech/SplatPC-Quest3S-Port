@@ -221,8 +221,10 @@ static inline void rbrew_store64_raw(uint8_t* mem, uint32_t addr, uint64_t v) {
 
 #if defined(_MSC_VER)
 #define RBREW_NOINLINE __declspec(noinline)
+#define RBREW_FORCE_INLINE __forceinline
 #else
 #define RBREW_NOINLINE __attribute__((noinline))
+#define RBREW_FORCE_INLINE inline __attribute__((always_inline))
 #endif
 
 static inline uint16_t rbrew_bswap16(uint16_t v) {
@@ -646,7 +648,7 @@ static inline float rbrew_truncate_single(double v) {
 // The (cpu, mem) form is what generated code calls; the arena base is passed
 // explicitly so host compilers can keep guest registers in host registers
 // across the inline loads/stores.
-template <uint32_t w> static inline void rbrew_ps_constant(CPUState* cpu, uint8_t* __restrict mem) {
+template <uint32_t w> static inline void rbrew_ps_general(CPUState* cpu, uint8_t* __restrict mem) {
     if (!rbrew_paired_inline_enabled) return rbrew_ps_mem(cpu, mem, w);
     constexpr uint32_t op = w >> 26, d = (w >> 21) & 31, a = (w >> 16) & 31;
     if constexpr (op == 56 || op == 57 || op == 60 || op == 61) {
@@ -875,6 +877,43 @@ template <uint32_t w> static inline void rbrew_ps_constant(CPUState* cpu, uint8_
             return rbrew_ps_mem(cpu, mem, w);
     }
     rbrew_ps_mem(cpu, mem, w);
+}
+// Out-of-line copy for the quantized paired-single loads and stores.
+template <uint32_t w> static RBREW_NOINLINE void rbrew_ps_slow(CPUState* cpu, uint8_t* __restrict mem) {
+    rbrew_ps_general<w>(cpu, mem);
+}
+// psq_l/psq_st and their indexed and update forms with a float GQR type (the common case) load or store in
+// place; quantized types take the out-of-line copy. Inlined, the call no longer forces the caller to spill
+// guest registers around every paired-single load and store.
+template <uint32_t w> static RBREW_FORCE_INLINE void rbrew_ps_constant(CPUState* cpu, uint8_t* __restrict mem) {
+    constexpr uint32_t op = w >> 26, d = (w >> 21) & 31, a = (w >> 16) & 31, xo6 = (w >> 1) & 63;
+    constexpr bool immediate = op == 56 || op == 57 || op == 60 || op == 61;
+    constexpr bool indexed = op == 4 && (xo6 == 6 || xo6 == 7 || xo6 == 38 || xo6 == 39);
+    if constexpr (immediate || indexed) {
+        constexpr bool load = immediate ? op < 60 : (xo6 & 1u) == 0;
+        constexpr bool update = immediate ? (op == 57 || op == 61) : xo6 >= 38;
+        constexpr bool single = immediate ? (w >> 15) & 1 : (w >> 10) & 1;
+        constexpr uint32_t gqr_index = immediate ? (w >> 12) & 7 : (w >> 7) & 7;
+        if (rbrew_paired_inline_enabled && ((cpu->gqr[gqr_index] >> (load ? 16 : 0)) & 7) == 0) {
+            uint32_t ea = update || a ? cpu->r[a] : 0u;
+            if constexpr (immediate)
+                ea += uint32_t(int32_t((w & 4095u) << 20) >> 20);
+            else
+                ea += cpu->r[(w >> 11) & 31];
+            if constexpr (load) {
+                cpu->f[d] = rbrew_read_f32(mem, ea);
+                cpu->ps1[d] = single ? 1.0 : rbrew_read_f32(mem, ea + 4);
+            } else {
+                rbrew_psq_store_float(mem, ea, cpu->f[d]);
+                if constexpr (!single) rbrew_psq_store_float(mem, ea + 4, cpu->ps1[d]);
+            }
+            if constexpr (update) cpu->r[a] = ea;
+            return;
+        }
+        return rbrew_ps_slow<w>(cpu, mem);
+    } else {
+        return rbrew_ps_general<w>(cpu, mem);
+    }
 }
 template <uint32_t w> static inline void rbrew_ps_constant(CPUState* cpu) {
     rbrew_ps_constant<w>(cpu, cpu->mem);
