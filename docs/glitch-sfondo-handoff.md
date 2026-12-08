@@ -37,34 +37,29 @@ Ogni avvio di `scripts/quest-shots.sh` dura ~1,5–2 minuti; con un tasso di 1 s
 
 Il glitch c'era già nella prima run della sera del 7 dicembre, prima delle modifiche alle prestazioni: **non è stato introdotto da questo branch**. Due notti fa era stato attribuito alla sovrapposizione dei frame (`57b16f5`, "0 su 21 senza"), ma era quasi certamente un caso statistico.
 
-## Causa probabile (da confermare)
+## 8 dicembre, tarda mattina: cosa è stato escluso con le tracce
 
-`gx2_render_upload_texture` (`recompiler/port/os/gx2/gx2_render_vk.cpp`, ramo "Render-to-texture"): quando la memoria di una texture coincide con quella di una render target di colore, il renderer lega **la prima candidata compatibile** in `entry.color_candidates`. Le candidate vengono da `S.cb_map`, una `std::map` ordinata per chiave (indirizzo, formato, dimensioni, pitch...).
+Lavoro messo in pausa per scelta dell'utente: il glitch è raro (4 avvii su 37 in questa sessione) e sparisce riavviando il gioco.
 
-Il gioco riusa la memoria tra passate diverse: in alcuni avvii la render target della mappa del GamePad finisce allo stesso indirizzo dello sfondo della TV. Se la sua chiave viene prima nell'ordinamento, la TV legge la mappa. L'indirizzo cambia da avvio ad avvio con i tempi di allocazione, e questo spiega l'1 su 8. Per la profondità c'è già la regola giusta (vince l'immagine con `content_generation` più alto, cioè scritta per ultima); per il colore manca.
+- **Alias delle render target di colore (l'ipotesi di sopra): SMENTITA.** Al primo avvio con `RBREW_ALIAS_NEWEST=1` il glitch c'era, con `ambiguous 0`: nessuna texture ha mai più di una render target candidata. Correzione e contatore tolti dal codice.
+- **Render target, copie e letture delle render target: identiche.** Una traccia di due frame (1150–1151: ogni `GX2SetColorBuffer`/`DepthBuffer`, `GX2CopySurface`, copia allo scan buffer e ogni texture legata a una render target) dà la stessa sequenza negli avvii puliti e in quelli col glitch. La TV disegna la scena in `F4385000` (1280x720, fmt 816) con profondità `F4000800`, poi la catena di riduzioni a 320x180 e il GamePad in `F5AE6000` dopo la TV.
+- **Texture vecchie rispetto alla memoria: nessuna.** Negli stessi due frame, per ogni texture legata, l'hash dei byte in memoria guest è uguale a quello dell'ultimo caricamento sulla GPU, sia negli avvii puliti sia in quelli col glitch.
+- **Telecamere: identiche.** Ogni `LookAtCamera` dei frame 1150–1151 (indirizzo, principale sì/no, posizione, proiezione) è uguale negli avvii puliti e in quelli col glitch: telecamere principali `3CB4CD58` e `3CB4224C`, più la telecamera della mappa del GamePad (`3CB4CEC0`/`3CB43908`, a quota 3.256, 15°). Quindi la mappa viene davvero disegnata in 3D a ogni frame, e il gancio della telecamera VR non c'entra.
 
-## Correzione pronta, non verificata
+Le tracce sono archiviate nel tag `archive/glitch-sfondo-traces` (`RBREW_BIND_TRACE=<file>`, `RBREW_BIND_TRACE_FRAME=<n>`, `RBREW_CAM_TRACE=<file>`).
 
-Nel working tree (commit WIP sul branch), **spenta di default**:
-- `RBREW_ALIAS_NEWEST=1`: tra le candidate compatibili lega quella scritta più di recente (`content_generation` più alto). `refresh_bound_render_texture` passa dalla stessa funzione, quindi è coperto anche il rebind a ogni draw.
-- `RBREW_ALIAS_TRACE=<file>` (diagnostica temporanea, da togliere): ogni 300 frame scrive quante volte una texture ha avuto più candidate (`ambiguous`) e quante volte la scelta "più recente" è diversa dalla prima (`changed`).
+## Pista successiva: gli export stream-out
 
-## Verifica veloce da fare
+Restano i dati che la GPU calcola da sola e che il gioco riusa: gli export stream-out (`gx2_render_vk_draw.cpp`, `publish_streamouts`, `RBREW_XFB_DEFER`). Se un draw della TV legge un export scritto dal passaggio della mappa del GamePad, la geometria lontana esce vista dall'alto: è il sintomo. Indizi: una scorciatoia legata agli export ("1b" nel perf-log) dava la stessa fascia sfocata in 2 avvii su 5, e il tasso del glitch cambiava con la sincronizzazione degli export (`57b16f5`).
 
-1. Installare la build del branch (`JAVA_HOME=... VR=1 JOBS=16 scripts/build-android-game-apk.sh '<Gambit.rpx>'`).
-2. Fare ~20 avvii alternando `RBREW_ALIAS_NEWEST=0` e `=1`, con `RBREW_ALIAS_TRACE=/data/data/org.rebrewu.splatoon/files/alias.txt`, screenshot al frame 1200 e lettura di `files/alias.txt`. Ogni avvio dice da solo se il caso si è presentato.
-3. Atteso:
-   - avvii senza sovrapposizione: `ambiguous 0` e frame pulito;
-   - con la sovrapposizione e la correzione spenta: `changed > 0` e glitch;
-   - con la correzione accesa: frame pulito anche quando `changed > 0`.
-4. Se confermato: correzione accesa di default, contatore tolto, controllo visivo in Octo Valley (`TOUCH=1100:512:54`) e A/B degli FPS (non dovrebbero cambiare), poi commit e riga nel perf-log.
+Prova iniziata e interrotta: `RBREW_XFB_DEFER=0;RBREW_STREAMOUT_EAGER=1`, 0 glitch su 5 avvii (non significativo). Per una risposta servono ~30 avvii (0 su 30 succede per caso solo nel ~2% dei casi con un tasso di 1 su 8). Se il glitch sparisce, la colpa è della pubblicazione ritardata degli export; poi va trovato quale export legge la TV, aggiungendo alla traccia gli indirizzi degli export (`entry.addresses`) e i vertex buffer dei draw.
 
 **Passa muovendosi? No, camminando no.** Il visore è rimasto fermo nella stessa posizione in tutti gli avvii, puliti e col glitch, quindi l'angolazione non è la causa. In un avvio col glitch (trovato al 20° tentativo, `build/quest/bench/shots/move/`) il personaggio ha camminato in un altro punto della piazza (frame 1800–2000): la parte vicina cambia, ma lo sfondo oltre ~10 m resta la mappa del GamePad. Lo stick destro non gira la vista in VR, perché la vista segue il visore. Resta da provare il **cambio di scena**: il tocco sul Battle Dojo (534, 331) funziona, B non riporta in piazza (TV nera fino al frame 4200). Va trovato come tornare in piazza, per esempio passando da Octo Valley.
 
 Metodo veloce per trovare un avvio col glitch: riavviare finché il frame 1000 ha luminosità < 0,36, scartando gli avvii puliti dopo ~45 s, e lasciare andare solo quello col glitch.
 
-Il ciclo di test già pronto (scratch, da rifare): per `i` da 1 a 20, `INPUT=<input con ZL+ZR fino al frame 870> FROM=1200 TO=1200 scripts/quest-shots.sh al$i "RBREW_OFFLINE=1;RBREW_ALIAS_NEWEST=$((i%2));RBREW_ALIAS_TRACE=..."`, poi `adb exec-out run-as org.rebrewu.splatoon cat files/alias.txt`.
+Ciclo di test usato (da rifare, era nello scratch): per `i` da 1 a N, `FROM=1200 TO=1200 scripts/quest-shots.sh bt$i "RBREW_OFFLINE=1;<variabili>"`, luminosità del frame 1200, stop al primo valore < 0,36.
 
 ## Stato del visore
 
-Sul Quest è installata la build buona della notte: PGO v2, `f97a57f`, senza diagnostica. Per giocare col livello CPU 8, dopo ogni riavvio lanciare `scripts/quest-awake.sh`, col cavo attaccato.
+Sul Quest è installata la build del branch senza diagnostica. Per giocare col livello CPU 8, dopo ogni riavvio lanciare `scripts/quest-awake.sh`, col cavo attaccato.

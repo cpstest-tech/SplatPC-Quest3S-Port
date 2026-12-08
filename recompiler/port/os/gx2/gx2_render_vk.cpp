@@ -2046,43 +2046,6 @@ void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, c
     }
     if (!entry.color_candidates.empty()) {
         const auto compressed = gx2_vk_format(fmt);
-        // The game reuses memory between passes, so several color targets can view this texture's image (in about
-        // one start in eight the plaza's far background read the GamePad map's target). The one the GPU wrote
-        // last holds the bytes (RBREW_ALIAS_NEWEST=1); by default the first match in key order is taken, as before.
-        static const bool newest_alias = [] { // off until verified: docs/glitch-sfondo-handoff.md
-            const char* v = std::getenv("RBREW_ALIAS_NEWEST");
-            return v && v[0] == '1';
-        }();
-        ColorTarget* newest = nullptr;
-        ColorTarget* first = nullptr;
-        unsigned matches = 0;
-        if (target == wire::TEXTURE_2D)
-            for (const auto* candidate : entry.color_candidates) {
-                auto& cb = const_cast<ColorTarget&>(candidate->second);
-                if (!cb.image.image || !texture_view_matches(candidate->first, data)) continue;
-                ++matches;
-                if (!first) first = &cb;
-                if (!newest || cb.image.content_generation > newest->image.content_generation) newest = &cb;
-            }
-        { // RBREW_ALIAS_TRACE=<file> (temporary diagnostics): ambiguous color aliases and changed choices
-            static FILE* trace = [] {
-                const char* path = std::getenv("RBREW_ALIAS_TRACE");
-                return path && *path ? std::fopen(path, "w") : nullptr;
-            }();
-            static uint64_t ambiguous = 0, changed = 0, last_frame = 0;
-            if (trace) {
-                ambiguous += matches > 1;
-                changed += matches > 1 && newest != first;
-                const uint64_t frame = gx2vk::present_count();
-                if (frame / 300 != last_frame / 300) {
-                    std::fprintf(trace, "frame %llu ambiguous %llu changed %llu\n", (unsigned long long)frame,
-                                 (unsigned long long)ambiguous, (unsigned long long)changed);
-                    std::fflush(trace);
-                }
-                last_frame = frame;
-            }
-        }
-        if (!newest_alias) newest = nullptr;
         for (const auto* candidate : entry.color_candidates) {
             const auto& [key, cbc] = *candidate;
             auto& cb = const_cast<ColorTarget&>(cbc);
@@ -2171,9 +2134,8 @@ void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, c
                 return;
             }
             if (target == wire::TEXTURE_2D && texture_view_matches(key, data) && cb.image.image) {
-                ColorTarget& source = newest ? *newest : cb;
-                source.tex.swizzle = word4;
-                bind_unit(slot, &source.tex);
+                cb.tex.swizzle = word4;
+                bind_unit(slot, &cb.tex);
                 static unsigned s_logged_aliases;
                 if (s_logged_aliases++ < 8 || g_trace_active)
                     RBREW_LOG_DEBUG("tex", "slot %u samples render target image %08X (gl tex %u %ux%u fmt %X)\n", slot,
