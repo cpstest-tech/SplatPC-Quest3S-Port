@@ -2,6 +2,33 @@
 
 8 dicembre 2026, mattina. Branch `draw-reuse`. Contesto della notte: [notte-prestazioni-2026-12-07.md](notte-prestazioni-2026-12-07.md); numeri in [perf-log.md](perf-log.md) (sezione "Glitch scena lontana sfocata").
 
+## 8 dicembre, primo pomeriggio: sparito dopo il reset dei dati del visore
+
+Con l'utente che gioca, il glitch usciva a ogni avvio (2 su 2), nella metà bassa della vista. Riprodotto con avvii automatici e rotazione simulata (`RBREW_VR_TEST_TURN=30`, catture `screencap` a 50/75/100 s), con circa 1 avvio su 3–6 col glitch su **ogni** build provata:
+
+| Build | Avvii col glitch |
+|---|---|
+| attuale (`3e343be`, PGO) | sì |
+| `apk-base` (7 dicembre sera, prima del codice generato nuovo) | 1/3 |
+| `vr-final` (7 dicembre, 03:50) | 1/4 |
+| `vr-before-antialias` (3 dicembre) | 2/6 |
+| attuale con `vulkan_cache` vuota | 1/6 |
+
+Quindi **non era il codice di questo branch**: anche la build del 3 dicembre lo faceva, mentre il 6 l'utente non l'aveva mai visto.
+
+Poi, tutto insieme:
+- tutti i dati dell'app cancellati tranne i file del gioco (servono `files/content` **e** `files/meta`, altrimenti `Cannot read title metadata`);
+- riavvio del visore, che ha installato un aggiornamento di sistema (`…21300610` del 30 novembre → `…22500610` del 3 dicembre);
+- passaggio alla **revisione 288**: build in `build/quest-288/`, `content` e `meta` da `Splatoon v288 combined`. Il pacchetto per gli amici del 6 dicembre era già la 288, mentre tutte le build della notte erano la 1.0.
+
+Da lì il gioco funziona. Per l'utente la causa era il **salvataggio**. Le tre modifiche però sono arrivate insieme e non sono state provate una per una.
+
+Backup in `build/quest/profiles/backup-2026-12-08/`: `quest-data-full.tar` (dati vecchi, senza `files/content`) e `quest-data-new-288.tar` (dati nuovi, funzionanti).
+
+Note per le build 288:
+- lo script crea una nuova chiave di firma per ogni cartella di output. Per aggiornare l'app senza disinstallarla, copiare `build/quest/runtime-probe-debug.jks` nella nuova cartella e rifirmare;
+- il profilo PGO è stato registrato sulla 1.0 e sulla 288 non corrisponde al codice del gioco.
+
 ## Il sintomo
 
 In circa **1 avvio su 8** la vista della piazza resta così per tutta la sessione:
@@ -61,5 +88,7 @@ Metodo veloce per trovare un avvio col glitch: riavviare finché il frame 1000 h
 Ciclo di test usato (da rifare, era nello scratch): per `i` da 1 a N, `FROM=1200 TO=1200 scripts/quest-shots.sh bt$i "RBREW_OFFLINE=1;<variabili>"`, luminosità del frame 1200, stop al primo valore < 0,36.
 
 ## Stato del visore
+
+Dall'8 dicembre, primo pomeriggio: build 288 di questo branch (`build/quest-288/splatoon-vr.apk`), dati dell'app nuovi. Quello che segue descrive la situazione della mattina.
 
 Sul Quest è installata la build del branch senza diagnostica. Per giocare col livello CPU 8, dopo ogni riavvio lanciare `scripts/quest-awake.sh`, col cavo attaccato.
