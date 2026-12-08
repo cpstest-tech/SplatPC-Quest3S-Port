@@ -59,6 +59,8 @@ Nel working tree (commit WIP sul branch), **spenta di default**:
    - con la correzione accesa: frame pulito anche quando `changed > 0`.
 4. Se confermato: correzione accesa di default, contatore tolto, controllo visivo in Octo Valley (`TOUCH=1100:512:54`) e A/B degli FPS (non dovrebbero cambiare), poi commit e riga nel perf-log.
 
+**Domanda aperta dell'utente: passa muovendosi?** Il visore è rimasto fermo nella stessa posizione in tutti gli avvii, puliti e col glitch, quindi l'angolazione non è la causa. In gl16 il glitch è rimasto uguale dal frame 1000 al 1600. Non è stato provato se sparisce girando la testa (`RBREW_VR_TEST_TURN=180`) o cambiando scena (piazza → Octo Valley → piazza: il gioco rialloca le render target). Va controllato in un avvio col glitch, insieme alla verifica della correzione.
+
 Il ciclo di test già pronto (scratch, da rifare): per `i` da 1 a 20, `INPUT=<input con ZL+ZR fino al frame 870> FROM=1200 TO=1200 scripts/quest-shots.sh al$i "RBREW_OFFLINE=1;RBREW_ALIAS_NEWEST=$((i%2));RBREW_ALIAS_TRACE=..."`, poi `adb exec-out run-as org.rebrewu.splatoon cat files/alias.txt`.
 
 ## Stato del visore
