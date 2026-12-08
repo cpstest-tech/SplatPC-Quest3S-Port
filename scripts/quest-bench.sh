@@ -13,6 +13,7 @@
 #   RUNS=3 WARMUP=30 MEASURE=60 scripts/quest-bench.sh baseline
 #   PROFILE=1 scripts/quest-bench.sh turn "RBREW_VR_TEST_TURN=180"   # also simpleperf + spike report
 #   TOUCH="1100:512:54" SCENE=<id> MIN_DRAWS=1000 scripts/quest-bench.sh octo   # GamePad touch, other scene
+#   INPUT_EXTRA=<file> ...   # more input lines ("frame buttons lx ly rx ry touched x y") merged into the script
 #
 # RBREW_VR_TEST_TURN=<degrees/s> adds a head turn to the headset on the desk (RBREW_VR_TEST_SWING=<degrees>:
 # a swing to either side at that peak speed). The "turn" line of the summary says how far the shown image
@@ -47,6 +48,7 @@ script=$out/title-to-plaza.txt
         echo "$tf 0 0 0 0 0 1 $tx $ty"
         echo "$((tf + 10)) 0 0 0 0 0 0 0 0"
     done
+    if [[ -n ${INPUT_EXTRA:-} ]]; then grep -v '^#' "$INPUT_EXTRA"; fi
 } | sort -n > "$script" # frames must increase
 "${adb[@]}" push "$script" /data/local/tmp/title-to-plaza.txt > /dev/null
 "${adb[@]}" shell "run-as $package cp /data/local/tmp/title-to-plaza.txt files/"

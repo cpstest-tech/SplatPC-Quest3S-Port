@@ -2,8 +2,9 @@
 # Retrains the Quest PGO profile (recompiler/port/pgo/splatoon-quest.profdata.xz) after large code changes.
 #
 #   scripts/quest-pgo-train.sh '<path>/code/Gambit.rpx'
-#       Builds the instrumented APK, plays the plaza (still and turning) and Octo Valley with the input
-#       scripts of quest-bench.sh, merges the counters and compresses the profile into the repository.
+#       Builds the instrumented APK, plays the plaza (still and turning), Octo Valley and Octo Valley with
+#       shooting, swimming and jumping (scripts/bench-inputs/octo-action.txt) with the input scripts of
+#       quest-bench.sh, merges the counters and compresses the profile into the repository.
 #   scripts/quest-pgo-train.sh --merge
 #       Adds a session played by hand with the instrumented APK (PGO=generate build, launched from the
 #       headset menu: it writes files/pgo.profraw every 3000 frames) to the scripted runs above.
@@ -25,7 +26,7 @@ else
     rpx=${1:?usage: $0 <Gambit.rpx> | --merge}
     PGO=generate VR=1 "$repo/scripts/build-android-game-apk.sh" "$rpx"
     "${adb[@]}" install --no-incremental -r "$repo/build/quest/splatoon-vr.apk"
-    rm -f "$out"/pgo-plaza.profraw "$out"/pgo-turn.profraw "$out"/pgo-octo.profraw
+    rm -f "$out"/pgo-plaza.profraw "$out"/pgo-turn.profraw "$out"/pgo-octo.profraw "$out"/pgo-action.profraw
     "${adb[@]}" shell "run-as $package sh -c 'rm -f files/pgo-*.profraw'"
 
     # name, frame at which the counters are written, extra game variables, extra quest-bench variables
@@ -40,6 +41,7 @@ else
     train plaza 3000 ""
     train turn 3000 "RBREW_VR_TEST_TURN=180"
     train octo 4200 "" "TOUCH=1100:512:54 SCENE=3 MIN_DRAWS=1000"
+    train action 6800 "" "TOUCH=1100:512:54 SCENE=3 MIN_DRAWS=1000 INPUT_EXTRA=$repo/scripts/bench-inputs/octo-action.txt"
 fi
 
 "$profdata" merge -o "$out/splatoon.profdata" "$out"/pgo-*.profraw
