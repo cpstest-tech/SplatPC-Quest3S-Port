@@ -89,7 +89,7 @@ for ((run = 1; run <= runs; run++)); do
         exit 1
     fi
     until (($(plaza_frames) > 0)); do
-        (($(date +%s) - start > 120)) && { echo "$name run $run: never reached the plaza" >&2; exit 1; }
+        (($(date +%s) - start > ${BOOT_TIMEOUT:-120})) && { echo "$name run $run: never reached the plaza" >&2; exit 1; }
         sleep 5
     done
     boot=$(($(date +%s) - start))

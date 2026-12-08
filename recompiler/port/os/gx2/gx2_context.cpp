@@ -28,6 +28,7 @@
 #include "../vpad/game_controllers.h"
 #include "../../runtime/splatoon_diagnostics.h"
 #include "../../runtime/benchmark_input.h"
+#include "../../runtime/pgo_dump.h"
 #include "../../runtime/host_thread_role.h"
 #ifdef __ANDROID__
 #include "../../android/android_performance_hint.h"
@@ -1045,6 +1046,7 @@ static void GX2SwapScanBuffers(CPUState* cpu) {
 #endif
     }
     rbrew_benchmark::frame.store(s_swap_count.load(), std::memory_order_relaxed);
+    rbrew_pgo_frame(s_swap_count.load());
     rbrew_benchmark::frame_draws.store(rbrew_benchmark::guest_draws.exchange(0, std::memory_order_relaxed),
                                        std::memory_order_relaxed);
     rbrew::discord_rpc_poll_game_state(cpu ? cpu->mem : nullptr, s_swap_count.load());

@@ -49,6 +49,19 @@ revision=$(sed -n 's:.*<title_version[^>]*>0*\([0-9][0-9]*\)</title_version>.*:\
     "$(dirname -- "$rpx")/../meta/meta.xml" 2>/dev/null | head -1)
 revision=${revision:-16}
 
+# Profile-guided optimization: the committed Quest profile by default (PGO=off: none, PGO=generate: instrumented
+# build for scripts/quest-pgo-train.sh, PGO=<.profdata>: another profile).
+pgo=${PGO:-}
+pgo_archive=$repo/recompiler/port/pgo/splatoon-quest.profdata.xz
+if [[ -z $pgo && -f $pgo_archive ]]; then
+    pgo=$out/pgo/splatoon-quest.profdata
+    if [[ ! -f $pgo || $pgo_archive -nt $pgo ]]; then
+        mkdir -p "$out/pgo"
+        xz -dc "$pgo_archive" > "$pgo"
+    fi
+fi
+[[ $pgo == off ]] && pgo=
+
 toolchain=$ndk/build/cmake/android.toolchain.cmake
 deps=$out/deps
 "$cmake" -S "$repo/recompiler/port" -B "$out/game-runtime" -G Ninja \
@@ -66,6 +79,7 @@ deps=$out/deps
     -DRBREW_BUILD_TESTS=OFF \
     "-DRBREW_DIAGNOSTIC_RUNTIME=${DIAGNOSTIC:-OFF}" \
     "-DRBREW_GUEST_MEM_NONNULL=${GUEST_MEM_NONNULL:-ON}" \
+    "-DRBREW_PGO=$pgo" \
     "-DGAMBIT_GENERATED_DIR=$gen_dir" \
     "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include" \
     "-DRBREW_RPX=$rpx" \

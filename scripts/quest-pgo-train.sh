@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Retrains the Quest PGO profile (recompiler/port/pgo/splatoon-quest.profdata.xz) after large code changes:
+# builds the instrumented APK, plays the plaza (still and turning) and Octo Valley with the input scripts of
+# quest-bench.sh, merges the counters and compresses the profile into the repository. Then rebuild normally.
+#
+#   scripts/quest-pgo-train.sh '<path>/code/Gambit.rpx'
+set -euo pipefail
+
+rpx=${1:?usage: $0 <Gambit.rpx>}
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+serial=${QUEST_SERIAL:-340YC10G8B09ZC}
+adb=(adb -s "$serial")
+package=org.rebrewu.splatoon
+files=/data/data/$package/files
+out=$repo/build/quest/pgo
+profdata=${LLVM_PROFDATA:-$HOME/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-profdata}
+
+PGO=generate VR=1 "$repo/scripts/build-android-game-apk.sh" "$rpx"
+"${adb[@]}" install --no-incremental -r "$repo/build/quest/splatoon-vr.apk"
+mkdir -p "$out"
+rm -f "$out"/pgo-*.profraw
+"${adb[@]}" shell "run-as $package sh -c 'rm -f files/pgo-*.profraw'"
+
+# name, frame at which the counters are written, extra game variables, extra quest-bench variables
+train() {
+    local name=$1 frames=$2 env=$3
+    # The instrumented game runs at ~24 FPS: allow it time to reach the scene and the dump frame.
+    env ${4:-} BOOT_TIMEOUT=600 RUNS=1 WARMUP=90 MEASURE=120 "$repo/scripts/quest-bench.sh" "pgo-$name" \
+        "RBREW_OFFLINE=1;RBREW_PGO_FILE=$files/pgo-$name.profraw;RBREW_PGO_DUMP_FRAMES=$frames${env:+;$env}" || true
+    "${adb[@]}" exec-out run-as "$package" cat "files/pgo-$name.profraw" > "$out/pgo-$name.profraw"
+}
+train plaza 3000 ""
+train turn 3000 "RBREW_VR_TEST_TURN=180"
+train octo 4200 "" "TOUCH=1100:512:54 SCENE=3 MIN_DRAWS=1000"
+
+"$profdata" merge -o "$out/splatoon.profdata" "$out"/pgo-*.profraw
+xz -9 -T0 -c "$out/splatoon.profdata" > "$repo/recompiler/port/pgo/splatoon-quest.profdata.xz"
+echo "Profile updated: recompiler/port/pgo/splatoon-quest.profdata.xz"
