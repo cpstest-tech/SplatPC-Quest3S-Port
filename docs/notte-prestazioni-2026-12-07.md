@@ -86,3 +86,20 @@ TOUCH="1100:512:54" SCENE=3 MIN_DRAWS=1000 scripts/quest-bench.sh <nome> "RBREW_
 ```
 
 Dopo ogni riavvio del Quest: indossarlo un attimo per sbloccarlo (lo storage resta cifrato fino allo sblocco), poi `scripts/quest-awake.sh`.
+
+## PGO: come si usa e come migliorarla
+
+La build Android usa da sola il profilo nel repo (`recompiler/port/pgo/splatoon-quest.profdata.xz`). Il profilo è stato preso in piazza (ferma e in rotazione) e andando in Octo Valley. Il codice che durante l'addestramento non è mai stato eseguito, per esempio le **battaglie** e le **missioni di Octo Valley**, il compilatore lo considera "freddo": lì la PGO aiuta meno e può persino pesare un po'. Il Battle Dojo non si può automatizzare perché chiede un secondo controller ("Waiting for opponent to connect a controller").
+
+**Per un profilo migliore basta giocare:**
+
+```bash
+PGO=generate JAVA_HOME="$HOME/.jdks/jdk-17.0.21+9" VR=1 \
+  scripts/build-android-game-apk.sh '/home/paolo/Scaricati/SPT_ziperto.com/Splatoon [AGMP01]/code/Gambit.rpx'
+adb install --no-incremental -r build/quest/splatoon-vr.apk
+# giocare 15-20 minuti dal menu del visore: partite, missioni, piazza (il gioco va a ~24 FPS: è normale)
+scripts/quest-pgo-train.sh --merge      # scarica files/pgo.profraw e aggiorna il profilo nel repo
+JAVA_HOME=... VR=1 scripts/build-android-game-apk.sh '...Gambit.rpx'   # build normale con il profilo nuovo
+```
+
+La build strumentata scrive `files/pgo.profraw` ogni 3.000 frame, quindi basta chiudere il gioco quando si vuole. Dopo grandi modifiche al codice, `scripts/quest-pgo-train.sh '<Gambit.rpx>'` rifà da solo gli scenari automatici.
