@@ -463,6 +463,26 @@ void camera_hook(CPUState* cpu, uint32_t, HostFunc original) {
             s_view.frame = s_view_clock.load(std::memory_order_relaxed);
         }
     }
+    { // RBREW_CAM_TRACE=<file> (temporary diagnostics): every look-at camera of frames 1150..1151
+        static FILE* trace = [] {
+            const char* path = std::getenv("RBREW_CAM_TRACE");
+            return path && *path ? std::fopen(path, "w") : nullptr;
+        }();
+        const uint64_t now = s_view_clock.load(std::memory_order_relaxed);
+        if (trace && now >= 1150 && now <= 1151 && cam >= kHeapBase && cam < kHeapEnd - 0x60) {
+            const uint32_t eye = field ? field - 0xCC : 0;
+            const uint32_t p = cam + 0xEC;
+            std::fprintf(trace,
+                         "f%llu cam %08X main %d moved %d ids %08X %08X field %08X pos %.2f %.2f %.2f at %.2f %.2f "
+                         "%.2f eye %.2f %.2f %.2f proj %.3f %.1f fov %.3f asp %.3f\n",
+                         (unsigned long long)now, cam, int(main_camera), int(moved), s_main_cameras.cameras[0],
+                         s_main_cameras.cameras[1], field, rf(mem, cam + 0x34), rf(mem, cam + 0x38), rf(mem, cam + 0x3C),
+                         rf(mem, cam + 0x40), rf(mem, cam + 0x44), rf(mem, cam + 0x48), eye ? rf(mem, eye) : 0.f,
+                         eye ? rf(mem, eye + 4) : 0.f, eye ? rf(mem, eye + 8) : 0.f, rf(mem, p), rf(mem, p + 4),
+                         rf(mem, p + 8), rf(mem, p + 24));
+            std::fflush(trace);
+        }
+    }
     original(cpu);
     if (moved)
         for (int i = 0; i < 9; ++i) wf(mem, cam + 0x34 + 4 * i, saved[i]);

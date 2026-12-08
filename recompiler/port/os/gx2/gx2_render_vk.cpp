@@ -1,3 +1,4 @@
+#include <set>
 #include "../../runtime/rbrew_diagnostics.h"
 #include "../../runtime/benchmark_input.h"
 #include "gx2_texture_diagnostics.h"
@@ -804,6 +805,27 @@ static bool color_format_renderable(VkFormat format) {
     return gx2vk::format_supports(format, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
 }
 
+// RBREW_BIND_TRACE=<file> (temporary diagnostics): targets and texture binds of frames
+// RBREW_BIND_TRACE_FRAME..+1, to compare a clean start with a glitched one.
+static FILE* bind_trace() {
+    static FILE* file = [] {
+        const char* path = std::getenv("RBREW_BIND_TRACE");
+        return path && *path ? std::fopen(path, "w") : nullptr;
+    }();
+    static const uint64_t first = [] {
+        const char* v = std::getenv("RBREW_BIND_TRACE_FRAME");
+        return v ? std::strtoull(v, nullptr, 10) : 1200ull;
+    }();
+    if (!file) return nullptr;
+    const uint64_t frame = gx2vk::present_count();
+    if (frame > first + 1) {
+        std::fclose(file);
+        file = nullptr;
+        return nullptr;
+    }
+    return frame >= first ? file : nullptr;
+}
+
 void gx2_render_set_color_buffer(uint32_t cb_addr, uint8_t* mem, const uint8_t* descriptor, uint32_t target) {
     static unsigned s_set_cb_logs;
     if (s_set_cb_logs < 20) {
@@ -877,6 +899,10 @@ void gx2_render_set_color_buffer(uint32_t cb_addr, uint8_t* mem, const uint8_t* 
     }
     S.color_targets[target] = &it->second;
     S.color_target_keys[target] = key;
+    if (FILE* t = bind_trace())
+        std::fprintf(t, "CB%u %08X fmt %X %ux%u pitch %u mip %u slice %u aa %u id %u img %ux%u\n", target, key[0], key[1],
+                     key[2], key[3], key[4], key[5], key[6], key[8], it->second.id, it->second.image.desc.width,
+                     it->second.image.desc.height);
     TXDIAG(txdiag::target(mem, data, it->second.image, it->second.id, "color"));
     bind_target_framebuffer();
     ++S.uniform_generation[0];
@@ -899,6 +925,8 @@ void gx2_render_set_depth_buffer(uint32_t db_addr, uint8_t* mem, const uint8_t* 
     if (S.depth_target && S.depth_target_key == key) return;
     auto [it, inserted] = S.depth_map.try_emplace(key);
     if (inserted) ++S.depth_view_revision;
+    if (FILE* t = bind_trace())
+        std::fprintf(t, "DB %08X fmt %X %ux%u pitch %u new %u\n", key[0], key[1], key[2], key[3], key[4], inserted);
     auto& e = it->second;
     if (inserted) {
         const uint32_t mip = key[5];
@@ -1778,6 +1806,18 @@ void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, c
     Gx2PerfScope perf_scope(kPerfTexture);
     if (!tex_addr || !gx2vk::ready() || slot >= S.bound_textures.size()) return;
     const auto* data = descriptor ? descriptor : mem + tex_addr;
+    if (FILE* t = bind_trace()) {
+        static std::set<uint64_t> s_checked_stale;
+        const uint32_t image = descriptor_word(data, GX2SURF_IMAGE);
+        const auto found = S.tex_map.find(texture_image_key(mem, data));
+        uint64_t hash = 0;
+        if (found != S.tex_map.end() && found->second.hash_valid &&
+            s_checked_stale.insert(uint64_t(image) << 32 ^ descriptor_word(data, GX2SURF_FORMAT)).second &&
+            texture_content_hash(mem, data, hash) && hash != found->second.content_hash)
+            std::fprintf(t, "STALE %08X fmt %X %ux%u dim %u written %llu\n", image, descriptor_word(data, GX2SURF_FORMAT),
+                         descriptor_word(data, GX2SURF_WIDTH), descriptor_word(data, GX2SURF_HEIGHT),
+                         descriptor_word(data, GX2SURF_DIM), (unsigned long long)texture_write_generation(mem, data));
+    }
     // Fast rebind skip: exact same descriptor is already bound cleanly with no target aliases.
     auto& prev_cached = S.texture_entries[slot];
     const uint64_t fast_depth_rev = S.effective_depth_revision();
@@ -1874,6 +1914,9 @@ void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, c
     entry.created = true;
     entry.tex.target = target;
 
+    if (FILE* t = bind_trace())
+        std::fprintf(t, "TEX%u %08X fmt %X %ux%u pitch %u dim %u mip %u slice %u\n", slot, img_ptr, fmt, w, h,
+                     descriptor_word(data, GX2SURF_PITCH), dim, descriptor_word(data, GX2TEX_VIEW_MIP), first_slice);
     static const bool s_cube_probe = rbrew_diagnostic_env("RBREW_CUBE_PROBE") != nullptr;
     const uint64_t eff_depth_rev = S.effective_depth_revision();
     const uint64_t eff_color_rev = S.effective_color_revision();
@@ -1981,6 +2024,7 @@ void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, c
             entry.tex.params.max_level =
                 entry.tex.params.base_level + std::min(view_mips, mip_levels - entry.tex.params.base_level) - 1;
             bind_unit(slot, &entry.tex);
+            if (FILE* t = bind_trace()) std::fprintf(t, "  -> depth %ux%u fmt %X\n", w, h, source->gx2_format);
             for (auto& [key, depth] : image_views(S.depth_map, img_ptr)) {
                 if (!matches(key) || depth.format != source->format) continue;
                 if (!live_copy_needed(entry, depth)) continue;
@@ -2174,6 +2218,10 @@ void gx2_render_upload_texture(uint32_t tex_addr, uint32_t slot, uint8_t* mem, c
                 ColorTarget& source = newest ? *newest : cb;
                 source.tex.swizzle = word4;
                 bind_unit(slot, &source.tex);
+                if (FILE* t = bind_trace())
+                    std::fprintf(t, "  -> color id %u fmt %X %ux%u gen %llu of %zu\n", source.id, key[1], key[2],
+                                 key[3], (unsigned long long)source.image.content_generation,
+                                 entry.color_candidates.size());
                 static unsigned s_logged_aliases;
                 if (s_logged_aliases++ < 8 || g_trace_active)
                     RBREW_LOG_DEBUG("tex", "slot %u samples render target image %08X (gl tex %u %ux%u fmt %X)\n", slot,
@@ -2782,6 +2830,12 @@ void gx2_render_copy_surface(const uint8_t* src, uint32_t src_mip, uint32_t src_
     if (!src || !dst || !gx2vk::ready() || src_mip >= std::max(1u, descriptor_word(src, 16)) ||
         dst_mip >= std::max(1u, descriptor_word(dst, 16)))
         return;
+    if (FILE* t = bind_trace())
+        std::fprintf(t, "COPY %08X fmt %X %ux%u mip %u -> %08X fmt %X %ux%u mip %u\n", descriptor_word(src, GX2SURF_IMAGE),
+                     descriptor_word(src, GX2SURF_FORMAT), descriptor_word(src, GX2SURF_WIDTH),
+                     descriptor_word(src, GX2SURF_HEIGHT), src_mip, descriptor_word(dst, GX2SURF_IMAGE),
+                     descriptor_word(dst, GX2SURF_FORMAT), descriptor_word(dst, GX2SURF_WIDTH),
+                     descriptor_word(dst, GX2SURF_HEIGHT), dst_mip);
     // gx2.rpl 02035628 selects a synchronous CPU transfer whenever either
     // side is LINEAR_SPECIAL: complete readback and guest publication here.
     if (descriptor_word(src, GX2SURF_TILE_MODE) == 16 || descriptor_word(dst, GX2SURF_TILE_MODE) == 16) {
@@ -2980,6 +3034,8 @@ void gx2_render_copy_to_scan(uint32_t cb_addr, uint32_t scan_target, uint8_t* me
     }
     const auto scan_key = color_image_key(cb_addr, mem, descriptor);
     auto it = S.cb_map.find(scan_key);
+    if (FILE* t = bind_trace())
+        std::fprintf(t, "SCAN%u %08X fmt %X %ux%u\n", scan_target, scan_key[0], scan_key[1], scan_key[2], scan_key[3]);
     // Splatoon passes its GamePad (DRC) buffer with viewNumSlices 0 while it
     // renders through the same buffer with 1, so the exact key never matched:
     // no GamePad image ever reached the scan buffer (tutorial GamePad picture,
