@@ -21,7 +21,7 @@ Poi, tutto insieme:
 - riavvio del visore, che ha installato un aggiornamento di sistema (`…21300610` del 30 novembre → `…22500610` del 3 dicembre);
 - passaggio alla **revisione 288**: build in `build/quest-288/`, `content` e `meta` da `Splatoon v288 combined`. Il pacchetto per gli amici del 6 dicembre era già la 288, mentre tutte le build della notte erano la 1.0.
 
-Da lì il gioco funziona. Per l'utente la causa era il **salvataggio**. Le tre modifiche però sono arrivate insieme e non sono state provate una per una.
+Da lì il gioco funziona, provato dall'utente **sia con la 1.0 sia con la 288**: la revisione non c'entra. Restano due cause possibili, non separate: il **riavvio del visore** con l'aggiornamento di sistema, che l'utente ritiene la più probabile, e i **dati vecchi dell'app**, salvataggio compreso. Per distinguerle basta rimettere `quest-data-full.tar`: se il glitch non torna, era il riavvio.
 
 Backup in `build/quest/profiles/backup-2026-12-08/`: `quest-data-full.tar` (dati vecchi, senza `files/content`) e `quest-data-new-288.tar` (dati nuovi, funzionanti).
 
