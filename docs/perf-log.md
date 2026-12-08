@@ -386,3 +386,20 @@ Dal log di sistema (`crcs`): il gioco chiede il boost, parte al livello 8 e dopo
 | 31 | **Profilo PGO v2**: aggiunto lo scenario d'azione in Octo Valley all'addestramento (`quest-pgo-train.sh`, 4 scenari) | Contro il profilo v1, 3+3 run in piazza: 36,28 ± 0,47 → **36,61 ± 0,10 FPS**; azione 2+2: 56,95 → 57,39 (rumore), P95 24,1 → 21,1 ms | **TENUTO** |
 
 Nota: in una run d'azione un frame da **645 ms** è la compilazione di 3 shader nuovi (617 ms di attesa, colonne `ShaderCompiles`/`ShaderWait_ms` del CSV): una variante d'effetto mai vista prima, indipendente dalla PGO. Le compilazioni sincrone degli shader nuovi restano un problema aperto per le partite.
+| 32 | Sovrapposizione dei frame con stream-out (`RBREW_FRAME_OVERLAP_XFB=1`) rimisurata sulla build PGO v2: ora il thread di gioco (~16 ms) è molto più leggero del render thread (~22 ms) | 3+3 run alternati: 36,11 → **37,91 FPS (+5%)** in tutti i giri, ma P95 31,2 → 32,8 ms e frame oltre 50 ms 0,33 → 2,0 per run; CPU 0,79 → 0,81 | in verifica (glitch della mappa del GamePad) |
+
+## Glitch "scena lontana sfocata" all'avvio (8 dicembre, notte)
+
+In circa **1 avvio su 8** la vista TV/visore resta per tutta la sessione così: la parte vicina (gradino, HUD) è normale, il mondo oltre pochi metri sparisce e al suo posto c'è un'immagine sfocata e scura (è il "mappa del GamePad sfocata sopra la piazza" di `57b16f5`). Il gioco stesso disegna molto meno (chiamate GX2 1.332 invece di ~6.300 nella prima run del 7 sera, 58 FPS). Riconoscimento negli screenshot: luminosità media del frame ~0,29–0,31 contro ~0,41.
+
+| Prova (frame 1600, `quest-shots.sh`) | Avvii con glitch |
+|---|---|
+| Sovrapposizione dei frame accesa (`RBREW_FRAME_OVERLAP_XFB=1`) | 0/12 + 3/24 |
+| Build normale | **3/24** |
+| Pressioni ZL+ZR fermate al frame 870 (prima della piazza) | 3/24: non è l'input del benchmark |
+| Modifiche del renderer del 7 pomeriggio spente (cache, uniform, export, liste, indici) | 1/24 |
+| Telecamera VR del 7 pomeriggio spenta (`RBREW_VR_LATE_HEAD=0;RBREW_VR_PREDICT=0;RBREW_VR_OVERSCAN=0`) | 2/24 |
+
+Quindi non dipende dalla sovrapposizione dei frame né dalle modifiche di questi giorni. Ipotesi in verifica: il gancio della telecamera (`gx2_camera_hooks.cpp`, `MainCameraIdentity`) registra come "principali" le prime due telecamere LookAt con l'occhio entro 0,25 m da quello del giocatore. Se in un avvio ne riconosce una sola, o una sbagliata, la vista della testa va a una telecamera e il gioco scarta gli oggetti con l'altra: la scena lontana sparisce per tutta la sessione.
+
+**Aggiornamento (mattina dell'8):** con frame del GamePad e CSV dei draw, un avvio col glitch (gl16) disegna normalmente (6.466 chiamate GX2) e lo sfondo sfocato è la **mappa della piazza del GamePad**. Il glitch c'è dal primo frame in piazza. Il gancio della telecamera è escluso (stesse telecamere negli avvii puliti e col glitch), come il post-processo del port (spento con `shader_quality=0`). Causa probabile: tra più render target di colore che vedono la stessa memoria, `gx2_render_upload_texture` lega la prima in ordine di chiave invece di quella scritta più di recente. Correzione dietro `RBREW_ALIAS_NEWEST=1`, non ancora verificata: [glitch-sfondo-handoff.md](glitch-sfondo-handoff.md).

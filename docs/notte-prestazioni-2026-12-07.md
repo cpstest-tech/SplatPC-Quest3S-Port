@@ -103,3 +103,7 @@ JAVA_HOME=... VR=1 scripts/build-android-game-apk.sh '...Gambit.rpx'   # build n
 ```
 
 La build strumentata scrive `files/pgo.profraw` ogni 3.000 frame, quindi basta chiudere il gioco quando si vuole. Dopo grandi modifiche al codice, `scripts/quest-pgo-train.sh '<Gambit.rpx>'` rifà da solo gli scenari automatici.
+
+## Fine della sessione (8 dicembre, mattina)
+
+Ci siamo fermati per scelta dell'utente: la chat era satura, non perché mancassero cose da provare. Lavoro aperto: il glitch dello sfondo sfocato all'avvio ([glitch-sfondo-handoff.md](glitch-sfondo-handoff.md)) e i candidati elencati sopra (render thread: bind delle texture e replay delle display list; compilazioni sincrone degli shader nelle partite).
