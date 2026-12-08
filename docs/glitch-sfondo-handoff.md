@@ -59,7 +59,9 @@ Nel working tree (commit WIP sul branch), **spenta di default**:
    - con la correzione accesa: frame pulito anche quando `changed > 0`.
 4. Se confermato: correzione accesa di default, contatore tolto, controllo visivo in Octo Valley (`TOUCH=1100:512:54`) e A/B degli FPS (non dovrebbero cambiare), poi commit e riga nel perf-log.
 
-**Domanda aperta dell'utente: passa muovendosi?** Il visore è rimasto fermo nella stessa posizione in tutti gli avvii, puliti e col glitch, quindi l'angolazione non è la causa. In gl16 il glitch è rimasto uguale dal frame 1000 al 1600. Non è stato provato se sparisce girando la testa (`RBREW_VR_TEST_TURN=180`) o cambiando scena (piazza → Octo Valley → piazza: il gioco rialloca le render target). Va controllato in un avvio col glitch, insieme alla verifica della correzione.
+**Passa muovendosi? No, camminando no.** Il visore è rimasto fermo nella stessa posizione in tutti gli avvii, puliti e col glitch, quindi l'angolazione non è la causa. In un avvio col glitch (trovato al 20° tentativo, `build/quest/bench/shots/move/`) il personaggio ha camminato in un altro punto della piazza (frame 1800–2000): la parte vicina cambia, ma lo sfondo oltre ~10 m resta la mappa del GamePad. Lo stick destro non gira la vista in VR, perché la vista segue il visore. Resta da provare il **cambio di scena**: il tocco sul Battle Dojo (534, 331) funziona, B non riporta in piazza (TV nera fino al frame 4200). Va trovato come tornare in piazza, per esempio passando da Octo Valley.
+
+Metodo veloce per trovare un avvio col glitch: riavviare finché il frame 1000 ha luminosità < 0,36, scartando gli avvii puliti dopo ~45 s, e lasciare andare solo quello col glitch.
 
 Il ciclo di test già pronto (scratch, da rifare): per `i` da 1 a 20, `INPUT=<input con ZL+ZR fino al frame 870> FROM=1200 TO=1200 scripts/quest-shots.sh al$i "RBREW_OFFLINE=1;RBREW_ALIAS_NEWEST=$((i%2));RBREW_ALIAS_TRACE=..."`, poi `adb exec-out run-as org.rebrewu.splatoon cat files/alias.txt`.
 
