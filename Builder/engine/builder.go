@@ -264,7 +264,7 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 			failDone(err)
 			return
 		}
-		dist, err := resolveQuestDistribution(ctx, cache, log)
+		dist, err := resolveQuestDistribution(ctx, cache, repoRoot, log)
 		if err != nil {
 			failDone(fmt.Errorf("getting Quest distribution: %w", err))
 			return

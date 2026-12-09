@@ -53,7 +53,11 @@ mkdir -p "$dist"
 jq --arg version "$version" --argjson versionCode "$version_code" --arg key "${QUEST_UPDATE_KEY_DER:-}" \
     --arg feed "${QUEST_UPDATE_URL:-}" '. + {version: $version, version_code: $versionCode, update_key: $key, update_url: $feed}' \
     "$build/quest-compat.json" > "$work/apk/assets/launcher.json"
-"$tools/aapt2" compile --dir "$src/res" -o "$work/resources.zip"
+cp -R "$src/res" "$work/res"
+mkdir -p "$work/res/font" "$work/apk/assets/licenses"
+cp "$repo/Builder/ui/assets/"{lilita_one.ttf,nunito.ttf} "$work/res/font/"
+cp "$repo/LICENSES/"{LilitaOne-OFL.txt,Nunito-OFL.txt} "$work/apk/assets/licenses/"
+"$tools/aapt2" compile --dir "$work/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$android_jar" --manifest "$src/AndroidManifest.xml" --java "$work/java" \
     --min-sdk-version 29 --target-sdk-version 34 --version-code "$version_code" --version-name "$version" \
     -o "$work/unsigned.apk" "$work/resources.zip"
@@ -68,7 +72,7 @@ cp "$build/libsplatpc_runtime.so" "$deps/openxr/lib/libopenxr_loader.so" \
     "$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$libs/"
 "$native_tools/bin/llvm-strip" --strip-unneeded "$libs"/*.so
 cp "$work/dex/classes.dex" "$work/apk/"
-(cd "$work/apk" && zip -q -0 "$work/unsigned.apk" classes.dex lib/arm64-v8a/*.so assets/launcher.json)
+(cd "$work/apk" && zip -q -0 "$work/unsigned.apk" classes.dex lib/arm64-v8a/*.so assets/launcher.json assets/licenses/*.txt)
 "$tools/zipalign" -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
 
 key=${QUEST_APK_KEYSTORE:-}

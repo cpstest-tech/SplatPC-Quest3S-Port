@@ -133,7 +133,7 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 	if installed > version {
 		return fmt.Errorf("the installed Quest launcher is newer. Download the matching SplatPC Builder")
 	}
-	if installed != version {
+	if installed != version || os.Getenv("SPLATPC_QUEST_DIST_DIR") != "" {
 		result, err = device.run(ctx, "install", "-r", apk)
 	}
 	if err != nil {

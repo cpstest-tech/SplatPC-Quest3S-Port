@@ -30,7 +30,7 @@ def should_include_file(path: str) -> bool:
     return True
 
 
-def bundle_assets(repo_root: str, output_zip: str, recompiler: Path | None = None):
+def bundle_assets(repo_root: str, output_zip: str, recompiler: Path | None = None, update_key: Path | None = None):
     os.makedirs(os.path.dirname(os.path.abspath(output_zip)), exist_ok=True)
     count = 0
     total_uncompressed = 0
@@ -54,6 +54,10 @@ def bundle_assets(repo_root: str, output_zip: str, recompiler: Path | None = Non
             zf.write(recompiler, "host-tools/" + name)
             count += 1
             total_uncompressed += recompiler.stat().st_size
+        if update_key is not None:
+            zf.write(update_key, "host-tools/quest-update-key.der")
+            count += 1
+            total_uncompressed += update_key.stat().st_size
 
     zip_size = os.path.getsize(output_zip)
     print(f"Bundled {count} files ({total_uncompressed / (1024*1024):.2f} MB uncompressed) into {output_zip} ({zip_size / (1024*1024):.2f} MB compressed)")
@@ -62,10 +66,11 @@ def bundle_assets(repo_root: str, output_zip: str, recompiler: Path | None = Non
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recompiler", type=Path)
+    parser.add_argument("--quest-update-key", type=Path)
     args = parser.parse_args()
     if args.recompiler is not None and not args.recompiler.is_file():
         parser.error("--recompiler must point to the compiled RebrewU executable")
     script_dir = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.abspath(os.path.join(script_dir, ".."))
     output_zip = os.path.join(repo_root, "Builder", "embedded", "assets.zip")
-    bundle_assets(repo_root, output_zip, args.recompiler)
+    bundle_assets(repo_root, output_zip, args.recompiler, args.quest_update_key)

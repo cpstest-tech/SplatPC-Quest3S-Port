@@ -13,7 +13,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-//go:embed i18n/*.json assets/quest-ink.svg
+//go:embed i18n/*.json assets/quest-ink.svg assets/*.ttf
 var questUI embed.FS
 
 func readLanguage(language string) map[string]string {

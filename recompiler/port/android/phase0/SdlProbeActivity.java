@@ -10,7 +10,7 @@ import java.nio.file.StandardCopyOption;
 import org.libsdl.app.SDLActivity;
 
 public final class SdlProbeActivity extends SDLActivity {
-    static final String EXTRA_DIRECT = "direct";
+    static final String EXTRA_MODE = "mode";
     private static final String PAYLOAD = "libsplatpc_phase0_payload.so";
 
     static void installPayload(Context context) throws IOException {
@@ -45,13 +45,25 @@ public final class SdlProbeActivity extends SDLActivity {
 
     @Override
     protected String getMainSharedObject() {
-        return getIntent().getBooleanExtra(EXTRA_DIRECT, false)
-                ? payloadFile(this).getAbsolutePath() : super.getMainSharedObject();
+        return "loader".equals(mode()) ? super.getMainSharedObject() : payloadFile(this).getAbsolutePath();
     }
 
     @Override
     protected String[] getArguments() {
-        return getIntent().getBooleanExtra(EXTRA_DIRECT, false)
-                ? new String[] {"direct"} : new String[] {"loader", payloadFile(this).getAbsolutePath()};
+        return "loader".equals(mode()) ? new String[] {"loader", payloadFile(this).getAbsolutePath()}
+                : new String[] {mode()};
+    }
+
+    @Override
+    public void loadLibraries() {
+        super.loadLibraries();
+        if ("java".equals(mode())) {
+            System.load(payloadFile(this).getAbsolutePath());
+        }
+    }
+
+    private String mode() {
+        String path = getIntent().getStringExtra(EXTRA_MODE);
+        return path == null ? "loader" : path;
     }
 }

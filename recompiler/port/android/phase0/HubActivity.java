@@ -36,8 +36,9 @@ public final class HubActivity extends Activity {
         title.setAccessibilityHeading(true);
         panel.addView(title);
         addButton(panel, R.string.start_vr, view -> launchVr());
-        addButton(panel, R.string.test_loader, view -> launchSdl(false));
-        addButton(panel, R.string.test_direct, view -> launchSdl(true));
+        addButton(panel, R.string.test_loader, view -> launchSdl("loader"));
+        addButton(panel, R.string.test_direct, view -> launchSdl("direct"));
+        addButton(panel, R.string.test_java, view -> launchSdl("java"));
         addButton(panel, R.string.check_storage, view -> checkStorage());
         status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -61,10 +62,10 @@ public final class HubActivity extends Activity {
         startProbe(vr);
     }
 
-    private void launchSdl(boolean direct) {
+    private void launchSdl(String mode) {
         try {
             SdlProbeActivity.installPayload(this);
-            startProbe(new Intent(this, SdlProbeActivity.class).putExtra(SdlProbeActivity.EXTRA_DIRECT, direct));
+            startProbe(new Intent(this, SdlProbeActivity.class).putExtra(SdlProbeActivity.EXTRA_MODE, mode));
         } catch (IOException e) {
             Log.e(TAG, "PAYLOAD_INSTALL_FAILED", e);
             status.setText(R.string.launch_error);

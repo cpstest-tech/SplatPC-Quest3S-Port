@@ -11,6 +11,16 @@ type SplatTheme struct{}
 
 var _ fyne.Theme = (*SplatTheme)(nil)
 
+func questFont(name string) fyne.Resource {
+	data, _ := questUI.ReadFile("assets/" + name)
+	return fyne.NewStaticResource(name, data)
+}
+
+var (
+	bodyFont    = questFont("nunito.ttf")
+	displayFont = questFont("lilita_one.ttf")
+)
+
 func (m *SplatTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
 	switch name {
 	case theme.ColorNameBackground:
@@ -53,7 +63,13 @@ func (m *SplatTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) 
 }
 
 func (m *SplatTheme) Font(style fyne.TextStyle) fyne.Resource {
-	return theme.DefaultTheme().Font(style)
+	if style.Monospace || style.Symbol || style.Italic {
+		return theme.DefaultTheme().Font(style)
+	}
+	if style.Bold {
+		return displayFont
+	}
+	return bodyFont
 }
 
 func (m *SplatTheme) Icon(name fyne.ThemeIconName) fyne.Resource {

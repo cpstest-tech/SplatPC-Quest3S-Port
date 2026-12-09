@@ -63,6 +63,12 @@ func TestDownloadableMissingToolsFiltersFoundItems(t *testing.T) {
 		},
 	}
 	got := DownloadableMissingTools(report)
+	if runtime.GOOS == "darwin" {
+		if len(got) != 0 {
+			t.Fatalf("macOS unexpectedly offers host compiler prerequisites: %v", got)
+		}
+		return
+	}
 	if len(got) != 2 || got[0] != "python3" || got[1] != "ninja" {
 		t.Fatalf("DownloadableMissingTools = %v, expected [python3 ninja]", got)
 	}

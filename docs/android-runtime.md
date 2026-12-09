@@ -49,6 +49,7 @@ In the headset library, open **SplatPC Quest tests** from Unknown Sources. The f
 | 0 | The app opens as a 2D panel. **Start immersive test** opens an OpenXR session, shows a magenta panel for four seconds, and returns to the hub. | `HUB_READY`, `XR_START`, `XR_FRAME_READY` |
 | 1 | **Test loading from internal storage** opens the read-only library staged under the app’s private `files/`. | `DLOPEN_PASS` |
 | 2 | **Test SDL loading directly** launches the same library through `getMainSharedObject()`. The previous button also checks the alternative launcher path using `dlopen` and `SDL_main`. | `SDL_DIRECT_PASS` for direct, `SDL_LOADER_PASS` for the alternative |
+| 2 | **Test Java loading the library** calls `System.load()` before SDL starts, as the distribution launcher does. | `JAVA_LOAD_PASS`, `SDL_JAVA_PASS` |
 | 4 | Push the test file below, then select **Check file copied from PC** in the hub. | `EXTERNAL_PUSH_PASS` |
 
 ```bash
@@ -102,7 +103,7 @@ CI distributes the APK and a runtime SDK zip. The Builder checks that its bundle
 
 ### Runtime updates and rollback
 
-The launcher reads `update.json` in the background. The feed's Ed25519 signature covers the runtime digest, version, launcher minimum, ABI and accepted codegen IDs. It verifies the signature and the downloaded bytes before publishing the read-only library. The next launch tries that runtime only if it matches the installed game. Two launches without a rendered OpenXR frame trigger rollback to the previous compatible runtime or the bundled runtime. The runtime and hub show when a new game build or launcher needs the Builder.
+The launcher reads `update.json` in the background. The feed's Ed25519 signature covers the runtime, launcher APK and SDK digests, version, launcher minimum, ABI and accepted codegen IDs. The Builder and launcher both verify the signature before downloading an artifact. The next launch tries the downloaded runtime only if it matches the installed game. Two launches without a rendered OpenXR frame trigger rollback to the previous compatible runtime or the bundled runtime. The runtime and hub show when a new game build or launcher needs the Builder.
 
 Use the automatic update switch in the hub or the VR settings to control the check. A compatible HTTPS feed can be selected with `quest_update_url` in `settings.ini`. The Builder can select another HTTPS release feed through `SPLATPC_QUEST_UPDATE_URL`.
 

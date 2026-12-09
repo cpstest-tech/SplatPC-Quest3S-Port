@@ -19,6 +19,7 @@ jobs:
   build-linux:
     name: Build Linux AppImage
     runs-on: ubuntu-24.04
+    needs: build-quest
 
     steps:
       - name: Checkout repository
@@ -69,7 +70,14 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           python3 scripts/integrity.py --make "$TAG"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: splatpc-quest-verification-key
+          path: quest-release-key
+
       - name: Bundle Builder Assets
+        env:
+          QUEST_UPDATE_PUBLIC_KEY_FILE: ${{ github.workspace }}/quest-release-key/quest-update-key.der
         run: |
           scripts/bundle-host-recompiler.sh
 
@@ -123,6 +131,7 @@ jobs:
   build-windows:
     name: Build Windows Standalone EXE
     runs-on: windows-2022
+    needs: build-quest
 
     steps:
       - name: Checkout repository
@@ -149,9 +158,15 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           python scripts/integrity.py --make "$tag"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: splatpc-quest-verification-key
+          path: quest-release-key
+
       - name: Bundle Builder Assets
         shell: bash
         run: |
+          export QUEST_UPDATE_PUBLIC_KEY_FILE="$PWD/quest-release-key/quest-update-key.der"
           scripts/bundle-host-recompiler.sh
 
       - name: Build SplatPC-Builder.exe
@@ -180,6 +195,7 @@ jobs:
   build-macos:
     name: Build universal macOS Builder
     runs-on: macos-15
+    needs: build-quest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -191,9 +207,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: splatpc-quest-verification-key
+          path: quest-release-key
       - name: Build and package the macOS app
         env:
           BUILDER_RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
+          QUEST_UPDATE_PUBLIC_KEY_FILE: ${{ github.workspace }}/quest-release-key/quest-update-key.der
         run: |
           command -v ninja || brew install ninja
           python3 scripts/integrity.py --make "$BUILDER_RELEASE_TAG"
@@ -246,6 +267,12 @@ jobs:
           export QUEST_VERSION="${RELEASE_TAG#v}"
           JOBS=4 scripts/build-quest-launcher.sh build/quest
           python3 scripts/quest-release.py build/quest/distribution --version "$QUEST_VERSION" --base-url "$SERVER_URL/$REPOSITORY/releases/download/$RELEASE_TAG" --min-launcher-code "$QUEST_MIN_LAUNCHER_CODE" --sign-key "$keys/runtime.pem"
+          openssl pkey -in "$keys/runtime.pem" -pubout -outform DER -out build/quest/distribution/quest-update-key.der
+      - uses: actions/upload-artifact@v4
+        with:
+          name: splatpc-quest-verification-key
+          path: build/quest/distribution/quest-update-key.der
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: splatpc-quest-release

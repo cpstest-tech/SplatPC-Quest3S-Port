@@ -71,9 +71,14 @@ final class RuntimeUpdates {
                 if (!LauncherFiles.hashId(id)) throw new JSONException("Invalid codegen identity");
                 codegen.add(id);
             }
-            String payload = String.join("\n", "SplatPC-Quest-runtime-v1", "stable", version,
+            String launcherHash = record.getJSONObject("launcher").getString("sha256");
+            String sdkHash = record.getJSONObject("sdk").getString("sha256");
+            if (!LauncherFiles.hashId(launcherHash) || !LauncherFiles.hashId(sdkHash)) {
+                throw new JSONException("Invalid release artifact hash");
+            }
+            String payload = String.join("\n", "SplatPC-Quest-release-v1", "stable", version,
                     Integer.toString(versionCode), Integer.toString(minimumLauncher), abi, hash,
-                    String.join(",", codegen)) + "\n";
+                    String.join(",", codegen), launcherHash, sdkHash) + "\n";
             if (!RuntimeSignature.verify(key, payload, runtime.getString("sig"))) {
                 throw new GeneralSecurityException("Invalid update signature");
             }

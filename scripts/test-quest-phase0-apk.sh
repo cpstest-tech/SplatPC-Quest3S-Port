@@ -29,6 +29,7 @@ test ! -e "$work/lib/arm64-v8a/libsplatpc_phase0_payload.so"
 "$readelf" --dyn-syms "$bootstrap" > "$work/bootstrap.symbols"
 "$readelf" --dynamic "$bootstrap" > "$work/bootstrap.dynamic"
 grep -Eq 'FUNC +GLOBAL +DEFAULT +[0-9]+ +SDL_main$' "$work/payload.symbols"
+grep -Eq 'FUNC +GLOBAL +DEFAULT +[0-9]+ +JNI_OnLoad$' "$work/payload.symbols"
 grep -Eq 'FUNC +GLOBAL +DEFAULT +[0-9]+ +SDL_main$' "$work/bootstrap.symbols"
 grep -Eq 'FUNC +GLOBAL +DEFAULT +[0-9]+ +Java_org_libsdl_app_SDLActivity_nativeRunMain$' "$work/bootstrap.symbols"
 if grep -q 'Shared library: \[libsplatpc_phase0_payload.so\]' "$work/bootstrap.dynamic"; then

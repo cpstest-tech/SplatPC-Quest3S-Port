@@ -523,8 +523,7 @@ int main(int argc, char** argv) {
 #endif
         std::optional<uint32_t> selected;
         const auto region = rbrew_online_cfg::resolved("RBREW_CONSOLE_REGION", "console_region", "");
-        if (!region.empty())
-            selected = rbrew_parse_console_region(region);
+        if (!region.empty()) selected = rbrew_parse_console_region(region);
         const auto regions = rbrew_read_native_regions(metadata, selected);
         RbrewMcpSystemProfile profile;
         profile.product_area = regions.console_region;
@@ -784,8 +783,7 @@ bool load_quest_game(const std::filesystem::path& path) {
     const auto describe = reinterpret_cast<GameInfo>(dlsym(library, "rbrew_game_info"));
     const auto* info = describe ? describe() : nullptr;
     if (!info || info->size != sizeof(RbrewQuestGameInfo) || info->revision != kRbrewQuestRevision ||
-        info->region != kRbrewQuestRegion ||
-        std::string_view(info->abi, sizeof(info->abi) - 1) != RBREW_QUEST_ABI ||
+        info->region != kRbrewQuestRegion || std::string_view(info->abi, sizeof(info->abi) - 1) != RBREW_QUEST_ABI ||
         std::string_view(info->codegen_id, sizeof(info->codegen_id) - 1) != RBREW_QUEST_CODEGEN ||
         !info->register_game || !info->initialize_data || !info->entry) {
         __android_log_write(ANDROID_LOG_ERROR, "SplatPC", "Game library incompatible. Rebuild with SplatPC Builder.");

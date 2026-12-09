@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -35,6 +38,16 @@ type questArtifact struct {
 }
 
 type questRelease struct {
+	Channel     string `json:"channel"`
+	Version     string `json:"version"`
+	VersionCode int    `json:"version_code"`
+	MinLauncher int    `json:"min_launcher_version_code"`
+	Runtime     struct {
+		questArtifact
+		ABI        string   `json:"abi"`
+		CodegenIDs []string `json:"codegen_ids"`
+		Signature  string   `json:"sig"`
+	} `json:"runtime"`
 	Launcher questArtifact `json:"launcher"`
 	SDK      questArtifact `json:"sdk"`
 }
@@ -57,7 +70,7 @@ func httpsURL(value string) bool {
 	return err == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil
 }
 
-func resolveQuestDistribution(ctx context.Context, cache string, log logFunc) (questDistribution, error) {
+func resolveQuestDistribution(ctx context.Context, cache, repoRoot string, log logFunc) (questDistribution, error) {
 	if dist := os.Getenv("SPLATPC_QUEST_DIST_DIR"); dist != "" {
 		files, err := filepath.Glob(filepath.Join(dist, "splatpc-runtime-android-*.zip"))
 		if err != nil || len(files) != 1 {
@@ -102,6 +115,13 @@ func resolveQuestDistribution(ctx context.Context, cache string, log logFunc) (q
 	if err := json.NewDecoder(io.LimitReader(response.Body, 65536)).Decode(&release); err != nil {
 		return questDistribution{}, fmt.Errorf("reading Quest release: %w", err)
 	}
+	key, err := os.ReadFile(filepath.Join(repoRoot, "host-tools", "quest-update-key.der"))
+	if err != nil {
+		return questDistribution{}, fmt.Errorf("the Builder has no project release key. Use a signed Builder release or select the local CI distribution")
+	}
+	if err := release.verify(key); err != nil {
+		return questDistribution{}, err
+	}
 	log("Getting the signed launcher and runtime SDK")
 	apk, err := cacheQuestAsset(ctx, cache, "launcher.apk", release.Launcher)
 	if err != nil {
@@ -113,6 +133,40 @@ func resolveQuestDistribution(ctx context.Context, cache string, log logFunc) (q
 	}
 	dir, err := unpackQuestSDK(archive, cache, release.SDK.SHA256)
 	return questDistribution{apk: apk, sdk: dir}, err
+}
+
+func (release questRelease) signedRecord() string {
+	return strings.Join([]string{
+		"SplatPC-Quest-release-v1", release.Channel, release.Version, strconv.Itoa(release.VersionCode),
+		strconv.Itoa(release.MinLauncher), release.Runtime.ABI, release.Runtime.SHA256,
+		strings.Join(release.Runtime.CodegenIDs, ","), release.Launcher.SHA256, release.SDK.SHA256, "",
+	}, "\n")
+}
+
+func (release questRelease) verify(der []byte) error {
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return fmt.Errorf("invalid project release key: %w", err)
+	}
+	public, ok := key.(ed25519.PublicKey)
+	signature, decodeErr := base64.StdEncoding.DecodeString(release.Runtime.Signature)
+	if !ok || decodeErr != nil || release.Channel != "stable" ||
+		releaseVersion(release.Version) != release.VersionCode ||
+		release.MinLauncher <= 0 || release.VersionCode < release.MinLauncher ||
+		!hexHash(release.Runtime.ABI) || !hexHash(release.Runtime.SHA256) ||
+		!hexHash(release.Launcher.SHA256) || !hexHash(release.SDK.SHA256) ||
+		len(release.Runtime.CodegenIDs) == 0 || len(release.Runtime.CodegenIDs) > 32 {
+		return fmt.Errorf("invalid Quest release identity")
+	}
+	for _, id := range release.Runtime.CodegenIDs {
+		if !hexHash(id) {
+			return fmt.Errorf("invalid Quest release codegen identity")
+		}
+	}
+	if !ed25519.Verify(public, []byte(release.signedRecord()), signature) {
+		return fmt.Errorf("the Quest release signature is invalid")
+	}
+	return nil
 }
 
 func cacheQuestAsset(ctx context.Context, cache, name string, asset questArtifact) (string, error) {

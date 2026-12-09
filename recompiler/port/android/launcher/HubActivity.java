@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.os.Bundle;
 import android.util.Log;
 import android.util.TypedValue;
@@ -60,7 +59,7 @@ public final class HubActivity extends Activity {
         scroll.addView(panel);
 
         TextView title = label(R.string.app_name, 34);
-        title.setTypeface(Typeface.create("sans-serif-black", Typeface.BOLD));
+        title.setTypeface(getResources().getFont(R.font.lilita_one));
         title.setAccessibilityHeading(true);
         panel.addView(title);
 
@@ -73,7 +72,7 @@ public final class HubActivity extends Activity {
         play.setText(R.string.play);
         play.setTextColor(Color.BLACK);
         play.setTextSize(21);
-        play.setTypeface(Typeface.DEFAULT_BOLD);
+        play.setTypeface(getResources().getFont(R.font.lilita_one));
         play.setBackgroundResource(R.drawable.play_button);
         play.setEnabled(false);
         play.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_MAIN)
@@ -223,6 +222,7 @@ public final class HubActivity extends Activity {
     private TextView label(int text, int sp) {
         TextView label = new TextView(this);
         label.setText(text);
+        label.setTypeface(getResources().getFont(R.font.nunito));
         label.setTextSize(sp);
         label.setPadding(0, dp(4), 0, dp(4));
         return label;

@@ -1177,8 +1177,8 @@ void build_vr_page() {
     }
 #ifdef __ANDROID__
     static int language = [] {
-        const auto current = rbrew_parse_native_uc_scalar(
-            rbrew_console_language::load(rbrew_online::config().online), 11);
+        const auto current =
+            rbrew_parse_native_uc_scalar(rbrew_console_language::load(rbrew_online::config().online), 11);
         const auto& ids = rbrew_console_language::kEuropeanIds;
         const auto found = std::find(ids.begin(), ids.end(), static_cast<int>(current));
         return found == ids.end() ? -1 : static_cast<int>(found - ids.begin());
@@ -1195,8 +1195,10 @@ void build_vr_page() {
             language_changed = true;
         }
     }
-    if (language_save_failed) ImGui::TextUnformatted("Could not save game language.");
-    else if (language_changed) ImGui::TextDisabled("Game language changes after restart.");
+    if (language_save_failed)
+        ImGui::TextUnformatted("Could not save game language.");
+    else if (language_changed)
+        ImGui::TextDisabled("Game language changes after restart.");
 #endif
 #ifdef RBREW_QUEST_RUNTIME
     ImGui::SeparatorText("Updates");

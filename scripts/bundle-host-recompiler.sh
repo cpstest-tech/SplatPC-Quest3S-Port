@@ -31,4 +31,8 @@ cmake -S recompiler -B "$build" "${flags[@]}"
 cmake --build "$build" --parallel 3 --target rebrewu
 "$build/bin/$exe" version
 "$build/bin/$exe" manifest verify --manifest Manifest/Gambit_v288.manifest
-"$python" scripts/bundle_builder_assets.py --recompiler "$build/bin/$exe"
+bundle_args=(--recompiler "$build/bin/$exe")
+if [[ -n ${QUEST_UPDATE_PUBLIC_KEY_FILE:-} ]]; then
+    bundle_args+=(--quest-update-key "$QUEST_UPDATE_PUBLIC_KEY_FILE")
+fi
+"$python" scripts/bundle_builder_assets.py "${bundle_args[@]}"
