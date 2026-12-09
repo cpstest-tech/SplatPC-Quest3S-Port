@@ -47,9 +47,6 @@ func TestStepSettingsOnlineRequiresV288(t *testing.T) {
 	if !view.onlineCheck.Checked || !w.config.EnableOnline {
 		t.Fatalf("expected onlineCheck to be checked when v288 is present")
 	}
-	if view.onlineServerEntry.Disabled() {
-		t.Fatalf("expected onlineServerEntry to be enabled when v288 is present and online is checked")
-	}
 	if view.onlineErrorLabel.Visible() {
 		t.Fatalf("expected v288 error label to be hidden when v288 is present")
 	}

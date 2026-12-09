@@ -64,7 +64,7 @@ func TestQuestSDKLinksAuthoredGame(t *testing.T) {
 	}
 	output := t.TempDir()
 	if err := buildQuestGame(context.Background(), filepath.Join(build, "host-recompiler", "bin", "rebrewu"),
-		manifest, filepath.Join(build, "split-fixture"), dist.sdk, output, 2, t.Logf); err != nil {
+		manifest, filepath.Join(build, "split-fixture"), dist.sdk, output, 2, func(string, string, *WorkProgress) {}, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []string{"libGambit.so", "game.json"} {

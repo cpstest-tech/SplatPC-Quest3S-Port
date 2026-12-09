@@ -22,19 +22,19 @@ func writeGame(t *testing.T, dir string) {
 	}
 }
 
-func TestFindInstalledBuildWithoutGame(t *testing.T) {
+func TestFindPreparedBuildWithoutGame(t *testing.T) {
 	prefs := test.NewApp().Preferences()
-	if _, ok := findInstalledBuild(prefs, t.TempDir()); ok {
+	if _, ok := findPreparedBuild(prefs, t.TempDir()); ok {
 		t.Errorf("expected no build in an empty folder")
 	}
 }
 
-func TestFindInstalledBuildInTheDefaultFolder(t *testing.T) {
+func TestFindPreparedBuildInTheDefaultFolder(t *testing.T) {
 	// Builds made before the Builder remembered them are found too.
 	prefs := test.NewApp().Preferences()
 	dir := t.TempDir()
 	writeGame(t, dir)
-	build, ok := findInstalledBuild(prefs, dir)
+	build, ok := findPreparedBuild(prefs, dir)
 	if !ok || build.dir != dir {
 		t.Fatalf("expected the build in %s, got %+v (found=%v)", dir, build, ok)
 	}
@@ -43,7 +43,7 @@ func TestFindInstalledBuildInTheDefaultFolder(t *testing.T) {
 	}
 }
 
-func TestFindInstalledBuildPrefersTheLastBuild(t *testing.T) {
+func TestFindPreparedBuildPrefersTheLastBuild(t *testing.T) {
 	prefs := test.NewApp().Preferences()
 	defaultDir, chosenDir := t.TempDir(), t.TempDir()
 	writeGame(t, defaultDir)
@@ -51,22 +51,22 @@ func TestFindInstalledBuildPrefersTheLastBuild(t *testing.T) {
 	builtAt := time.Date(2026, 11, 17, 13, 11, 0, 0, time.Local)
 	rememberBuild(prefs, chosenDir, builtAt, 37*time.Minute+13*time.Second)
 
-	build, ok := findInstalledBuild(prefs, defaultDir)
+	build, ok := findPreparedBuild(prefs, defaultDir)
 	if !ok || build.dir != chosenDir {
 		t.Fatalf("expected the last build in %s, got %+v (found=%v)", chosenDir, build, ok)
 	}
-	if got := build.describe(); got != "17 Nov 2026, 13:11 (took 37m13s)" {
+	if got := build.describe(); got != "17 Nov 2026, 13:11 · 37m13s" {
 		t.Errorf("unexpected description %q", got)
 	}
 }
 
-func TestFindInstalledBuildFallsBackWhenTheLastBuildIsGone(t *testing.T) {
+func TestFindPreparedBuildFallsBackWhenTheLastBuildIsGone(t *testing.T) {
 	prefs := test.NewApp().Preferences()
 	defaultDir := t.TempDir()
 	writeGame(t, defaultDir)
 	rememberBuild(prefs, filepath.Join(t.TempDir(), "deleted"), time.Now(), time.Minute)
 
-	build, ok := findInstalledBuild(prefs, defaultDir)
+	build, ok := findPreparedBuild(prefs, defaultDir)
 	if !ok || build.dir != defaultDir {
 		t.Errorf("expected the default folder, got %+v (found=%v)", build, ok)
 	}

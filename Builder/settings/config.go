@@ -38,15 +38,16 @@ func QuestLanguages() []LanguageOption {
 
 type Configuration struct {
 	// Step 1: Paths
-	BaseDumpPath string
-	OutputDir    string
+	BaseDumpPath    string
+	QuestBundlePath string
+	OutputDir       string
 
 	// Step 2: Settings & Parameters
 	PlayerName       string // default "default"
 	LanguageID       int    // default 1 (English)
 	ConsoleRegion    string // "EUR", "USA", "JPN"
 	EnableOnline     bool   // default true (community multiplayer)
-	OnlineServer     string // e.g. "173.249.46.125:60000"
+	OnlineServer     string // always settings.ProjectServer
 	OnlineRegister   string // online_register: sign-up URL of a community server
 	OnlineAccount    string // online_account: account server URL (PC account + NEX token), e.g. Protarium
 	OnlineBoss       string // online_boss: URL of the server's SpotPass files (rotation, Splatfest)
@@ -76,36 +77,12 @@ type Configuration struct {
 	CleanBuild            bool
 	CleanupDepsAfterBuild bool
 	InstallQuest          bool
+	QuestSerial           string
 	AllowDevMigration     bool
-}
-
-const FallbackOnlineServer = "173.249.46.125:60000"
-
-func DefaultOnlineServer(repoRoot string) string {
-	candidates := []string{
-		filepath.Join(repoRoot, "scripts", "server.txt"),
-		filepath.Join(repoRoot, "scripts", "server.public.txt"),
-	}
-	for _, path := range candidates {
-		if data, err := os.ReadFile(path); err == nil {
-			for _, line := range strings.Split(string(data), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "server=") {
-					val := strings.TrimPrefix(line, "server=")
-					val = strings.TrimSpace(val)
-					if val != "" {
-						return val
-					}
-				}
-			}
-		}
-	}
-	return FallbackOnlineServer
 }
 
 func DefaultConfiguration(repoRoot string) Configuration {
 	outDir := filepath.Join(repoRoot, "Game")
-	server := DefaultOnlineServer(repoRoot)
 
 	cfg := Configuration{
 		BaseDumpPath:     "",
@@ -114,7 +91,6 @@ func DefaultConfiguration(repoRoot string) Configuration {
 		LanguageID:       1, // Default to English
 		ConsoleRegion:    "EUR",
 		EnableOnline:     true,
-		OnlineServer:     server,
 		Resolution:       "1080p",
 		FrameRate:        60,
 		Plaza60FPS:       true,
@@ -136,9 +112,7 @@ func DefaultConfiguration(repoRoot string) Configuration {
 		ParallelJobs:     CalculateDefaultJobs(),
 		CleanBuild:       false,
 	}
-	if presets := ServerPresets(repoRoot); len(presets) > 0 && presets[0].Server == server {
-		cfg.ApplyPreset(presets[0])
-	}
+	cfg.ApplyProjectServer()
 	return cfg
 }
 

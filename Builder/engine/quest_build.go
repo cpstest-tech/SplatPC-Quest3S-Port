@@ -74,7 +74,10 @@ func resolveQuestDistribution(ctx context.Context, cache, repoRoot string, log l
 	if dist := os.Getenv("SPLATPC_QUEST_DIST_DIR"); dist != "" {
 		files, err := filepath.Glob(filepath.Join(dist, "splatpc-runtime-android-*.zip"))
 		if err != nil || len(files) != 1 {
-			return questDistribution{}, fmt.Errorf("the local Quest distribution needs one runtime SDK zip")
+			return questDistribution{}, fmt.Errorf("SPLATPC_QUEST_DIST_DIR (%s) must contain exactly one splatpc-runtime-android-*.zip", dist)
+		}
+		if info, err := os.Stat(filepath.Join(dist, "SplatPC-Quest-Launcher.apk")); err != nil || !info.Mode().IsRegular() {
+			return questDistribution{}, fmt.Errorf("SPLATPC_QUEST_DIST_DIR (%s) has no SplatPC-Quest-Launcher.apk", dist)
 		}
 		hash, err := fileHash(files[0])
 		if err != nil {
@@ -90,30 +93,9 @@ func resolveQuestDistribution(ctx context.Context, cache, repoRoot string, log l
 			feed = questRepository + "/releases/download/" + url.PathEscape(ReleaseTag) + "/update.json"
 		}
 	}
-	if !httpsURL(feed) {
-		return questDistribution{}, fmt.Errorf("the Quest release feed requires an HTTPS URL")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feed, nil)
+	release, err := fetchQuestRelease(ctx, feed)
 	if err != nil {
 		return questDistribution{}, err
-	}
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || !httpsURL(req.URL.String()) {
-			return fmt.Errorf("invalid update feed redirect")
-		}
-		return nil
-	}}
-	response, err := client.Do(req)
-	if err != nil {
-		return questDistribution{}, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return questDistribution{}, fmt.Errorf("Quest release feed returned %s", response.Status)
-	}
-	var release questRelease
-	if err := json.NewDecoder(io.LimitReader(response.Body, 65536)).Decode(&release); err != nil {
-		return questDistribution{}, fmt.Errorf("reading Quest release: %w", err)
 	}
 	key, err := os.ReadFile(filepath.Join(repoRoot, "host-tools", "quest-update-key.der"))
 	if err != nil {
@@ -133,6 +115,48 @@ func resolveQuestDistribution(ctx context.Context, cache, repoRoot string, log l
 	}
 	dir, err := unpackQuestSDK(archive, cache, release.SDK.SHA256)
 	return questDistribution{apk: apk, sdk: dir}, err
+}
+
+// fetchQuestRelease downloads the release descriptor. Each failure says what the person can do about it.
+func fetchQuestRelease(ctx context.Context, feed string) (questRelease, error) {
+	var release questRelease
+	if !httpsURL(feed) {
+		return release, fmt.Errorf("the Quest release feed requires an HTTPS URL")
+	}
+	return fetchQuestReleaseFrom(ctx, feed)
+}
+
+func fetchQuestReleaseFrom(ctx context.Context, feed string) (questRelease, error) {
+	var release questRelease
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feed, nil)
+	if err != nil {
+		return release, err
+	}
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || (req.URL.Scheme != "http" && !httpsURL(req.URL.String())) {
+			return fmt.Errorf("invalid update feed redirect")
+		}
+		return nil
+	}}
+	response, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return release, ctx.Err()
+		}
+		return release, fmt.Errorf("could not reach the Quest release server. Check your internet connection and try again (%v)", err)
+	}
+	defer response.Body.Close()
+	switch {
+	case response.StatusCode == http.StatusNotFound:
+		return release, fmt.Errorf("no Quest release is published for this version of the Builder (%s). "+
+			"Download the latest SplatPC Builder from %s/releases", feed, questRepository)
+	case response.StatusCode != http.StatusOK:
+		return release, fmt.Errorf("the Quest release server answered %s. Try again in a few minutes", response.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 65536)).Decode(&release); err != nil {
+		return release, fmt.Errorf("the Quest release information is damaged (%v). Try again, or download the latest Builder", err)
+	}
+	return release, nil
 }
 
 func (release questRelease) signedRecord() string {
@@ -164,7 +188,7 @@ func (release questRelease) verify(der []byte) error {
 		}
 	}
 	if !ed25519.Verify(public, []byte(release.signedRecord()), signature) {
-		return fmt.Errorf("the Quest release signature is invalid")
+		return fmt.Errorf("the Quest release signature is invalid, so it was not trusted. Download the latest SplatPC Builder from %s/releases", questRepository)
 	}
 	return nil
 }
@@ -177,7 +201,14 @@ func cacheQuestAsset(ctx context.Context, cache, name string, asset questArtifac
 	if hash, err := fileHash(target); err == nil && hash == asset.SHA256 {
 		return target, nil
 	}
-	return target, prereq.FetchQuestAsset(ctx, asset.URL, target, asset.SHA256)
+	if err := prereq.FetchQuestAsset(ctx, asset.URL, target, asset.SHA256); err != nil {
+		if ctx.Err() != nil {
+			return target, ctx.Err()
+		}
+		return target, fmt.Errorf("could not download the Quest %s (%v). Check your internet connection and try again; "+
+			"if it keeps failing the download may be damaged, so get the latest SplatPC Builder", name, err)
+	}
+	return target, nil
 }
 
 func unpackQuestSDK(archive, cache, digest string) (string, error) {
@@ -214,7 +245,7 @@ func readQuestCompatibility(sdk string) (questCompatibility, error) {
 	return compat, nil
 }
 
-func buildQuestGame(ctx context.Context, recompiler, manifest, generated, sdk, output string, jobs int, log logFunc) error {
+func buildQuestGame(ctx context.Context, recompiler, manifest, generated, sdk, output string, jobs int, progress phaseProgress, log logFunc) error {
 	compat, err := readQuestCompatibility(sdk)
 	if err != nil {
 		return err
@@ -264,7 +295,8 @@ func buildQuestGame(ctx context.Context, recompiler, manifest, generated, sdk, o
 		objects[i] = filepath.Join(objectDir, filepath.Base(source)+".o")
 	}
 	hint := strings.Join(compileFlags, "\n") + "\n" + clang + "\n" + headerHashes
-	if err := compileQuestObjects(ctx, clang, compileFlags, sources, objects, hint, jobs, log); err != nil {
+	progress("Checking compiled files", "Looking for objects that can be reused", nil)
+	if err := compileQuestObjects(ctx, clang, compileFlags, sources, objects, hint, jobs, progress, log); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(output, 0755); err != nil {
@@ -287,6 +319,7 @@ func buildQuestGame(ctx context.Context, recompiler, manifest, generated, sdk, o
 	lib := filepath.Join(output, "libGambit.so")
 	staged := lib + ".next"
 	defer os.Remove(staged)
+	progress("Linking the game library", "Creating libGambit.so for Meta Quest", nil)
 	linkFlags := append(targetFlags, "-shared", "-Wl,--no-undefined", "-Wl,-soname,libGambit.so",
 		"-Wl,-Bsymbolic-functions", "-Wl,--strip-debug", "@"+response.Name(), target, "-o", staged)
 	if err := runCmdWithLog(proc.CommandContext(ctx, clang, linkFlags...), log); err != nil {
@@ -299,10 +332,7 @@ func buildQuestGame(ctx context.Context, recompiler, manifest, generated, sdk, o
 	if err != nil {
 		return err
 	}
-	descriptor := struct {
-		questCompatibility
-		Digest string `json:"sha256"`
-	}{compat, digest}
+	descriptor := questGameDescriptor{compat, digest}
 	data, err := json.Marshal(descriptor)
 	if err != nil {
 		return err
@@ -326,28 +356,64 @@ func questHeaderDigest(dir string) (string, error) {
 	return result.String(), nil
 }
 
-func compileQuestObjects(ctx context.Context, clang string, flags, sources, objects []string, hint string, jobs int, log logFunc) error {
+type questCompileJob struct {
+	source, object, stamp string
+}
+
+func compileQuestObjects(ctx context.Context, clang string, flags, sources, objects []string, hint string, jobs int, progress phaseProgress, log logFunc) error {
+	var pending []questCompileJob
+	for index, source := range sources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		digest, err := fileHash(source)
+		if err != nil {
+			return err
+		}
+		object := objects[index]
+		stamp := fmt.Sprintf("%x", sha256.Sum256([]byte(digest+"\n"+hint)))
+		old, _ := os.ReadFile(object + ".sha256")
+		if string(old) == stamp {
+			if _, err := os.Stat(object); err == nil {
+				continue
+			}
+		}
+		pending = append(pending, questCompileJob{source, object, stamp})
+	}
+	if len(pending) == 0 {
+		return ctx.Err()
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	work := make(chan int)
+	report := reportWork(progress, "Compiling the game for Meta Quest", "Building the game library")
+	status := WorkProgress{Total: len(pending)}
+	report(status)
+	work := make(chan questCompileJob)
 	var workers sync.WaitGroup
+	var progressMu sync.Mutex
 	var firstError error
 	var fail sync.Once
-	for i := 0; i < min(max(1, jobs), len(sources)); i++ {
+	for i := 0; i < min(max(1, jobs), len(pending)); i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for index := range work {
-				if err := compileQuestObject(ctx, clang, flags, sources[index], objects[index], hint, log); err != nil {
+			for job := range work {
+				if err := compileQuestObject(ctx, clang, flags, job, log); err != nil {
 					fail.Do(func() { firstError = err; cancel() })
+					continue
 				}
+				progressMu.Lock()
+				status.Done++
+				report(status)
+				progressMu.Unlock()
 			}
 		}()
 	}
 send:
-	for index := range sources {
+	for _, job := range pending {
 		select {
-		case work <- index:
+		case work <- job:
 		case <-ctx.Done():
 			break send
 		}
@@ -360,18 +426,8 @@ send:
 	return ctx.Err()
 }
 
-func compileQuestObject(ctx context.Context, clang string, flags []string, source, object, hint string, log logFunc) error {
-	digest, err := fileHash(source)
-	if err != nil {
-		return err
-	}
-	stamp := fmt.Sprintf("%x", sha256.Sum256([]byte(digest+"\n"+hint)))
-	old, _ := os.ReadFile(object + ".sha256")
-	if string(old) == stamp {
-		if _, err := os.Stat(object); err == nil {
-			return nil
-		}
-	}
+func compileQuestObject(ctx context.Context, clang string, flags []string, job questCompileJob, log logFunc) error {
+	source, object, stamp := job.source, job.object, job.stamp
 	staged := object + ".next"
 	defer os.Remove(staged)
 	args := append(append([]string{}, flags...), "-c", source, "-o", staged)

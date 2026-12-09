@@ -18,7 +18,7 @@ const (
 	prefLastSeconds   = "lastBuild.seconds"
 )
 
-type installedBuild struct {
+type preparedBuild struct {
 	dir      string
 	builtAt  time.Time
 	duration time.Duration // zero when unknown
@@ -30,9 +30,9 @@ func rememberBuild(prefs fyne.Preferences, dir string, builtAt time.Time, durati
 	prefs.SetFloat(prefLastSeconds, duration.Seconds())
 }
 
-// findInstalledBuild looks for prepared Quest files in the folder of the last build,
+// findPreparedBuild looks for prepared Quest files in the folder of the last build,
 // then in the default output folder.
-func findInstalledBuild(prefs fyne.Preferences, defaultDir string) (installedBuild, bool) {
+func findPreparedBuild(prefs fyne.Preferences, defaultDir string) (preparedBuild, bool) {
 	lastDir := prefs.String(prefLastOutputDir)
 	for _, dir := range []string{lastDir, defaultDir} {
 		if dir == "" {
@@ -42,7 +42,7 @@ func findInstalledBuild(prefs fyne.Preferences, defaultDir string) (installedBui
 		if err != nil || info.IsDir() {
 			continue
 		}
-		build := installedBuild{dir: dir, builtAt: info.ModTime()}
+		build := preparedBuild{dir: dir, builtAt: info.ModTime()}
 		if dir == lastDir {
 			if builtAt, err := time.Parse(time.RFC3339, prefs.String(prefLastBuiltAt)); err == nil {
 				build.builtAt = builtAt
@@ -51,13 +51,13 @@ func findInstalledBuild(prefs fyne.Preferences, defaultDir string) (installedBui
 		}
 		return build, true
 	}
-	return installedBuild{}, false
+	return preparedBuild{}, false
 }
 
-func (b installedBuild) describe() string {
+func (b preparedBuild) describe() string {
 	when := b.builtAt.Format("2 Jan 2006, 15:04")
 	if b.duration > 0 {
-		return fmt.Sprintf("%s (took %s)", when, b.duration.Round(time.Second))
+		return fmt.Sprintf("%s · %s", when, b.duration.Round(time.Second))
 	}
 	return when
 }

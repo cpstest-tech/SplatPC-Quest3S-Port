@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,13 @@ type QuestDevice struct {
 }
 
 func CheckQuestConnection(ctx context.Context, log func(string, ...interface{})) (QuestDevice, error) {
+	return checkQuestConnection(ctx, os.Getenv("ANDROID_SERIAL"), log)
+}
+
+func checkQuestConnection(ctx context.Context, serial string, log logFunc) (QuestDevice, error) {
+	if serial == "" {
+		serial = os.Getenv("ANDROID_SERIAL")
+	}
 	adb, err := prereq.EnsureQuestADB(ctx, log)
 	if err != nil {
 		return QuestDevice{}, err
@@ -43,7 +51,7 @@ func CheckQuestConnection(ctx context.Context, log func(string, ...interface{}))
 	if err != nil {
 		return QuestDevice{}, fmt.Errorf("checking USB connection: %w: %s", err, data)
 	}
-	return pickQuestDevice(adb, string(data), os.Getenv("ANDROID_SERIAL"), func(serial string) string {
+	return pickQuestDevice(adb, string(data), serial, func(serial string) string {
 		dev := QuestDevice{ADB: adb, Serial: serial}
 		data, err := dev.run(ctx, "shell", "getprop ro.product.model")
 		if err != nil {
@@ -55,7 +63,7 @@ func CheckQuestConnection(ctx context.Context, log func(string, ...interface{}))
 
 func pickQuestDevice(adb, devices, serial string, model func(string) string) (QuestDevice, error) {
 	var matches []QuestDevice
-	unauthorized := false
+	unauthorized, offline, noPermission := false, false, false
 	for _, line := range strings.Split(devices, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 || (serial != "" && fields[0] != serial) {
@@ -64,6 +72,10 @@ func pickQuestDevice(adb, devices, serial string, model func(string) string) (Qu
 		switch fields[1] {
 		case "unauthorized":
 			unauthorized = true
+		case "offline":
+			offline = true
+		case "no":
+			noPermission = true // "no permissions (...)": missing udev rule on Linux
 		case "device":
 			name := model(fields[0])
 			if strings.Contains(strings.ToLower(name), "quest") {
@@ -78,6 +90,10 @@ func pickQuestDevice(adb, devices, serial string, model func(string) string) (Qu
 		return QuestDevice{}, fmt.Errorf("more than one Quest is connected. Disconnect the other headsets")
 	case unauthorized:
 		return QuestDevice{}, fmt.Errorf("allow USB debugging inside the headset and try again")
+	case offline:
+		return QuestDevice{}, fmt.Errorf("the Quest is connected but not responding. Unplug the USB cable, wake the headset and plug it in again")
+	case noPermission:
+		return QuestDevice{}, fmt.Errorf("this computer is not allowed to talk to the Quest over USB. On Linux, install the Android udev rules (package android-udev or android-tools) and replug the headset")
 	default:
 		return QuestDevice{}, fmt.Errorf("connect an awake Quest by USB and enable developer mode")
 	}
@@ -111,8 +127,46 @@ func (d QuestDevice) push(ctx context.Context, source, destination string) error
 	return d.shell(ctx, "mv -f "+shellQuote(stage)+" "+shellQuote(destination))
 }
 
+func keepQuestAwake(ctx context.Context, device QuestDevice, log logFunc) func() {
+	const setting = "stay_on_while_plugged_in"
+	const proximityOn = "am broadcast -a com.oculus.vrpowermanager.prox_close"
+	const proximityOff = "am broadcast -a com.oculus.vrpowermanager.automation_disable"
+
+	previous, err := device.run(ctx, "shell", "settings get global "+setting)
+	if err != nil {
+		log("Could not read the Quest sleep setting: %v", err)
+		return func() {}
+	}
+	value := strings.TrimSpace(string(previous))
+	restore := "settings delete global " + setting
+	if value != "null" {
+		if _, err := strconv.ParseUint(value, 10, 32); err != nil {
+			log("Unexpected Quest sleep setting %q", value)
+			return func() {}
+		}
+		restore = "settings put global " + setting + " " + value
+	}
+
+	if err := device.shell(ctx, "svc power stayon true"); err != nil {
+		log("Could not keep the Quest screen awake: %v", err)
+	}
+	if err := device.shell(ctx, "input keyevent KEYCODE_WAKEUP && "+proximityOn); err != nil {
+		log("Could not wake the Quest automatically: %v", err)
+	}
+	return func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := device.shell(cleanup, restore); err != nil {
+			log("Could not restore the Quest sleep setting: %v", err)
+		}
+		if err := device.shell(cleanup, proximityOff); err != nil {
+			log("Could not release the Quest proximity override: %v", err)
+		}
+	}
+}
+
 func installQuest(ctx context.Context, device QuestDevice, apk string, cfg settings.Configuration,
-	progress func(done, total int), log logFunc) error {
+	progress phaseProgress, log logFunc) error {
 	version, err := questAPKVersion(apk)
 	if err != nil {
 		return fmt.Errorf("reading the Quest launcher: %w", err)
@@ -134,6 +188,9 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 		return fmt.Errorf("the installed Quest launcher is newer. Download the matching SplatPC Builder")
 	}
 	if installed != version || os.Getenv("SPLATPC_QUEST_DIST_DIR") != "" {
+		if installed == version {
+			log("Reinstalling the launcher from the local CI distribution")
+		}
 		result, err = device.run(ctx, "install", "-r", apk)
 	}
 	if err != nil {
@@ -154,21 +211,26 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 			return fmt.Errorf("installing the launcher after backing up saves to %s: %s", backupDir, out)
 		}
 	}
-	if err := device.shell(ctx, "am start -n "+questPackage+"/.HubActivity"); err != nil {
-		return err
-	}
-	if err := waitQuestStorage(ctx, device); err != nil {
-		return err
-	}
-	if err := device.shell(ctx, "am force-stop "+questPackage); err != nil {
-		return err
+	if device.shell(ctx, "test -d "+questRoot) != nil {
+		progress("Opening SplatPC on the Quest", "Waiting for the launcher to prepare storage", nil)
+		if err := device.shell(ctx, "am start -n "+questPackage+"/.HubActivity"); err != nil {
+			return err
+		}
+		if err := waitQuestStorage(ctx, device); err != nil {
+			return err
+		}
+		if err := device.shell(ctx, "am force-stop "+questPackage); err != nil {
+			return err
+		}
 	}
 	if err := device.shell(ctx, "mkdir -p "+questStaging+" && touch "+questStaging+"/installing"); err != nil {
 		return err
 	}
+	progress("Checking game files", "Finding files to copy to the Quest", nil)
 	if err := syncQuestFiles(ctx, device, cfg, backupDir, progress); err != nil {
 		return err
 	}
+	progress("Installing the game library", "Copying and registering the library on the Quest", nil)
 	descriptor, err := os.ReadFile(filepath.Join(cfg.OutputDir, "game.json"))
 	if err != nil {
 		return err
@@ -194,6 +256,7 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 	if err := json.Unmarshal(descriptor, &game); err != nil || !hexHash(game.Digest) {
 		return fmt.Errorf("invalid local Quest game descriptor")
 	}
+	progress("Waiting for the Quest launcher", "Verifying the game library was imported", nil)
 	return waitQuestImport(ctx, device, game.Digest)
 }
 
@@ -205,11 +268,52 @@ func installedQuestVersion(ctx context.Context, device QuestDevice) (int, error)
 	if !strings.Contains(string(data), ".HubActivity") {
 		return 0, nil
 	}
-	match := versionCodePattern.FindSubmatch(data)
+	return parseQuestVersionCode(data), nil
+}
+
+// parseQuestVersionCode returns 0 when dumpsys has no readable versionCode, so the
+// launcher is reinstalled instead of the whole install failing on a new Horizon OS format.
+func parseQuestVersionCode(dumpsys []byte) int {
+	match := versionCodePattern.FindSubmatch(dumpsys)
 	if len(match) != 2 {
-		return 0, fmt.Errorf("could not identify the installed Quest launcher version")
+		return 0
 	}
-	return strconv.Atoi(string(match[1]))
+	version, err := strconv.Atoi(string(match[1]))
+	if err != nil {
+		return 0
+	}
+	return version
+}
+
+// HasInstalledGame checks the launcher's import acknowledgement on this headset.
+func (d QuestDevice) HasInstalledGame(ctx context.Context) (bool, error) {
+	version, err := installedQuestVersion(ctx, d)
+	if err != nil || version == 0 {
+		return false, err
+	}
+	descriptor := shellQuote(questStaging + "/game.json")
+	receipt := shellQuote(questStaging + "/installed.sha256")
+	staging := shellQuote(questStaging + "/installing")
+	library := shellQuote(questStaging + "/libGambit.so")
+	meta := shellQuote(questRoot + "/meta/meta.xml")
+	out, err := d.run(ctx, "shell", "if test ! -e "+staging+" && test -f "+descriptor+" && test -f "+receipt+
+		" && test -f "+library+" && test -f "+meta+"; then cat "+receipt+" && cat "+descriptor+"; fi")
+	if err != nil {
+		return false, fmt.Errorf("checking the game installation on %s: %w", d.Model, err)
+	}
+	return validQuestInstallReceipt(string(out)), nil
+}
+
+func validQuestInstallReceipt(output string) bool {
+	receipt, raw, ok := strings.Cut(output, "\n")
+	if !ok {
+		return false
+	}
+	var game struct {
+		Digest string `json:"sha256"`
+	}
+	return json.Unmarshal([]byte(raw), &game) == nil && hexHash(game.Digest) &&
+		strings.TrimSpace(receipt) == game.Digest
 }
 
 func questAPKVersion(apk string) (int, error) {
@@ -254,7 +358,7 @@ func waitQuestImport(ctx context.Context, device QuestDevice, hash string) error
 }
 
 func waitQuestStorage(ctx context.Context, device QuestDevice) error {
-	deadline, cancel := context.WithTimeout(ctx, 15*time.Second)
+	deadline, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
@@ -270,7 +374,8 @@ func waitQuestStorage(ctx context.Context, device QuestDevice) error {
 	}
 }
 
-var questSaveNames = []string{"mlc01", "settings.ini", "vr.ini", "online_identity.ini", "online_session.ini"}
+var questProtectedNames = []string{"online_identity.ini", "online_session.ini"}
+var questSaveNames = append([]string{"save", "mlc01", "settings.ini", "vr.ini"}, questProtectedNames...)
 
 func backupQuest(ctx context.Context, device QuestDevice, folder string, log logFunc) (string, error) {
 	base := filepath.Join(folder, "quest-backups")
@@ -284,11 +389,20 @@ func backupQuest(ctx context.Context, device QuestDevice, folder string, log log
 	log("Quest backup: %s", dir)
 	for _, name := range questSaveNames {
 		remote := questRoot + "/" + name
-		out, err := device.run(ctx, "shell", "if test -e "+remote+"; then echo present; else echo absent; fi")
+		check := "if test -e " + shellQuote(remote) + "; then "
+		if slices.Contains(questProtectedNames, name) {
+			check += "if test -r " + shellQuote(remote) + "; then echo present; else echo protected; fi"
+		} else {
+			check += "echo present"
+		}
+		out, err := device.run(ctx, "shell", check+"; else echo absent; fi")
 		if err != nil {
 			return "", fmt.Errorf("checking %s on the Quest: %s", name, out)
 		}
-		if strings.TrimSpace(string(out)) == "present" {
+		switch strings.TrimSpace(string(out)) {
+		case "protected":
+			log("Leaving protected online credentials on the Quest (%s).", name)
+		case "present":
 			if out, err := device.run(ctx, "pull", remote, filepath.Join(dir, name)); err != nil {
 				return "", fmt.Errorf("saving %s: %s", name, out)
 			}
@@ -366,26 +480,40 @@ func backupDevelopmentQuest(ctx context.Context, device QuestDevice, dir string)
 		return fmt.Errorf("the original app did not allow a private backup: %s", raw)
 	}
 	found := strings.Fields(string(raw))
+	if err := tarQuestSaves(ctx, device, dir, "development.tar", "files", found); err != nil {
+		return err
+	}
+	// The online credentials live in the external folder and adb cannot read them, but the
+	// debuggable app can. They are deleted with the app, so they must be saved first.
+	protected, err := protectedQuestFiles(ctx, device)
+	if err != nil {
+		return err
+	}
+	protected = slices.DeleteFunc(protected, func(name string) bool { return slices.Contains(found, name) })
+	return tarQuestSaves(ctx, device, dir, "development-external.tar", questRoot, protected)
+}
+
+func tarQuestSaves(ctx context.Context, device QuestDevice, dir, name, base string, found []string) error {
 	if len(found) == 0 {
 		return nil
 	}
-	for _, name := range found {
-		if !isQuestSave(name) {
-			return fmt.Errorf("unexpected private backup path %q", name)
+	for _, item := range found {
+		if !isQuestSave(item) {
+			return fmt.Errorf("unexpected private backup path %q", item)
 		}
 	}
-	archive := filepath.Join(dir, "development.tar")
+	archive := filepath.Join(dir, name)
 	out, err := os.OpenFile(archive, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	cmd := proc.CommandContext(ctx, device.ADB, "-s", device.Serial, "exec-out",
-		"run-as "+questPackage+" tar -C files -cf - "+strings.Join(found, " "))
+		"run-as "+questPackage+" tar -C "+shellQuote(base)+" -cf - "+strings.Join(found, " "))
 	cmd.Stdout = out
 	runErr := cmd.Run()
 	closeErr := out.Close()
 	if runErr != nil {
-		return runErr
+		return fmt.Errorf("the original app did not allow a private backup of %s: %w", strings.Join(found, ", "), runErr)
 	}
 	if closeErr != nil {
 		return closeErr
@@ -393,13 +521,24 @@ func backupDevelopmentQuest(ctx context.Context, device QuestDevice, dir string)
 	return unpackQuestSaves(archive, dir)
 }
 
-func isQuestSave(name string) bool {
-	for _, item := range questSaveNames {
-		if name == item {
-			return true
+// protectedQuestFiles lists the online credential files that adb cannot read.
+func protectedQuestFiles(ctx context.Context, device QuestDevice) ([]string, error) {
+	var protected []string
+	for _, name := range questProtectedNames {
+		remote := shellQuote(questRoot + "/" + name)
+		out, err := device.run(ctx, "shell", "if test -e "+remote+" && ! test -r "+remote+"; then echo protected; fi")
+		if err != nil {
+			return nil, fmt.Errorf("checking %s on the Quest: %s", name, out)
+		}
+		if strings.TrimSpace(string(out)) == "protected" {
+			protected = append(protected, name)
 		}
 	}
-	return false
+	return protected, nil
+}
+
+func isQuestSave(name string) bool {
+	return slices.Contains(questSaveNames, name)
 }
 
 func unpackQuestSaves(archive, dir string) error {
@@ -447,7 +586,7 @@ func unpackQuestSaves(archive, dir string) error {
 	}
 }
 
-func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Configuration, backup string, progress func(int, int)) error {
+func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Configuration, backup string, progress phaseProgress) error {
 	folder := cfg.OutputDir
 	remoteIndex := questStaging + "/content.json"
 	previous := make(map[string]string)
@@ -456,7 +595,12 @@ func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Config
 		previous = nil
 	}
 	snapshot := make(map[string]string)
-	var pending []string
+	type transferFile struct {
+		path string
+		size int64
+	}
+	var pending []transferFile
+	var status WorkProgress
 	for _, name := range []string{"content", "meta"} {
 		tree := filepath.Join(folder, name)
 		err := filepath.WalkDir(tree, func(file string, entry fs.DirEntry, err error) error {
@@ -483,7 +627,12 @@ func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Config
 			}
 			snapshot[key] = hash
 			if previous[key] != hash {
-				pending = append(pending, key)
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				pending = append(pending, transferFile{key, info.Size()})
+				status.BytesTotal += info.Size()
 			}
 			return nil
 		})
@@ -491,13 +640,20 @@ func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Config
 			return err
 		}
 	}
-	progress(0, len(pending))
-	for i, file := range pending {
-		if err := device.push(ctx, filepath.Join(folder, filepath.FromSlash(file)), questRoot+"/"+file); err != nil {
-			return err
+	status.Total = len(pending)
+	if status.Total > 0 {
+		report := reportWork(progress, "Copying game files", "Transferring files to your Quest over USB")
+		report(status)
+		for _, file := range pending {
+			if err := device.push(ctx, filepath.Join(folder, filepath.FromSlash(file.path)), questRoot+"/"+file.path); err != nil {
+				return err
+			}
+			status.Done++
+			status.BytesDone += file.size
+			report(status)
 		}
-		progress(i+1, len(pending))
 	}
+	progress("Applying Quest settings", "Copying settings and recording the transferred files", nil)
 	for _, name := range questSaveNames {
 		// Prefer any saved copy on the PC only when the device has no current file.
 		if name == "settings.ini" {
@@ -511,8 +667,8 @@ func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Config
 			if device.shell(ctx, "test -e "+questRoot+"/"+name) == nil {
 				break
 			}
-			if out, err := device.run(ctx, "push", saved, questRoot+"/"+name); err != nil {
-				return fmt.Errorf("restoring %s: %s", name, out)
+			if err := pushMissingQuestSave(ctx, device, saved, questRoot+"/"+name); err != nil {
+				return fmt.Errorf("restoring %s: %w", name, err)
 			}
 			break
 		}
@@ -546,4 +702,48 @@ func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Config
 		return err
 	}
 	return device.push(ctx, file, remoteIndex)
+}
+
+func pushMissingQuestSave(ctx context.Context, device QuestDevice, source, destination string) error {
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return device.push(ctx, source, destination)
+	}
+
+	output, err := device.run(ctx, "shell", "mktemp -d "+shellQuote(questStaging+"/restore.XXXXXX"))
+	if err != nil {
+		return fmt.Errorf("creating temporary directory on the Quest: %s: %w", output, err)
+	}
+	staging := strings.TrimSpace(string(output))
+	if path.Dir(staging) != questStaging || !strings.HasPrefix(path.Base(staging), "restore.") {
+		return fmt.Errorf("unexpected temporary directory on the Quest: %q", staging)
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = device.shell(cleanup, "rm -rf "+shellQuote(staging))
+	}()
+	if err := device.shell(ctx, "chmod g+rwx "+shellQuote(staging)); err != nil {
+		return err
+	}
+	err = filepath.WalkDir(source, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("unsupported Quest save file %s", file)
+		}
+		relative, err := filepath.Rel(source, file)
+		if err != nil {
+			return err
+		}
+		return device.push(ctx, file, path.Join(staging, filepath.ToSlash(relative)))
+	})
+	if err != nil {
+		return err
+	}
+	return device.shell(ctx, "mv -T "+shellQuote(staging)+" "+shellQuote(destination))
 }

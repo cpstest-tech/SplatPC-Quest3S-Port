@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -30,6 +32,7 @@ type StepDoneView struct {
 	cleanAllBtn  *widget.Button
 	backupBtn    *widget.Button
 	restoreBtn   *widget.Button
+	exportBtn    *widget.Button
 }
 
 func NewStepDoneView(w *Wizard) *StepDoneView {
@@ -57,13 +60,13 @@ func (v *StepDoneView) initUI() {
 		widget.NewSeparator(),
 	)
 
-	openFolderBtn := widget.NewButtonWithIcon("Open Quest Files Folder", theme.FolderOpenIcon(), func() {
+	openFolderBtn := widget.NewButtonWithIcon(v.wizard.tr("Open Quest Files Folder"), theme.FolderOpenIcon(), func() {
 		if err := engine.OpenFolder(v.wizard.config.OutputDir); err != nil {
 			dialog.ShowError(err, v.wizard.window)
 		}
 	})
 	settingsBtn := widget.NewButtonWithIcon(v.wizard.tr("update_quest"), theme.ViewRefreshIcon(), func() {
-		v.wizard.GoToStep(StepRoms)
+		v.wizard.GoToStep(StepSource)
 	})
 	settingsBtn.Importance = widget.HighImportance
 	v.backupBtn = widget.NewButton(v.wizard.tr("backup"), func() {
@@ -79,18 +82,22 @@ func (v *StepDoneView) initUI() {
 		})
 	})
 
+	v.exportBtn = widget.NewButton(v.wizard.tr("export_quest_zip"), func() {
+		v.wizard.pickPath(v.wizard.tr("export_quest_zip"), true, v.exportBundle)
+	})
+
 	v.summary = container.New(layout.NewFormLayout())
 
 	v.cleanupLabel = wrappedLabel("")
-	v.cleanDepsBtn = widget.NewButtonWithIcon("Delete Dependencies", theme.DeleteIcon(), func() {
+	v.cleanDepsBtn = widget.NewButtonWithIcon(v.wizard.tr("Delete Dependencies"), theme.DeleteIcon(), func() {
 		v.runCleanup(false)
 	})
-	v.cleanAllBtn = widget.NewButtonWithIcon("Delete Dependencies & Build Files", theme.DeleteIcon(), func() {
+	v.cleanAllBtn = widget.NewButtonWithIcon(v.wizard.tr("Delete Dependencies & Build Files"), theme.DeleteIcon(), func() {
 		v.runCleanup(true)
 	})
 	v.cleanAllBtn.Importance = widget.DangerImportance
-	v.cleanupCard = widget.NewCard("Free Disk Space (Build Cleanup)",
-		"Delete downloaded tools and dependencies now that the Quest files are ready. Your game files and saves are untouched.",
+	v.cleanupCard = widget.NewCard(v.wizard.tr("Free Disk Space (Build Cleanup)"),
+		v.wizard.tr("Delete downloaded tools and dependencies now that the Quest files are ready. Your game files and saves are untouched."),
 		container.NewVBox(
 			v.cleanupLabel,
 			container.NewHBox(v.cleanDepsBtn, v.cleanAllBtn),
@@ -104,11 +111,29 @@ func (v *StepDoneView) initUI() {
 	)
 
 	content := container.NewVBox(
-		widget.NewCard("Summary", "", v.summary),
-		container.NewHBox(v.backupBtn, v.restoreBtn),
+		widget.NewCard(v.wizard.tr("Summary"), "", v.summary),
+		container.NewHBox(v.backupBtn, v.restoreBtn, v.exportBtn),
 		v.cleanupCard,
 	)
 	v.container = container.NewBorder(header, bottomBar, nil, nil, container.NewVScroll(container.NewPadded(content)))
+}
+
+func (v *StepDoneView) exportBundle(destination string) {
+	source := v.wizard.config.OutputDir
+	v.exportBtn.SetText(v.wizard.tr("exporting_quest_zip"))
+	v.exportBtn.Disable()
+	go func() {
+		filename, err := engine.ExportQuestBundle(context.Background(), source, destination)
+		fyne.Do(func() {
+			v.exportBtn.SetText(v.wizard.tr("export_quest_zip"))
+			v.exportBtn.Enable()
+			if err != nil {
+				dialog.ShowError(err, v.wizard.window)
+				return
+			}
+			dialog.ShowInformation(v.wizard.tr("export_quest_zip"), fmt.Sprintf(v.wizard.tr("export_quest_done"), filename), v.wizard.window)
+		})
+	}()
 }
 
 func (v *StepDoneView) runSaveTask(backup string) {
@@ -147,41 +172,47 @@ func languageName(id int) string {
 	return fmt.Sprintf("ID %d", id)
 }
 
-// SetSuccess shows the build that just finished.
+// SetSuccess shows the installation the Builder just verified.
 func (v *StepDoneView) SetSuccess(elapsed time.Duration) {
-	v.show(v.wizard.tr("installed"), v.wizard.tr("installed_help"),
-		[2]string{"Build time", elapsed.Round(time.Second).String()})
-}
-
-// SetInstalled shows a build the Builder found when it started.
-func (v *StepDoneView) SetInstalled(build installedBuild) {
-	v.show("Quest files already prepared", "Go back to the settings to prepare them again.",
-		[2]string{"Built", build.describe()})
-}
-
-func (v *StepDoneView) show(title, description string, buildRow [2]string) {
 	cfg := v.wizard.config
+	onlineStatus := v.wizard.tr("Disabled (offline)")
+	if cfg.EnableOnline && strings.TrimSpace(cfg.OnlineServer) != "" {
+		onlineStatus = v.wizard.tr("Enabled (") + strings.TrimSpace(cfg.OnlineServer) + ")"
+	}
+	v.show(v.wizard.tr("installed"), v.wizard.tr("installed_help"), [][2]string{
+		{v.wizard.tr("Quest files"), cfg.OutputDir},
+		{v.wizard.tr("Player name"), cfg.PlayerName},
+		{v.wizard.tr("Online"), onlineStatus},
+		{v.wizard.tr("Language"), languageName(cfg.LanguageID)},
+		{v.wizard.tr("Region"), cfg.ConsoleRegion},
+		{v.wizard.tr("Build time"), elapsed.Round(time.Second).String()},
+	})
+}
+
+func (v *StepDoneView) SetInstalled(device engine.QuestDevice, build preparedBuild) {
+	name := fmt.Sprintf("%s (%s)", device.Model, device.Serial)
+	rows := [][2]string{{v.wizard.tr("headset"), name}}
+	if build.dir != "" {
+		rows = append(rows, [2]string{v.wizard.tr("local_build"), build.describe()})
+	}
+	v.show(v.wizard.tr("installed"), v.wizard.tr("installed_help"), rows)
+}
+
+func (v *StepDoneView) show(title, description string, rows [][2]string) {
 	v.title.SetText(title)
 	v.description.SetText(description)
 
-	onlineStatus := "Disabled (offline)"
-	if cfg.EnableOnline && strings.TrimSpace(cfg.OnlineServer) != "" {
-		onlineStatus = "Enabled (" + strings.TrimSpace(cfg.OnlineServer) + ")"
-	}
-	rows := [][2]string{
-		{"Quest files", cfg.OutputDir},
-		{"Player name", cfg.PlayerName},
-		{"Online", onlineStatus},
-		{"Language", languageName(cfg.LanguageID)},
-		{"Region", cfg.ConsoleRegion},
-		buildRow,
-	}
 	v.summary.RemoveAll()
 	for _, row := range rows {
 		v.summary.Add(widget.NewLabelWithStyle(row[0], fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
 		v.summary.Add(wrappedLabel(row[1]))
 	}
 
+	if _, err := os.Stat(filepath.Join(v.wizard.config.OutputDir, "game.json")); err == nil {
+		v.exportBtn.Show()
+	} else {
+		v.exportBtn.Hide()
+	}
 	v.refreshCleanupCard()
 	v.container.Refresh()
 }
@@ -195,18 +226,18 @@ func (v *StepDoneView) refreshCleanupCard() {
 		return
 	}
 	v.cleanupLabel.SetText(fmt.Sprintf(
-		"Downloaded userspace tools & dependencies: %s\nIntermediate build cache & objects: %s",
+		v.wizard.tr("Downloaded userspace tools & dependencies: %s\nIntermediate build cache & objects: %s"),
 		engine.FormatBytes(depsBytes),
 		engine.FormatBytes(stats.BuildArtifactsBytes),
 	))
 	if depsBytes > 0 {
-		v.cleanDepsBtn.SetText(fmt.Sprintf("Delete Dependencies (%s)", engine.FormatBytes(depsBytes)))
+		v.cleanDepsBtn.SetText(fmt.Sprintf(v.wizard.tr("Delete Dependencies (%s)"), engine.FormatBytes(depsBytes)))
 		v.cleanDepsBtn.Enable()
 		v.cleanDepsBtn.Show()
 	} else {
 		v.cleanDepsBtn.Hide()
 	}
-	v.cleanAllBtn.SetText(fmt.Sprintf("Delete Dependencies & Build Files (%s)", engine.FormatBytes(allBytes)))
+	v.cleanAllBtn.SetText(fmt.Sprintf(v.wizard.tr("Delete Dependencies & Build Files (%s)"), engine.FormatBytes(allBytes)))
 	v.cleanAllBtn.Enable()
 	v.cleanupCard.Show()
 }
@@ -214,14 +245,14 @@ func (v *StepDoneView) refreshCleanupCard() {
 func (v *StepDoneView) runCleanup(includeBuildArtifacts bool) {
 	stats := engine.MeasureCleanup(v.wizard.repoRoot, v.wizard.config.OutputDir)
 	targetBytes := stats.TotalDepsBytes()
-	scopeDesc := "downloaded userspace tools, dependency archives, and compiled dependency libraries"
+	scopeDesc := v.wizard.tr("downloaded userspace tools, dependency archives, and compiled dependency libraries")
 	if includeBuildArtifacts {
 		targetBytes = stats.TotalAllBytes()
-		scopeDesc = "downloaded userspace tools, dependencies, AND intermediate C++/recompiler build directories"
+		scopeDesc = v.wizard.tr("downloaded userspace tools, dependencies, AND intermediate C++/recompiler build directories")
 	}
-	msg := fmt.Sprintf("Delete %s?\n\nThis will free %s.\nYour game files in %s and your saves are NOT deleted.",
+	msg := fmt.Sprintf(v.wizard.tr("Delete %s?\n\nThis will free %s.\nYour game files in %s and your saves are NOT deleted."),
 		scopeDesc, engine.FormatBytes(targetBytes), v.wizard.config.OutputDir)
-	dialog.ShowConfirm("Confirm Cleanup", msg, func(confirm bool) {
+	dialog.ShowConfirm(v.wizard.tr("Confirm Cleanup"), msg, func(confirm bool) {
 		if !confirm {
 			return
 		}
@@ -233,7 +264,7 @@ func (v *StepDoneView) runCleanup(includeBuildArtifacts bool) {
 				if err != nil {
 					dialog.ShowError(err, v.wizard.window)
 				} else {
-					dialog.ShowInformation("Cleanup Complete", fmt.Sprintf("Freed %s of disk space.", engine.FormatBytes(freed)), v.wizard.window)
+					dialog.ShowInformation(v.wizard.tr("Cleanup Complete"), fmt.Sprintf(v.wizard.tr("Freed %s of disk space."), engine.FormatBytes(freed)), v.wizard.window)
 				}
 				v.refreshCleanupCard()
 				v.container.Refresh()

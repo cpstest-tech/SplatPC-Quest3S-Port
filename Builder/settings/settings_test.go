@@ -174,7 +174,6 @@ func TestOnlineSettings(t *testing.T) {
 	cfg := DefaultConfiguration("/tmp")
 	cfg.PlayerName = "OnlineSquid"
 	cfg.EnableOnline = true
-	cfg.OnlineServer = "127.0.0.1:60000"
 
 	// 1. Fresh write with online enabled
 	if err := WriteSettingsIni(cfg, tempDir); err != nil {
@@ -187,8 +186,8 @@ func TestOnlineSettings(t *testing.T) {
 		t.Fatalf("Failed to read settings.ini: %v", err)
 	}
 	content := string(data)
-	if !strings.Contains(content, "online_server=127.0.0.1:60000") {
-		t.Errorf("Expected online_server=127.0.0.1:60000 in settings.ini, got:\n%s", content)
+	if !strings.Contains(content, "online_server="+ProjectServer.Server) {
+		t.Errorf("Expected online_server=%s in settings.ini, got:\n%s", ProjectServer.Server, content)
 	}
 	if !strings.Contains(content, "pseudo=OnlineSquid") {
 		t.Errorf("Expected pseudo=OnlineSquid in settings.ini, got:\n%s", content)
@@ -202,8 +201,8 @@ func TestOnlineSettings(t *testing.T) {
 	if !loadedCfg.EnableOnline {
 		t.Errorf("Expected EnableOnline to be true")
 	}
-	if loadedCfg.OnlineServer != "127.0.0.1:60000" {
-		t.Errorf("Expected OnlineServer 127.0.0.1:60000, got %s", loadedCfg.OnlineServer)
+	if loadedCfg.OnlineServer != ProjectServer.Server {
+		t.Errorf("Expected the project server %s, got %s", ProjectServer.Server, loadedCfg.OnlineServer)
 	}
 	if loadedCfg.PlayerName != "OnlineSquid" {
 		t.Errorf("Expected PlayerName OnlineSquid, got %s", loadedCfg.PlayerName)
@@ -218,8 +217,11 @@ func TestOnlineSettings(t *testing.T) {
 	if err := LoadSettingsIni(iniPath, &reloadedOffline); err != nil {
 		t.Fatalf("LoadSettingsIni (offline) failed: %v", err)
 	}
-	if reloadedOffline.EnableOnline || reloadedOffline.OnlineServer != "" {
-		t.Errorf("Expected offline settings to clear online_server, got %q", reloadedOffline.OnlineServer)
+	if reloadedOffline.EnableOnline {
+		t.Errorf("Expected offline settings to disable online")
+	}
+	if data, _ := os.ReadFile(iniPath); strings.Contains(string(data), "online_server="+ProjectServer.Server) {
+		t.Errorf("Expected offline settings to clear online_server, got:\n%s", data)
 	}
 }
 

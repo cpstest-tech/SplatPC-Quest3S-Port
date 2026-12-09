@@ -40,7 +40,30 @@ type StepInfo struct {
 	Total       int
 	Title       string
 	Description string
-	Progress    float64 // 0.0 to 1.0
+	Progress    float64 // Coarse milestone for CLI callers.
+	Work        *WorkProgress
+}
+
+type WorkProgress struct {
+	Done, Total           int
+	BytesDone, BytesTotal int64
+	Elapsed               time.Duration
+}
+
+type phaseProgress func(title, description string, work *WorkProgress)
+
+func reportWork(report phaseProgress, title, description string) func(WorkProgress) {
+	started := time.Now()
+	var lastUpdate time.Time
+	return func(work WorkProgress) {
+		now := time.Now()
+		if work.Done != 0 && work.Done != work.Total && now.Sub(lastUpdate) < 250*time.Millisecond {
+			return
+		}
+		work.Elapsed = now.Sub(started)
+		lastUpdate = now
+		report(title, description, &work)
+	}
 }
 
 type BuildCallbacks struct {
@@ -68,7 +91,9 @@ func HasBundledRecompiler(repoRoot string) bool {
 func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, overlays []roms.RomLayer, cb BuildCallbacks) {
 	startTime := time.Now()
 	totalSteps := 6
-	if cfg.InstallQuest {
+	if cfg.QuestBundlePath != "" {
+		totalSteps = 4
+	} else if cfg.InstallQuest {
 		totalSteps = 8
 	}
 
@@ -95,7 +120,7 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 		}
 	}
 
-	progress := func(stepIdx int, title, desc string, p float64) {
+	report := func(stepIdx int, title, desc string, p float64, work *WorkProgress) {
 		if cb.OnProgress != nil {
 			cb.OnProgress(StepInfo{
 				Index:       stepIdx,
@@ -103,7 +128,17 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 				Title:       title,
 				Description: desc,
 				Progress:    p,
+				Work:        work,
 			})
+		}
+	}
+
+	progress := func(stepIdx int, title, description string, p float64) {
+		report(stepIdx, title, description, p, nil)
+	}
+	phase := func(stepIdx int, p float64) phaseProgress {
+		return func(title, description string, work *WorkProgress) {
+			report(stepIdx, title, description, p, work)
 		}
 	}
 
@@ -118,6 +153,80 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 		if cb.OnDone != nil {
 			cb.OnDone(false, err, time.Since(startTime))
 		}
+	}
+
+	finish := func(generatedDir string) {
+		// Remove legacy launcher scripts if present from earlier builds
+		_ = os.Remove(filepath.Join(cfg.OutputDir, "Splatoon.sh"))
+		_ = os.Remove(filepath.Join(cfg.OutputDir, "Launch_Splatoon.bat"))
+
+		if cfg.CleanupDepsAfterBuild {
+			log("=== Post-Build Cleanup: Removing dependencies & build cache ===")
+			if _, cleanAfterErr := CleanupAfterBuild(repoRoot, cfg.OutputDir, true, log); cleanAfterErr != nil {
+				log("Warning: post-build cleanup finished with errors: %v", cleanAfterErr)
+			}
+		}
+
+		elapsed := time.Since(startTime)
+		progress(totalSteps, "Build Complete!", fmt.Sprintf("Files ready in %.1f seconds", elapsed.Seconds()), 1.0)
+		log("=== Success! The game files for the Quest are ready in %s ===", cfg.OutputDir)
+		if generatedDir != "" {
+			log("Generated C++: %s", generatedDir)
+		}
+		if cb.OnDone != nil {
+			cb.OnDone(true, nil, elapsed)
+		}
+	}
+
+	var preflight questPreflightResult
+	if cfg.QuestBundlePath != "" || cfg.InstallQuest {
+		var overlayDirs []string
+		for _, layer := range overlays {
+			overlayDirs = append(overlayDirs, layer.Path)
+		}
+		log("=== Checking everything before starting ===")
+		if len(overlays) == 0 {
+			if err := roms.CheckQuestMergedDump(roms.ValidateDump(cfg.BaseDumpPath)); err != nil {
+				failDone(fmt.Errorf("invalid Quest game files: %w", err))
+				return
+			}
+		}
+		var err error
+		preflight, err = preflightQuest(ctx, cfg, overlayDirs, buildDir, downloadsDir, repoRoot, cfg.QuestBundlePath == "",
+			func(title, description string) { progress(1, title, description, 0.02) }, log)
+		if err != nil {
+			failDone(err)
+			return
+		}
+	}
+
+	if cfg.QuestBundlePath != "" {
+		dist := preflight.dist
+		compat, err := readQuestCompatibility(dist.sdk)
+		if err != nil {
+			failDone(err)
+			return
+		}
+		progress(2, "Extracting Quest ZIP", "Preparing the compiled game and its files", 0.15)
+		if err := importQuestBundle(ctx, cfg.QuestBundlePath, cfg.OutputDir, compat); err != nil {
+			failDone(err)
+			return
+		}
+		progress(3, "Preparing Quest settings", "Setting up fonts and the player profile", 0.80)
+		if err := PrepareWiiUResourcesContext(ctx, cfg.OutputDir, repoRoot, downloadsDir, log); err != nil {
+			failDone(err)
+			return
+		}
+		if err := settings.WriteQuestSettingsIni(cfg, cfg.OutputDir); err != nil {
+			failDone(err)
+			return
+		}
+		if err := installPreparedQuest(ctx, preflight.device, dist, cfg, phase(4, 0.90), log); err != nil {
+			failDone(err)
+			return
+		}
+		finish("")
+		return
 	}
 
 	_ = os.MkdirAll(downloadsDir, 0755)
@@ -253,54 +362,37 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 		return
 	}
 	if cfg.InstallQuest {
-		device, err := CheckQuestConnection(ctx, log)
-		if err != nil {
-			failDone(err)
-			return
-		}
-		progress(7, "Building for Meta Quest", "Compiling the game for your headset", 0.84)
-		cache := filepath.Join(downloadsDir, "quest")
-		if err := os.MkdirAll(cache, 0755); err != nil {
-			failDone(err)
-			return
-		}
-		dist, err := resolveQuestDistribution(ctx, cache, repoRoot, log)
-		if err != nil {
-			failDone(fmt.Errorf("getting Quest distribution: %w", err))
-			return
-		}
-		if err := buildQuestGame(ctx, rebrewuExe, selectedManifest, generatedDir, dist.sdk, cfg.OutputDir, cfg.ParallelJobs, log); err != nil {
+		device, dist := preflight.device, preflight.dist
+		if err := buildQuestGame(ctx, rebrewuExe, selectedManifest, generatedDir, dist.sdk, cfg.OutputDir, cfg.ParallelJobs, phase(7, 0.84), log); err != nil {
 			failDone(fmt.Errorf("building the Quest game library: %w", err))
 			return
 		}
-		progress(8, "Installing on Meta Quest", device.Model, 0.90)
-		if err := installQuest(ctx, device, dist.apk, cfg, func(done, total int) {
-			if total != 0 {
-				progress(8, "Copying game files", fmt.Sprintf("%d / %d", done, total), 0.90+0.09*float64(done)/float64(total))
-			}
-		}, log); err != nil {
+		if err := installPreparedQuest(ctx, device, dist, cfg, phase(8, 0.90), log); err != nil {
 			failDone(err)
 			return
 		}
 	}
-	// Remove legacy launcher scripts if present from earlier builds
-	_ = os.Remove(filepath.Join(cfg.OutputDir, "Splatoon.sh"))
-	_ = os.Remove(filepath.Join(cfg.OutputDir, "Launch_Splatoon.bat"))
+	finish(generatedDir)
+}
 
-	if cfg.CleanupDepsAfterBuild {
-		log("=== Post-Build Cleanup: Removing dependencies & build cache ===")
-		if _, cleanAfterErr := CleanupAfterBuild(repoRoot, cfg.OutputDir, true, log); cleanAfterErr != nil {
-			log("Warning: post-build cleanup finished with errors: %v", cleanAfterErr)
-		}
+func prepareQuestDistribution(ctx context.Context, downloadsDir, repoRoot string, log logFunc) (questDistribution, error) {
+	cache := filepath.Join(downloadsDir, "quest")
+	if err := os.MkdirAll(cache, 0755); err != nil {
+		return questDistribution{}, err
 	}
+	dist, err := resolveQuestDistribution(ctx, cache, repoRoot, log)
+	if err != nil {
+		return questDistribution{}, fmt.Errorf("getting Quest distribution: %w", err)
+	}
+	return dist, nil
+}
 
-	elapsed := time.Since(startTime)
-	progress(totalSteps, "Build Complete!", fmt.Sprintf("Files ready in %.1f seconds", elapsed.Seconds()), 1.0)
-	log("=== Success! The game files for the Quest are ready in %s ===", cfg.OutputDir)
-	log("Generated C++: %s", generatedDir)
-	if cb.OnDone != nil {
-		cb.OnDone(true, nil, elapsed)
-	}
+func installPreparedQuest(ctx context.Context, device QuestDevice, dist questDistribution, cfg settings.Configuration, progress phaseProgress, log logFunc) error {
+	progress("Keeping the Quest awake", device.Model, nil)
+	releaseAwake := keepQuestAwake(ctx, device, log)
+	defer releaseAwake()
+	progress("Installing on Meta Quest", device.Model, nil)
+	return installQuest(ctx, device, dist.apk, cfg, progress, log)
 }
 
 // RunRecompilerBuild builds the libraries RebrewU needs and RebrewU itself,

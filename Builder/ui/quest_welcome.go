@@ -4,16 +4,19 @@ import (
 	"embed"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"splatpc-builder/engine"
 )
 
-//go:embed i18n/*.json assets/quest-ink.svg assets/*.ttf
+//go:embed i18n/*.json assets/*.ttf
 var questUI embed.FS
 
 func readLanguage(language string) map[string]string {
@@ -83,22 +86,48 @@ func (w *Wizard) languagePicker() *widget.Select {
 }
 
 func (w *Wizard) welcome() fyne.CanvasObject {
-	art, _ := questUI.ReadFile("assets/quest-ink.svg")
-	picture := canvas.NewImageFromResource(fyne.NewStaticResource("quest-ink.svg", art))
-	picture.FillMode = canvas.ImageFillContain
-	picture.SetMinSize(fyne.NewSize(220, 220))
 	title := widget.NewRichTextWithText(w.tr("welcome_title"))
 	title.Segments[0].(*widget.TextSegment).Style.SizeName = theme.SizeNameHeadingText
 	title.Segments[0].(*widget.TextSegment).Style.TextStyle.Bold = true
 	action := widget.NewButtonWithIcon(w.tr("begin"), theme.NavigateNextIcon(), func() {
-		if w.report != nil && !w.report.AllRequiredMet {
-			w.GoToStep(StepPrereq)
-		} else {
-			w.GoToStep(StepRoms)
-		}
+		w.GoToStep(StepSource)
 	})
 	action.Importance = widget.HighImportance
 	content := container.NewVBox(title, wrappedLabel(w.tr("welcome_copy")), widget.NewSeparator(),
 		widget.NewLabel(w.tr("interface_language")), w.languagePicker(), action)
-	return container.NewPadded(container.NewCenter(container.NewGridWithColumns(2, content, picture)))
+	if w.installed != nil {
+		content.Add(widget.NewButtonWithIcon(w.tr("open_installed"), theme.ConfirmIcon(), func() {
+			w.doneView.SetInstalled(w.installed.device, w.installed.build)
+			w.GoToStep(StepDone)
+		}))
+	}
+	return container.NewPadded(container.NewCenter(container.NewGridWrap(fyne.NewSize(520, content.MinSize().Height), content)))
+}
+
+func (w *Wizard) installSource() fyne.CanvasObject {
+	compile := widget.NewButton(w.tr("compile_from_dump"), func() {
+		w.config.QuestBundlePath = ""
+		if w.report != nil && !w.report.AllRequiredMet {
+			w.GoToStep(StepPrereq)
+			return
+		}
+		w.GoToStep(StepRoms)
+	})
+	useZIP := widget.NewButton(w.tr("install_from_zip"), func() {
+		w.pickPath(w.tr("install_from_zip"), false, func(path string) {
+			if err := engine.CheckQuestBundle(path); err != nil {
+				dialog.ShowError(err, w.window)
+				return
+			}
+			w.config.QuestBundlePath = path
+			w.GoToStep(StepSettings)
+		})
+	})
+	content := container.NewVBox(widget.NewLabelWithStyle(w.tr("install_source"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+		compile, useZIP)
+	if w.config.QuestBundlePath != "" {
+		content.Add(wrappedLabel(filepath.Base(w.config.QuestBundlePath)))
+	}
+	content.Add(widget.NewButton(w.tr("back"), func() { w.GoToStep(StepWelcome) }))
+	return container.NewPadded(container.NewCenter(content))
 }

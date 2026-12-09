@@ -25,7 +25,7 @@ func (w *Wizard) openDiscord() {
 		err = w.app.OpenURL(u)
 	}
 	if err != nil {
-		dialog.ShowError(fmt.Errorf("could not open %s: %w", discordInviteURL, err), w.window)
+		dialog.ShowError(fmt.Errorf(w.tr("could not open %s: %w"), discordInviteURL, err), w.window)
 	}
 }
 

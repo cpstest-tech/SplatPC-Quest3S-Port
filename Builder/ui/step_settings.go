@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -20,31 +19,22 @@ type StepSettingsView struct {
 
 	container *fyne.Container
 
-	pseudoEntry       *widget.Entry
-	langSelect        *widget.Select
-	onlineCheck       *widget.Check
-	onlineServerEntry *widget.Entry
-	serverSelect      *widget.Select
-	serverPresets     []settings.ServerPreset
-	registerEntry     *widget.Entry
-	accountEntry      *widget.Entry
-	bossEntry         *widget.Entry
-	nncs1Entry        *widget.Entry
-	nncs2Entry        *widget.Entry
-	syncingServer     bool
-	onlineErrorLabel  *widget.Label
-	resSelect         *widget.Select
-	fpsSelect         *widget.Select
-	plaza60Check      *widget.Check
-	shaderSelect      *widget.Select
-	fullscreenCheck   *widget.Check
-	gsyncCheck        *widget.Check
-	gyroCheck         *widget.Check
-	mouseDirectCheck  *widget.Check
-	fovSlider         *widget.Slider
-	fovLabel          *widget.Label
-	volumeSlider      *widget.Slider
-	volumeLabel       *widget.Label
+	pseudoEntry      *widget.Entry
+	langSelect       *widget.Select
+	onlineCheck      *widget.Check
+	onlineErrorLabel *widget.Label
+	resSelect        *widget.Select
+	fpsSelect        *widget.Select
+	plaza60Check     *widget.Check
+	shaderSelect     *widget.Select
+	fullscreenCheck  *widget.Check
+	gsyncCheck       *widget.Check
+	gyroCheck        *widget.Check
+	mouseDirectCheck *widget.Check
+	fovSlider        *widget.Slider
+	fovLabel         *widget.Label
+	volumeSlider     *widget.Slider
+	volumeLabel      *widget.Label
 
 	importBtn *widget.Button
 	prevBtn   *widget.Button
@@ -65,25 +55,25 @@ func (v *StepSettingsView) initUI() {
 
 	cfg := &v.wizard.config
 
-	v.importBtn = widget.NewButtonWithIcon("Import Existing settings.ini...", theme.DocumentIcon(), func() {
-		v.wizard.pickPath("Import Existing settings.ini", false, func(filePath string) {
+	v.importBtn = widget.NewButtonWithIcon(v.wizard.tr("Import Existing settings.ini..."), theme.DocumentIcon(), func() {
+		v.wizard.pickPath(v.wizard.tr("Import Existing settings.ini"), false, func(filePath string) {
 			if err := settings.LoadSettingsIni(filePath, &v.wizard.config); err != nil {
-				dialog.ShowError(fmt.Errorf("failed to load settings.ini: %w", err), v.wizard.window)
+				dialog.ShowError(fmt.Errorf(v.wizard.tr("failed to load settings.ini: %w"), err), v.wizard.window)
 				return
 			}
 			v.SyncUIFromConfig()
-			dialog.ShowInformation("Settings Imported", fmt.Sprintf("Successfully imported settings from:\n%s", filePath), v.wizard.window)
+			dialog.ShowInformation(v.wizard.tr("Settings Imported"), fmt.Sprintf(v.wizard.tr("Successfully imported settings from:\n%s"), filePath), v.wizard.window)
 		})
 	})
 
 	// 1. Profile & Nickname
 	v.pseudoEntry = widget.NewEntry()
 	v.pseudoEntry.SetText(cfg.PlayerName)
-	v.pseudoEntry.SetPlaceHolder("E.g. Inkling (10 characters max)")
+	v.pseudoEntry.SetPlaceHolder(v.wizard.tr("E.g. Inkling (10 characters max)"))
 	v.pseudoEntry.OnChanged = func(val string) {
 		cfg.PlayerName = val
 	}
-	pseudoHelp := widget.NewLabelWithStyle("Name displayed in-game (replaces the default 'default' nickname)", fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
+	pseudoHelp := widget.NewLabelWithStyle(v.wizard.tr("Name displayed in-game (replaces the default 'default' nickname)"), fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
 
 	var langNames []string
 	selectedIndex := 0
@@ -103,10 +93,10 @@ func (v *StepSettingsView) initUI() {
 	})
 	v.langSelect.SetSelectedIndex(selectedIndex)
 
-	accountCard := widget.NewCard("Player Profile & Language", "",
+	accountCard := widget.NewCard(v.wizard.tr("Player Profile & Language"), "",
 		container.NewVBox(
 			container.NewBorder(nil, nil, nil, v.importBtn, widget.NewLabel("")),
-			widget.NewLabelWithStyle("In-game Nickname (Mii / Profile):", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			widget.NewLabelWithStyle(v.wizard.tr("In-game Nickname (Mii / Profile):"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			v.pseudoEntry,
 			pseudoHelp,
 			widget.NewSeparator(),
@@ -115,46 +105,9 @@ func (v *StepSettingsView) initUI() {
 		),
 	)
 
-	// 2. Online Multiplayer (Community Server)
-	// Server choice: one preset per scripts/server*.txt, or a custom (self-hosted) server whose
-	// addresses are edited under "Advanced". Editing a field of a preset turns the choice into Custom.
-	v.serverPresets = settings.ServerPresets(v.wizard.repoRoot)
-	const customServer = "Custom (self-hosted)"
-	names := make([]string, 0, len(v.serverPresets)+1)
-	for _, p := range v.serverPresets {
-		names = append(names, p.Name)
-	}
-	names = append(names, customServer)
-	field := func(target *string, placeholder string) *widget.Entry {
-		e := widget.NewEntry()
-		e.SetPlaceHolder(placeholder)
-		e.OnChanged = func(text string) {
-			*target = strings.TrimSpace(text)
-			v.refreshServerSelect()
-		}
-		return e
-	}
-	v.onlineServerEntry = field(&cfg.OnlineServer, settings.FallbackOnlineServer)
-	v.registerEntry = field(&cfg.OnlineRegister, "https://host/register (community server sign-up)")
-	v.accountEntry = field(&cfg.OnlineAccount, "https://account.host (account server: PC account + NEX token)")
-	v.bossEntry = field(&cfg.OnlineBoss, "https://host/path (SpotPass: rotation, Splatfest)")
-	v.nncs1Entry = field(&cfg.OnlineNncs1, "NAT check server 1 (IPv4)")
-	v.nncs2Entry = field(&cfg.OnlineNncs2, "NAT check server 2 (IPv4)")
-	v.serverSelect = widget.NewSelect(names, func(name string) {
-		if v.syncingServer {
-			return
-		}
-		for _, p := range v.serverPresets {
-			if p.Name == name {
-				cfg.ApplyPreset(p)
-				v.syncServerFields()
-				return
-			}
-		}
-	})
-
+	// 2. Online Multiplayer: the project server is the only one the build can authenticate with.
 	v.onlineErrorLabel = widget.NewLabelWithStyle(
-		"⚠️ Online requires the latest game version (v288). Add the v288 update in Step 1 (ROMs) to enable online play.",
+		v.wizard.tr("⚠️ Online requires the latest game version (v288). Add the v288 update in Step 1 (ROMs) to enable online play."),
 		fyne.TextAlignLeading,
 		fyne.TextStyle{Bold: true},
 	)
@@ -162,50 +115,38 @@ func (v *StepSettingsView) initUI() {
 	v.onlineErrorLabel.Importance = widget.DangerImportance
 	v.onlineErrorLabel.Hide()
 
-	v.onlineCheck = widget.NewCheck("Enable Online (requires v288)", func(b bool) {
+	v.onlineCheck = widget.NewCheck(v.wizard.tr("Enable Online (requires v288)"), func(b bool) {
 		if v.syncingOnline {
 			return
 		}
-		if b && !roms.HasV288(v.wizard.config.BaseDumpPath, v.wizard.overlays, v.wizard.config.OutputDir) {
+		if b && !v.wizard.hasV288() {
 			v.wizard.config.EnableOnline = false
 			v.syncingOnline = true
 			v.onlineCheck.SetChecked(false)
 			v.syncingOnline = false
-			v.setOnlineFieldsEnabled(false)
 			v.onlineErrorLabel.Show()
 			if v.wizard.window != nil {
 				dialog.ShowError(
-					fmt.Errorf("Online multiplayer requires the latest game version (v288).\n\nGo back to Step 1 (ROMs) and add the official v288 update (or select a merged v288 dump)."),
+					fmt.Errorf(v.wizard.tr("Online multiplayer requires the latest game version (v288).\n\nGo back to Step 1 (ROMs) and add the official v288 update (or select a merged v288 dump).")),
 					v.wizard.window,
 				)
 			}
 			return
 		}
 		v.wizard.config.EnableOnline = b
-		v.setOnlineFieldsEnabled(b)
 		if b {
 			v.onlineErrorLabel.Hide()
 		}
 	})
 
-	onlineHelp := widget.NewLabelWithStyle("Requires Splatoon v288. Automatic authentication linked to your PC (online_identity.ini). In-game friends overlay: Press F4.", fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
+	onlineHelp := widget.NewLabelWithStyle(v.wizard.tr("Requires Splatoon v288. Automatic authentication linked to your PC (online_identity.ini). In-game friends overlay: Press F4."), fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
 	onlineHelp.Wrapping = fyne.TextWrapWord
 
-	advanced := widget.NewAccordion(widget.NewAccordionItem("Advanced: self-hosted server addresses", container.NewVBox(
-		widget.NewLabel("Server Address (Host:Port):"), v.onlineServerEntry,
-		widget.NewLabel("Sign-up URL (community server):"), v.registerEntry,
-		widget.NewLabel("Account server URL:"), v.accountEntry,
-		widget.NewLabel("SpotPass URL:"), v.bossEntry,
-		widget.NewLabel("NAT check servers:"), v.nncs1Entry, v.nncs2Entry,
-	)))
-
-	onlineCard := widget.NewCard("🌐 Online Multiplayer", "",
+	onlineCard := widget.NewCard(v.wizard.tr("🌐 Online Multiplayer"), "",
 		container.NewVBox(
 			v.onlineCheck,
 			v.onlineErrorLabel,
-			widget.NewLabelWithStyle("Server:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-			v.serverSelect,
-			advanced,
+			widget.NewLabelWithStyle(v.wizard.tr("Server: ")+settings.ProjectServer.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			onlineHelp,
 		),
 	)
@@ -228,50 +169,50 @@ func (v *StepSettingsView) initUI() {
 			cfg.FrameRate = 180
 		}
 	})
-	v.fpsSelect.SetSelected(fmt.Sprintf("%d FPS", cfg.FrameRate))
+	v.fpsSelect.SetSelected(fmt.Sprintf(v.wizard.tr("%d FPS"), cfg.FrameRate))
 
-	v.plaza60Check = widget.NewCheck("Plaza 60 FPS (unlocks native 30 FPS plaza cap)", func(b bool) {
+	v.plaza60Check = widget.NewCheck(v.wizard.tr("Plaza 60 FPS (unlocks native 30 FPS plaza cap)"), func(b bool) {
 		cfg.Plaza60FPS = b
 	})
 	v.plaza60Check.SetChecked(cfg.Plaza60FPS)
 
-	v.fullscreenCheck = widget.NewCheck("Fullscreen", func(b bool) {
+	v.fullscreenCheck = widget.NewCheck(v.wizard.tr("Fullscreen"), func(b bool) {
 		cfg.Fullscreen = b
 	})
 	v.fullscreenCheck.SetChecked(cfg.Fullscreen)
 
-	v.gsyncCheck = widget.NewCheck("G-Sync / FreeSync (immediate flip presentation)", func(b bool) {
+	v.gsyncCheck = widget.NewCheck(v.wizard.tr("G-Sync / FreeSync (immediate flip presentation)"), func(b bool) {
 		cfg.GSync = b
 	})
 	v.gsyncCheck.SetChecked(cfg.GSync)
 
 	v.shaderSelect = widget.NewSelect([]string{
-		"Off (Original clean game at 60 FPS)",
-		"Low (Lightweight enhanced shaders)",
-		"Balanced (Enhanced shaders)",
-		"High (Full volumetric clouds, sky and light shafts)",
+		v.wizard.tr("Off (Original clean game at 60 FPS)"),
+		v.wizard.tr("Low (Lightweight enhanced shaders)"),
+		v.wizard.tr("Balanced (Enhanced shaders)"),
+		v.wizard.tr("High (Full volumetric clouds, sky and light shafts)"),
 	}, func(s string) {
 		switch s {
-		case "Off (Original clean game at 60 FPS)":
+		case v.wizard.tr("Off (Original clean game at 60 FPS)"):
 			cfg.ShaderQuality = 0
-		case "Low (Lightweight enhanced shaders)":
+		case v.wizard.tr("Low (Lightweight enhanced shaders)"):
 			cfg.ShaderQuality = 1
-		case "Balanced (Enhanced shaders)":
+		case v.wizard.tr("Balanced (Enhanced shaders)"):
 			cfg.ShaderQuality = 2
-		case "High (Full volumetric clouds, sky and light shafts)":
+		case v.wizard.tr("High (Full volumetric clouds, sky and light shafts)"):
 			cfg.ShaderQuality = 3
 		}
 	})
 	v.shaderSelect.SetSelectedIndex(cfg.ShaderQuality)
 
-	graphicsCard := widget.NewCard("Graphics & Display Settings (README)", "",
+	graphicsCard := widget.NewCard(v.wizard.tr("Graphics & Display Settings (README)"), "",
 		container.NewVBox(
 			container.NewGridWithColumns(2,
-				container.NewVBox(widget.NewLabelWithStyle("Render Resolution:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.resSelect),
-				container.NewVBox(widget.NewLabelWithStyle("Frame Rate Cap:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.fpsSelect),
+				container.NewVBox(widget.NewLabelWithStyle(v.wizard.tr("Render Resolution:"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.resSelect),
+				container.NewVBox(widget.NewLabelWithStyle(v.wizard.tr("Frame Rate Cap:"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.fpsSelect),
 			),
 			widget.NewSeparator(),
-			widget.NewLabelWithStyle("Shader Graphics Preset:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			widget.NewLabelWithStyle(v.wizard.tr("Shader Graphics Preset:"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			v.shaderSelect,
 			widget.NewSeparator(),
 			container.NewGridWithColumns(3,
@@ -283,17 +224,17 @@ func (v *StepSettingsView) initUI() {
 	)
 
 	// 3. Gameplay, Controls & Audio
-	v.gyroCheck = widget.NewCheck("Gyroscope Motion Aiming (Controller)", func(b bool) {
+	v.gyroCheck = widget.NewCheck(v.wizard.tr("Gyroscope Motion Aiming (Controller)"), func(b bool) {
 		cfg.Gyro = b
 	})
 	v.gyroCheck.SetChecked(cfg.Gyro)
 
-	v.mouseDirectCheck = widget.NewCheck("Direct Mouse Aiming (1:1 motion aiming, no stick emulation)", func(b bool) {
+	v.mouseDirectCheck = widget.NewCheck(v.wizard.tr("Direct Mouse Aiming (1:1 motion aiming, no stick emulation)"), func(b bool) {
 		cfg.MouseDirect = b
 	})
 	v.mouseDirectCheck.SetChecked(cfg.MouseDirect)
 
-	v.fovLabel = widget.NewLabel(fmt.Sprintf("%d° (Default: 55°)", cfg.CameraFOV))
+	v.fovLabel = widget.NewLabel(fmt.Sprintf(v.wizard.tr("%d° (Default: 55°)"), cfg.CameraFOV))
 	v.fovSlider = widget.NewSlider(40, 90)
 	v.fovSlider.Value = float64(cfg.CameraFOV)
 	v.fovSlider.OnChanged = func(val float64) {
@@ -309,7 +250,7 @@ func (v *StepSettingsView) initUI() {
 		v.volumeLabel.SetText(fmt.Sprintf("%d%%", cfg.Volume))
 	}
 
-	controlsCard := widget.NewCard("Controls, Camera & Audio", "",
+	controlsCard := widget.NewCard(v.wizard.tr("Controls, Camera & Audio"), "",
 		container.NewVBox(
 			container.NewGridWithColumns(2,
 				v.gyroCheck,
@@ -318,11 +259,11 @@ func (v *StepSettingsView) initUI() {
 			widget.NewSeparator(),
 			container.NewGridWithColumns(2,
 				container.NewVBox(
-					container.NewHBox(widget.NewLabelWithStyle("Camera Field of View (FOV):", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.fovLabel),
+					container.NewHBox(widget.NewLabelWithStyle(v.wizard.tr("Camera Field of View (FOV):"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.fovLabel),
 					v.fovSlider,
 				),
 				container.NewVBox(
-					container.NewHBox(widget.NewLabelWithStyle("Master Volume:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.volumeLabel),
+					container.NewHBox(widget.NewLabelWithStyle(v.wizard.tr("Master Volume:"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.volumeLabel),
 					v.volumeSlider,
 				),
 			),
@@ -330,7 +271,11 @@ func (v *StepSettingsView) initUI() {
 	)
 
 	v.prevBtn = widget.NewButtonWithIcon(v.wizard.tr("back"), theme.NavigateBackIcon(), func() {
-		v.wizard.GoToStep(StepRoms)
+		if v.wizard.config.QuestBundlePath != "" {
+			v.wizard.GoToStep(StepSource)
+		} else {
+			v.wizard.GoToStep(StepRoms)
+		}
 	})
 
 	v.nextBtn = widget.NewButtonWithIcon(v.wizard.tr("continue"), theme.NavigateNextIcon(), func() {
@@ -371,7 +316,7 @@ func (v *StepSettingsView) SyncUIFromConfig() {
 	cfg := &v.wizard.config
 	v.pseudoEntry.SetText(cfg.PlayerName)
 
-	hasV288 := roms.HasV288(cfg.BaseDumpPath, v.wizard.overlays, cfg.OutputDir)
+	hasV288 := v.wizard.hasV288()
 	hasSource := cfg.BaseDumpPath != "" || roms.HasMetaFile(cfg.OutputDir)
 	if !hasV288 {
 		if hasSource {
@@ -386,8 +331,6 @@ func (v *StepSettingsView) SyncUIFromConfig() {
 	v.syncingOnline = true
 	v.onlineCheck.SetChecked(effectiveOnline)
 	v.syncingOnline = false
-	v.syncServerFields()
-	v.setOnlineFieldsEnabled(effectiveOnline)
 
 	for i, l := range settings.QuestLanguages() {
 		if l.ID == cfg.LanguageID {
@@ -397,7 +340,7 @@ func (v *StepSettingsView) SyncUIFromConfig() {
 	}
 
 	v.resSelect.SetSelected(cfg.Resolution)
-	v.fpsSelect.SetSelected(fmt.Sprintf("%d FPS", cfg.FrameRate))
+	v.fpsSelect.SetSelected(fmt.Sprintf(v.wizard.tr("%d FPS"), cfg.FrameRate))
 	v.plaza60Check.SetChecked(cfg.Plaza60FPS)
 	v.fullscreenCheck.SetChecked(cfg.Fullscreen)
 	v.gsyncCheck.SetChecked(cfg.GSync)
@@ -413,49 +356,4 @@ func (v *StepSettingsView) SyncUIFromConfig() {
 
 func (v *StepSettingsView) Container() fyne.CanvasObject {
 	return v.container
-}
-
-// setOnlineFieldsEnabled enables or disables the server choice and every address field.
-func (v *StepSettingsView) setOnlineFieldsEnabled(enabled bool) {
-	if v.serverSelect == nil {
-		return
-	}
-	for _, w := range []fyne.Disableable{v.serverSelect, v.onlineServerEntry, v.registerEntry, v.accountEntry,
-		v.bossEntry, v.nncs1Entry, v.nncs2Entry} {
-		if enabled {
-			w.Enable()
-		} else {
-			w.Disable()
-		}
-	}
-}
-
-// syncServerFields shows the configuration's server addresses and the matching choice.
-func (v *StepSettingsView) syncServerFields() {
-	cfg := &v.wizard.config
-	v.syncingServer = true
-	defer func() { v.syncingServer = false }()
-	values := []string{cfg.OnlineServer, cfg.OnlineRegister, cfg.OnlineAccount, cfg.OnlineBoss, cfg.OnlineNncs1, cfg.OnlineNncs2}
-	for i, e := range []*widget.Entry{v.onlineServerEntry, v.registerEntry, v.accountEntry, v.bossEntry, v.nncs1Entry, v.nncs2Entry} {
-		e.SetText(values[i]) // OnChanged writes the same value back
-	}
-	v.refreshServerSelectLocked()
-}
-
-// refreshServerSelect selects the preset matching the fields, or Custom, without applying anything.
-func (v *StepSettingsView) refreshServerSelect() {
-	if v.serverSelect == nil || v.syncingServer {
-		return
-	}
-	v.syncingServer = true
-	defer func() { v.syncingServer = false }()
-	v.refreshServerSelectLocked()
-}
-
-func (v *StepSettingsView) refreshServerSelectLocked() {
-	if i := v.wizard.config.PresetIndex(v.serverPresets); i >= 0 {
-		v.serverSelect.SetSelectedIndex(i)
-	} else {
-		v.serverSelect.SetSelectedIndex(len(v.serverPresets))
-	}
 }

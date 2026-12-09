@@ -50,31 +50,31 @@ func NewStepPrereqView(w *Wizard) *StepPrereqView {
 }
 
 func (v *StepPrereqView) initUI() {
-	title := widget.NewLabelWithStyle("Step -1: System Prerequisites Check", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	desc := widget.NewLabel("Verify required compilers, tools, and libraries. Missing dependencies can be downloaded 100% in userspace from official sources.")
+	title := widget.NewLabelWithStyle(v.wizard.tr("Step -1: System Prerequisites Check"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	desc := widget.NewLabel(v.wizard.tr("Verify required compilers, tools, and libraries. Missing dependencies can be downloaded 100% in userspace from official sources."))
 
-	v.refreshBtn = widget.NewButtonWithIcon("Re-check system", theme.ViewRefreshIcon(), func() {
+	v.refreshBtn = widget.NewButtonWithIcon(v.wizard.tr("Re-check system"), theme.ViewRefreshIcon(), func() {
 		v.Refresh()
 	})
 
-	v.nextBtn = widget.NewButtonWithIcon("Proceed to ROM Definition", theme.NavigateNextIcon(), func() {
+	v.nextBtn = widget.NewButtonWithIcon(v.wizard.tr("Proceed to ROM Definition"), theme.NavigateNextIcon(), func() {
 		v.wizard.GoToStep(StepRoms)
 	})
 	v.nextBtn.Importance = widget.HighImportance
 
 	// Userspace downloader card
 	v.userspaceInfo = wrappedLabel("")
-	v.downloadBtn = widget.NewButtonWithIcon("Download & Install Dependencies (100% Userspace)", theme.DownloadIcon(), v.downloadUserspaceDeps)
+	v.downloadBtn = widget.NewButtonWithIcon(v.wizard.tr("Download & Install Dependencies (100% Userspace)"), theme.DownloadIcon(), v.downloadUserspaceDeps)
 	v.downloadBtn.Importance = widget.HighImportance
 
-	v.cancelDlBtn = widget.NewButtonWithIcon("Cancel", theme.CancelIcon(), func() {
+	v.cancelDlBtn = widget.NewButtonWithIcon(v.wizard.tr("Cancel"), theme.CancelIcon(), func() {
 		if v.dlCancel != nil {
 			v.dlCancel()
 		}
 	})
 	v.cancelDlBtn.Hide()
 
-	v.removeToolsBtn = widget.NewButtonWithIcon("Delete Userspace Tools", theme.DeleteIcon(), v.confirmRemoveUserspaceTools)
+	v.removeToolsBtn = widget.NewButtonWithIcon(v.wizard.tr("Delete Userspace Tools"), theme.DeleteIcon(), v.confirmRemoveUserspaceTools)
 	v.removeToolsBtn.Hide()
 
 	v.downloadBar = widget.NewProgressBarInfinite()
@@ -84,8 +84,8 @@ func (v *StepPrereqView) initUI() {
 	v.downloadStatus.Hide()
 
 	v.userspaceCard = widget.NewCard(
-		"Userspace Dependencies (Official Sources, No Root/Admin)",
-		"Downloads directly into "+prereq.UserToolsDir()+" and can be deleted after the build.",
+		v.wizard.tr("Userspace Dependencies (Official Sources, No Root/Admin)"),
+		v.wizard.tr("Downloads directly into ")+prereq.UserToolsDir()+v.wizard.tr(" and can be deleted after the build."),
 		container.NewVBox(
 			v.userspaceInfo,
 			v.downloadBar,
@@ -99,21 +99,21 @@ func (v *StepPrereqView) initUI() {
 	v.installEntry.TextStyle = fyne.TextStyle{Monospace: true}
 	v.installEntry.Wrapping = fyne.TextWrapWord
 
-	v.copyBtn = widget.NewButtonWithIcon("Copy", theme.ContentCopyIcon(), func() {
+	v.copyBtn = widget.NewButtonWithIcon(v.wizard.tr("Copy"), theme.ContentCopyIcon(), func() {
 		v.wizard.window.Clipboard().SetContent(v.installEntry.Text)
-		dialog.ShowInformation("Copied", "Command copied to clipboard!", v.wizard.window)
+		dialog.ShowInformation(v.wizard.tr("Copied"), v.wizard.tr("Command copied to clipboard!"), v.wizard.window)
 	})
 
-	v.installBtn = widget.NewButtonWithIcon("Run in Terminal (System)", theme.ComputerIcon(), v.installMissing)
+	v.installBtn = widget.NewButtonWithIcon(v.wizard.tr("Run in Terminal (System)"), theme.ComputerIcon(), v.installMissing)
 
-	v.installCard = widget.NewCard("System Package Manager (Alternative)", "Optional: install system-wide packages instead of userspace downloads.",
+	v.installCard = widget.NewCard(v.wizard.tr("System Package Manager (Alternative)"), v.wizard.tr("Optional: install system-wide packages instead of userspace downloads."),
 		container.NewVBox(
 			v.installEntry,
 			container.NewHBox(v.installBtn, v.copyBtn),
 		),
 	)
 
-	v.statusCard = widget.NewCard("Dependency Status", "", v.itemsList)
+	v.statusCard = widget.NewCard(v.wizard.tr("Dependency Status"), "", v.itemsList)
 
 	topBar := container.NewVBox(
 		title,
@@ -146,11 +146,11 @@ func (v *StepPrereqView) initUI() {
 func (v *StepPrereqView) Refresh() {
 	v.refreshBtn.Disable()
 	v.nextBtn.Disable()
-	v.refreshBtn.SetText("Checking...")
+	v.refreshBtn.SetText(v.wizard.tr("Checking..."))
 	go func() {
 		report := prereq.RunChecks()
 		fyne.Do(func() {
-			v.refreshBtn.SetText("Re-check system")
+			v.refreshBtn.SetText(v.wizard.tr("Re-check system"))
 			v.refreshBtn.Enable()
 			v.ShowReport(report)
 		})
@@ -175,10 +175,10 @@ func (v *StepPrereqView) ShowReport(report prereq.CheckReport) {
 		} else {
 			if item.Required {
 				icon = theme.CancelIcon()
-				statusText = fmt.Sprintf("MISSING: %s", item.ErrorMsg)
+				statusText = fmt.Sprintf(v.wizard.tr("MISSING: %s"), item.ErrorMsg)
 			} else {
 				icon = theme.WarningIcon()
-				statusText = fmt.Sprintf("Optional: %s", item.ErrorMsg)
+				statusText = fmt.Sprintf(v.wizard.tr("Optional: %s"), item.ErrorMsg)
 			}
 		}
 
@@ -212,10 +212,10 @@ func (v *StepPrereqView) ShowReport(report prereq.CheckReport) {
 
 	if v.report.AllRequiredMet {
 		v.nextBtn.Enable()
-		v.nextBtn.SetText("All tools ready - Proceed to ROMs")
+		v.nextBtn.SetText(v.wizard.tr("All tools ready - Proceed to ROMs"))
 	} else {
 		v.nextBtn.Disable()
-		v.nextBtn.SetText("Required tools are missing")
+		v.nextBtn.SetText(v.wizard.tr("Required tools are missing"))
 	}
 
 	v.container.Refresh()
@@ -232,16 +232,16 @@ func (v *StepPrereqView) updateUserspaceCard() {
 
 	v.userspaceCard.Show()
 	if len(missingIDs) > 0 {
-		v.userspaceInfo.SetText("Ready to download from official sources: " + strings.Join(missingIDs, ", "))
+		v.userspaceInfo.SetText(v.wizard.tr("Ready to download from official sources: ") + strings.Join(missingIDs, ", "))
 		v.downloadBtn.Show()
 		v.downloadBtn.Enable()
 	} else {
-		v.userspaceInfo.SetText(fmt.Sprintf("Userspace tools installed (%s).", engine.FormatBytes(toolsSize)))
+		v.userspaceInfo.SetText(fmt.Sprintf(v.wizard.tr("Userspace tools installed (%s)."), engine.FormatBytes(toolsSize)))
 		v.downloadBtn.Hide()
 	}
 
 	if toolsSize > 0 {
-		v.removeToolsBtn.SetText(fmt.Sprintf("Delete Userspace Tools (%s)", engine.FormatBytes(toolsSize)))
+		v.removeToolsBtn.SetText(fmt.Sprintf(v.wizard.tr("Delete Userspace Tools (%s)"), engine.FormatBytes(toolsSize)))
 		v.removeToolsBtn.Show()
 		v.removeToolsBtn.Enable()
 	} else {
@@ -265,7 +265,7 @@ func (v *StepPrereqView) downloadUserspaceDeps() {
 	v.cancelDlBtn.Show()
 	v.downloadBar.Show()
 	v.downloadBar.Start()
-	v.downloadStatus.SetText("Starting download...")
+	v.downloadStatus.SetText(v.wizard.tr("Starting download..."))
 	v.downloadStatus.Show()
 
 	go func() {
@@ -285,13 +285,13 @@ func (v *StepPrereqView) downloadUserspaceDeps() {
 			v.removeToolsBtn.Enable()
 			if err != nil {
 				if ctx.Err() == context.Canceled {
-					v.downloadStatus.SetText("Download cancelled.")
+					v.downloadStatus.SetText(v.wizard.tr("Download cancelled."))
 				} else {
-					v.downloadStatus.SetText("Error: " + err.Error())
+					v.downloadStatus.SetText(v.wizard.tr("Error: ") + err.Error())
 					dialog.ShowError(err, v.wizard.window)
 				}
 			} else {
-				v.downloadStatus.SetText("All userspace dependencies installed.")
+				v.downloadStatus.SetText(v.wizard.tr("All userspace dependencies installed."))
 			}
 			v.Refresh()
 		})
@@ -300,8 +300,8 @@ func (v *StepPrereqView) downloadUserspaceDeps() {
 
 func (v *StepPrereqView) confirmRemoveUserspaceTools() {
 	sz := prereq.UserspaceToolsSize()
-	msg := fmt.Sprintf("Delete all userspace tools in:\n%s\n\nThis frees %s. You can re-download them anytime.", prereq.UserToolsDir(), engine.FormatBytes(sz))
-	dialog.ShowConfirm("Delete Userspace Tools", msg, func(ok bool) {
+	msg := fmt.Sprintf(v.wizard.tr("Delete all userspace tools in:\n%s\n\nThis frees %s. You can re-download them anytime."), prereq.UserToolsDir(), engine.FormatBytes(sz))
+	dialog.ShowConfirm(v.wizard.tr("Delete Userspace Tools"), msg, func(ok bool) {
 		if !ok {
 			return
 		}
@@ -320,8 +320,8 @@ func (v *StepPrereqView) installMissing() {
 		dialog.ShowError(err, v.wizard.window)
 		return
 	}
-	dialog.ShowInformation("Installing the missing tools",
-		"A terminal window opened to install the system tools.\n\nWhen it is done, click \"Re-check system\".", v.wizard.window)
+	dialog.ShowInformation(v.wizard.tr("Installing the missing tools"),
+		v.wizard.tr("A terminal window opened to install the system tools.\n\nWhen it is done, click \"Re-check system\"."), v.wizard.window)
 }
 
 func (v *StepPrereqView) Container() fyne.CanvasObject {

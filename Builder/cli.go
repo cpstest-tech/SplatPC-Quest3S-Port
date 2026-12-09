@@ -84,6 +84,9 @@ func runQuestCLI(repoRoot string, standalone bool, gamePath string, autoDeps, cl
 	exit := exitSetupFailed
 	engine.RunBuild(context.Background(), repoRoot, cfg, nil, engine.BuildCallbacks{
 		OnProgress: func(step engine.StepInfo) {
+			if step.Work != nil {
+				return
+			}
 			fmt.Printf("progress %.2f %s - %s\n", step.Progress, step.Title, step.Description)
 		},
 		OnLog: func(line string) {

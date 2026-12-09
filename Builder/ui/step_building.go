@@ -18,18 +18,23 @@ import (
 type StepBuildingView struct {
 	wizard *Wizard
 
-	container    *fyne.Container
-	stepTitle    *widget.Label
-	stepDesc     *widget.Label
-	progressBar  *widget.ProgressBar
-	percentLabel *widget.Label
+	container   *fyne.Container
+	stepTitle   *widget.Label
+	stepDesc    *widget.Label
+	progressBar *widget.ProgressBar
+	busyBar     *widget.ProgressBarInfinite
+	workLabel   *widget.Label
+	questHint   *widget.Label
 
-	logBox     *widget.Entry
-	cancelBtn  *widget.Button
-	backBtn    *widget.Button
-	retryBtn   *widget.Button
-	copyLogBtn *widget.Button
-	timerLabel *widget.Label
+	logBox         *widget.Entry
+	cancelBtn      *widget.Button
+	backBtn        *widget.Button
+	retryBtn       *widget.Button
+	copyLogBtn     *widget.Button
+	timerLabel     *widget.Label
+	remainingLabel *widget.Label
+	phaseWork      *engine.WorkProgress
+	lastProgress   time.Time
 
 	// The build goroutine appends to logLines the window picks up the newest
 	// lines a few times a second.
@@ -57,29 +62,34 @@ func NewStepBuildingView(w *Wizard) *StepBuildingView {
 
 func (v *StepBuildingView) initUI() {
 	v.stepTitle = widget.NewLabelWithStyle(v.wizard.tr("installing"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	v.stepDesc = widget.NewLabel("Initializing compilation processes...")
+	v.stepDesc = widget.NewLabel(v.wizard.tr("Initializing compilation processes..."))
 
 	v.progressBar = widget.NewProgressBar()
 	v.progressBar.SetValue(0.0)
 
-	v.percentLabel = widget.NewLabelWithStyle("0%", fyne.TextAlignTrailing, fyne.TextStyle{Bold: true})
+	v.busyBar = widget.NewProgressBarInfinite()
+	v.busyBar.Hide()
+	v.workLabel = widget.NewLabel("")
+	v.questHint = wrappedLabel("")
+	v.questHint.Hide()
 
-	v.timerLabel = widget.NewLabelWithStyle("Elapsed Time: 00:00", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true})
+	v.timerLabel = widget.NewLabel("")
+	v.remainingLabel = widget.NewLabel("")
 
 	v.logBox = widget.NewMultiLineEntry()
 	v.logBox.TextStyle = fyne.TextStyle{Monospace: true}
 	v.logBox.Wrapping = fyne.TextWrapWord
 
-	v.copyLogBtn = widget.NewButtonWithIcon("Copy Logs", theme.ContentCopyIcon(), func() {
+	v.copyLogBtn = widget.NewButtonWithIcon(v.wizard.tr("Copy Logs"), theme.ContentCopyIcon(), func() {
 		v.mu.Lock()
 		text := strings.Join(v.logLines, "\n")
 		v.mu.Unlock()
 		v.wizard.window.Clipboard().SetContent(text)
-		dialog.ShowInformation("Logs Copied", "The complete log output was copied to the clipboard.", v.wizard.window)
+		dialog.ShowInformation(v.wizard.tr("Logs Copied"), v.wizard.tr("The complete log output was copied to the clipboard."), v.wizard.window)
 	})
 
-	v.cancelBtn = widget.NewButtonWithIcon("Cancel Build", theme.CancelIcon(), func() {
-		dialog.ShowConfirm("Confirmation", "Are you sure you want to cancel the build in progress?", func(confirm bool) {
+	v.cancelBtn = widget.NewButtonWithIcon(v.wizard.tr("Cancel Build"), theme.CancelIcon(), func() {
+		dialog.ShowConfirm(v.wizard.tr("Confirmation"), v.wizard.tr("Are you sure you want to cancel the build in progress?"), func(confirm bool) {
 			if confirm && v.wizard.CancelBuild() {
 				v.SetCancelling()
 			}
@@ -87,28 +97,24 @@ func (v *StepBuildingView) initUI() {
 	})
 	v.cancelBtn.Importance = widget.DangerImportance
 
-	v.backBtn = widget.NewButtonWithIcon("Back to Config", theme.NavigateBackIcon(), func() {
+	v.backBtn = widget.NewButtonWithIcon(v.wizard.tr("Back to Config"), theme.NavigateBackIcon(), func() {
 		v.wizard.GoToStep(StepBuildConfig)
 	})
 	v.backBtn.Hide()
 
-	v.retryBtn = widget.NewButtonWithIcon("Retry Build", theme.ViewRefreshIcon(), func() {
+	v.retryBtn = widget.NewButtonWithIcon(v.wizard.tr("Retry Build"), theme.ViewRefreshIcon(), func() {
 		v.wizard.StartBuild()
 	})
 	v.retryBtn.Importance = widget.HighImportance
 	v.retryBtn.Hide()
 
-	progressRow := container.NewBorder(
-		nil, nil,
-		nil, v.percentLabel,
-		v.progressBar,
-	)
-
 	topSection := container.NewVBox(
 		v.stepTitle,
 		v.stepDesc,
-		progressRow,
-		container.NewBorder(nil, nil, v.timerLabel, nil),
+		container.NewStack(v.progressBar, v.busyBar),
+		v.workLabel,
+		container.NewHBox(v.timerLabel, v.remainingLabel),
+		v.questHint,
 		widget.NewSeparator(),
 	)
 
@@ -137,10 +143,14 @@ func (v *StepBuildingView) Reset() {
 	v.mu.Unlock()
 	v.logBox.SetText("")
 	v.progressBar.SetValue(0.0)
-	v.percentLabel.SetText("0%")
-	v.stepTitle.SetText("Step 5: Compiling Splatoon")
-	v.stepDesc.SetText("Starting build pipeline...")
-	v.cancelBtn.SetText("Cancel Build")
+	v.progressBar.Hide()
+	v.busyBar.Show()
+	v.workLabel.Hide()
+	v.questHint.Hide()
+	v.stepTitle.SetText(v.wizard.tr("installing"))
+	v.stepDesc.SetText(v.wizard.tr("Starting build pipeline..."))
+	v.updateClock(time.Now(), 0)
+	v.cancelBtn.SetText(v.wizard.tr("Cancel Build"))
 	v.cancelBtn.Enable()
 	v.cancelBtn.Show()
 	v.backBtn.Hide()
@@ -148,6 +158,7 @@ func (v *StepBuildingView) Reset() {
 
 	stop := make(chan struct{})
 	v.stop = stop
+	started := v.startTime
 	go func() {
 		logTick := time.NewTicker(logRefresh)
 		clockTick := time.NewTicker(time.Second)
@@ -157,10 +168,11 @@ func (v *StepBuildingView) Reset() {
 			select {
 			case <-logTick.C:
 				fyne.Do(v.showNewLines)
-			case <-clockTick.C:
-				elapsed := time.Since(v.startTime)
+			case now := <-clockTick.C:
 				fyne.Do(func() {
-					v.timerLabel.SetText(fmt.Sprintf("Elapsed Time: %02d:%02d", int(elapsed.Minutes()), int(elapsed.Seconds())%60))
+					if v.stop == stop {
+						v.updateClock(now, now.Sub(started))
+					}
 				})
 			case <-stop:
 				return
@@ -172,17 +184,19 @@ func (v *StepBuildingView) Reset() {
 // SetCancelling updates the build page right away when cancellation is requested
 // so the user gets immediate feedback while child processes stop. Runs on the UI thread.
 func (v *StepBuildingView) SetCancelling() {
-	v.cancelBtn.SetText("Cancelling...")
+	v.cancelBtn.SetText(v.wizard.tr("Cancelling..."))
 	v.cancelBtn.Disable()
-	v.stepDesc.SetText("Cancelling build and stopping active processes...")
+	v.stepDesc.SetText(v.wizard.tr("Cancelling build and stopping active processes..."))
+	v.phaseWork = nil
+	v.remainingLabel.Hide()
 }
 
 // SetFailed switches the build page into a failed state with Retry Build and
 // Back to Config buttons instead of Cancel Build. Runs on the UI thread.
 func (v *StepBuildingView) SetFailed(err error) {
 	v.StopTimer()
-	v.stepTitle.SetText("Build Failed")
-	desc := "The build did not complete. Check the log below or retry."
+	v.stepTitle.SetText(v.wizard.tr("Build Failed"))
+	desc := v.wizard.tr("The build did not complete. Check the log below or retry.")
 	if err != nil {
 		first := strings.TrimSpace(strings.SplitN(err.Error(), "\n", 2)[0])
 		if first != "" {
@@ -202,6 +216,9 @@ func (v *StepBuildingView) StopTimer() {
 		close(v.stop)
 		v.stop = nil
 	}
+	v.phaseWork = nil
+	v.busyBar.Hide()
+	v.remainingLabel.Hide()
 	v.showNewLines()
 }
 
@@ -236,9 +253,66 @@ func (v *StepBuildingView) UpdateProgress(step engine.StepInfo) {
 	fyne.Do(func() {
 		v.stepTitle.SetText(fmt.Sprintf("[%d/%d] %s", step.Index, step.Total, step.Title))
 		v.stepDesc.SetText(step.Description)
-		v.progressBar.SetValue(step.Progress)
-		v.percentLabel.SetText(fmt.Sprintf("%d%%", int(step.Progress*100)))
+		if v.wizard.config.InstallQuest && step.Index == step.Total && step.Progress < 1 {
+			v.questHint.SetText(v.wizard.tr("build_quest_hint"))
+			v.questHint.Show()
+		} else {
+			v.questHint.Hide()
+		}
+		now := time.Now()
+		v.phaseWork = step.Work
+		v.lastProgress = now
+		switch {
+		case step.Work != nil && step.Work.Total > 0:
+			work := step.Work
+			v.busyBar.Hide()
+			v.progressBar.SetValue(float64(work.Done) / float64(work.Total))
+			v.progressBar.Show()
+			label := fmt.Sprintf(v.wizard.tr("build_file_count"), work.Done, work.Total)
+			if work.BytesTotal > 0 {
+				const bytesPerMiB = 1024 * 1024
+				label += fmt.Sprintf(v.wizard.tr("  ·  %.1f / %.1f MiB"), float64(work.BytesDone)/bytesPerMiB, float64(work.BytesTotal)/bytesPerMiB)
+			}
+			v.workLabel.SetText(label)
+			v.workLabel.Show()
+		case step.Progress == 1:
+			v.busyBar.Hide()
+			v.progressBar.SetValue(1)
+			v.progressBar.Show()
+			v.workLabel.Hide()
+		default:
+			v.progressBar.Hide()
+			v.busyBar.Show()
+			v.workLabel.Hide()
+		}
+		v.updateClock(now, now.Sub(v.startTime))
 	})
+}
+
+func (v *StepBuildingView) updateClock(now time.Time, elapsed time.Duration) {
+	v.timerLabel.SetText(fmt.Sprintf(v.wizard.tr("build_elapsed"), elapsed.Truncate(time.Second)))
+	work := v.phaseWork
+	if work == nil || work.Done == work.Total {
+		v.remainingLabel.Hide()
+		return
+	}
+	if remaining := estimatePhaseRemaining(*work, now.Sub(v.lastProgress)); remaining > 0 {
+		v.remainingLabel.SetText(fmt.Sprintf(v.wizard.tr("build_remaining"), remaining))
+	} else {
+		v.remainingLabel.SetText(v.wizard.tr("build_estimating"))
+	}
+	v.remainingLabel.Show()
+}
+
+func estimatePhaseRemaining(work engine.WorkProgress, sinceUpdate time.Duration) time.Duration {
+	if work.Done <= 0 || work.Done >= work.Total || work.Elapsed < 3*time.Second {
+		return 0
+	}
+	remaining := time.Duration(float64(work.Elapsed)*float64(work.Total-work.Done)/float64(work.Done)) - max(0, sinceUpdate)
+	if remaining <= 0 {
+		return 0
+	}
+	return (remaining + 5*time.Second - 1).Truncate(5 * time.Second)
 }
 
 func (v *StepBuildingView) Container() fyne.CanvasObject {

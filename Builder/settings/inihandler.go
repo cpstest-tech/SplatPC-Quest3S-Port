@@ -99,24 +99,14 @@ func LoadSettingsIni(filePath string, cfg *Configuration) error {
 				cfg.ConsoleRegion = val
 			}
 		case "online_server":
-			cfg.OnlineServer = val
 			cfg.EnableOnline = (val != "")
-		case "online_register":
-			cfg.OnlineRegister = val
-		case "online_account":
-			cfg.OnlineAccount = val
-		case "online_boss":
-			cfg.OnlineBoss = val
-		case "online_nncs1":
-			cfg.OnlineNncs1 = val
-		case "online_nncs2":
-			cfg.OnlineNncs2 = val
 		case "pseudo":
 			if val != "" {
 				cfg.PlayerName = val
 			}
 		}
 	}
+	cfg.ApplyProjectServer()
 	return nil
 }
 

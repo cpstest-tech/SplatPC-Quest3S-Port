@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2/test"
+
+	"splatpc-builder/engine"
 )
 
 func TestBuildLogKeepsUpWithAFastCompiler(t *testing.T) {
@@ -68,5 +70,23 @@ func TestStepBuildingViewCancelAndRetryStates(t *testing.T) {
 	v.Reset()
 	if !v.cancelBtn.Visible() || v.cancelBtn.Disabled() || v.retryBtn.Visible() || v.backBtn.Visible() {
 		t.Errorf("expected Reset on retry to restore Cancel Build and hide Retry/Back")
+	}
+}
+
+func TestEstimatePhaseRemaining(t *testing.T) {
+	work := engine.WorkProgress{Total: 20, Done: 10, Elapsed: 42 * time.Second}
+	if got := estimatePhaseRemaining(work, 2*time.Second); got != 40*time.Second {
+		t.Fatalf("remaining = %v, want 40s", got)
+	}
+	if got := estimatePhaseRemaining(work, time.Minute); got != 0 {
+		t.Fatalf("remaining after a missed estimate = %v, want no estimate", got)
+	}
+	work.Elapsed = time.Second
+	if got := estimatePhaseRemaining(work, 0); got != 0 {
+		t.Fatalf("remaining with too little data = %v, want no estimate", got)
+	}
+	work.Done = work.Total
+	if got := estimatePhaseRemaining(work, 0); got != 0 {
+		t.Fatalf("remaining after completion = %v, want 0", got)
 	}
 }

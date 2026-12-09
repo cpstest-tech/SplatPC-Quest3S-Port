@@ -33,14 +33,14 @@ func NewStepBuildConfigView(w *Wizard) *StepBuildConfigView {
 
 	jobs := widget.NewSlider(1, float64(runtime.NumCPU()))
 	jobs.SetValue(float64(w.config.ParallelJobs))
-	jobsValue := widget.NewLabel(fmt.Sprintf("Parallel build jobs · %d", w.config.ParallelJobs))
+	jobsValue := widget.NewLabel(fmt.Sprintf(v.wizard.tr("Parallel build jobs · %d"), w.config.ParallelJobs))
 	jobs.OnChanged = func(value float64) {
 		w.config.ParallelJobs = int(value)
-		jobsValue.SetText(fmt.Sprintf("Parallel build jobs · %d", w.config.ParallelJobs))
+		jobsValue.SetText(fmt.Sprintf(v.wizard.tr("Parallel build jobs · %d"), w.config.ParallelJobs))
 	}
 	migration := widget.NewCheck(w.tr("migration"), func(value bool) { w.config.AllowDevMigration = value })
 	migration.SetChecked(w.config.AllowDevMigration)
-	clean := widget.NewCheck("Clean rebuild", func(value bool) { w.config.CleanBuild = value })
+	clean := widget.NewCheck(v.wizard.tr("Clean rebuild"), func(value bool) { w.config.CleanBuild = value })
 	clean.SetChecked(w.config.CleanBuild)
 	options := widget.NewAccordion(widget.NewAccordionItem(w.tr("advanced"), container.NewVBox(jobsValue, jobs, clean, migration)))
 
@@ -62,10 +62,16 @@ func (v *StepBuildConfigView) checkConnection() {
 	v.status.SetText(v.wizard.tr("headset_checking"))
 	v.check.Disable()
 	v.install.Disable()
+	v.wizard.config.QuestSerial = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		device, err := engine.CheckQuestConnection(ctx, func(string, ...interface{}) {})
+		var installed bool
+		var installErr error
+		if err == nil {
+			installed, installErr = device.HasInstalledGame(ctx)
+		}
 		fyne.Do(func() {
 			v.checking = false
 			v.check.Enable()
@@ -73,7 +79,18 @@ func (v *StepBuildConfigView) checkConnection() {
 				v.status.SetText(err.Error())
 				return
 			}
-			v.status.SetText(fmt.Sprintf(v.wizard.tr("headset_ready"), device.Model))
+			v.wizard.config.QuestSerial = device.Serial
+			name := fmt.Sprintf("%s (%s)", device.Model, device.Serial)
+			v.install.SetText(v.wizard.tr("install"))
+			switch {
+			case installed:
+				v.status.SetText(fmt.Sprintf(v.wizard.tr("headset_game_installed"), name))
+				v.install.SetText(v.wizard.tr("update_quest"))
+			case installErr != nil:
+				v.status.SetText(fmt.Sprintf(v.wizard.tr("headset_installation_unknown"), name))
+			default:
+				v.status.SetText(fmt.Sprintf(v.wizard.tr("headset_ready"), name))
+			}
 			v.install.Enable()
 		})
 	}()

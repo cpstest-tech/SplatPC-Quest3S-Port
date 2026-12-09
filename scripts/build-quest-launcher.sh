@@ -44,6 +44,23 @@ if [[ -z ${QUEST_RUNTIME_BUILD:-} ]]; then
     "$cmake" --build "$build" --parallel "$jobs" --target gambit_runtime
 fi
 
+# Use the same C++ standard library as the runtime when packaging a separate build.
+if [[ -f "$build/CMakeCache.txt" ]]; then
+    toolchain=$(sed -n 's/^CMAKE_TOOLCHAIN_FILE:[^=]*=//p' "$build/CMakeCache.txt")
+    if [[ $toolchain == */build/cmake/android.toolchain.cmake ]]; then
+        ndk=${toolchain%/build/cmake/android.toolchain.cmake}
+        native_tools=$ndk/toolchains/llvm/prebuilt/linux-x86_64
+    fi
+fi
+libcxx=$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
+runtime_imports=$("$native_tools/bin/llvm-nm" -D --undefined-only --format=posix "$build/libsplatpc_runtime.so")
+libcxx_exports=$("$native_tools/bin/llvm-nm" -D --defined-only --format=posix "$libcxx")
+if awk '$1 == "__cxa_init_primary_exception" { found = 1 } END { exit !found }' <<< "$runtime_imports" &&
+   ! awk '$1 == "__cxa_init_primary_exception" { found = 1 } END { exit !found }' <<< "$libcxx_exports"; then
+    echo "The Quest runtime requires __cxa_init_primary_exception. Package libc++_shared.so from its Android NDK." >&2
+    exit 1
+fi
+
 work=$(mktemp -d "$out/.launcher.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/java" "$work/classes" "$work/dex" "$work/apk/lib/arm64-v8a" "$work/apk/assets" "$work/sdk/include/rebrewu" "$work/sdk/runtime"
@@ -69,7 +86,7 @@ sdl_java=$out/source/SDL2-2.32.10/android-project/app/src/main/java/org/libsdl/a
 
 libs=$work/apk/lib/arm64-v8a
 cp "$build/libsplatpc_runtime.so" "$deps/openxr/lib/libopenxr_loader.so" \
-    "$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$libs/"
+    "$libcxx" "$libs/"
 "$native_tools/bin/llvm-strip" --strip-unneeded "$libs"/*.so
 cp "$work/dex/classes.dex" "$work/apk/"
 (cd "$work/apk" && zip -q -0 "$work/unsigned.apk" classes.dex lib/arm64-v8a/*.so assets/launcher.json assets/licenses/*.txt)

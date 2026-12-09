@@ -246,16 +246,16 @@ inline void fill_nex_token(uint8_t* out, std::string_view token, std::string_vie
     out[kPortOffset + 1] = uint8_t(port);
 }
 
-// Default community server; a build can point at another one with RBREW_DEFAULT_ONLINE_* (port CMakeLists.txt).
+// Default server (Splatoon VR); a build can point at another one with RBREW_DEFAULT_ONLINE_* (port CMakeLists.txt).
 // Such a build (a private server's APK) is online out of the box: no online_server= in settings.ini means its server.
 #ifdef RBREW_DEFAULT_ONLINE_SERVER
 inline constexpr bool kBuildNamesServer = true;
 #else
 inline constexpr bool kBuildNamesServer = false;
-#define RBREW_DEFAULT_ONLINE_SERVER "173.249.46.125:60000"
-#define RBREW_DEFAULT_ONLINE_NNCS1 "173.249.46.125"
-#define RBREW_DEFAULT_ONLINE_NNCS2 "13.140.129.165"
-#define RBREW_DEFAULT_ONLINE_REGISTER "https://splatoonline.duckdns.org/register"
+#define RBREW_DEFAULT_ONLINE_SERVER "92.4.210.35:60000"
+#define RBREW_DEFAULT_ONLINE_NNCS1 "92.4.210.35"
+#define RBREW_DEFAULT_ONLINE_NNCS2 "92.4.211.119"
+#define RBREW_DEFAULT_ONLINE_REGISTER "https://splatoonvr.duckdns.org/register"
 #endif
 inline constexpr std::string_view kPublicServer = RBREW_DEFAULT_ONLINE_SERVER;
 inline constexpr std::string_view kPublicHost = kPublicServer.substr(0, kPublicServer.rfind(':'));

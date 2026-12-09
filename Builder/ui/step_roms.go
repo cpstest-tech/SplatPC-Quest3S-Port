@@ -51,7 +51,7 @@ func (v *StepRomsView) initUI() {
 
 	// Base ROM section
 	v.baseDumpEntry = widget.NewEntry()
-	v.baseDumpEntry.SetPlaceHolder("Path to base Splatoon dump folder (containing code, content, meta)")
+	v.baseDumpEntry.SetPlaceHolder(v.wizard.tr("Path to base Splatoon dump folder (containing code, content, meta)"))
 	v.baseDumpEntry.OnChanged = func(val string) {
 		v.wizard.config.BaseDumpPath = val
 		v.validateBaseROM(val)
@@ -100,16 +100,16 @@ func (v *StepRomsView) initUI() {
 		}
 	}
 
-	v.outputBrowseBtn = widget.NewButtonWithIcon("Browse...", theme.FolderOpenIcon(), func() {
-		v.wizard.pickPath("Destination Output Folder", true, v.outputEntry.SetText)
+	v.outputBrowseBtn = widget.NewButtonWithIcon(v.wizard.tr("Browse..."), theme.FolderOpenIcon(), func() {
+		v.wizard.pickPath(v.wizard.tr("Destination Output Folder"), true, v.outputEntry.SetText)
 	})
 
-	outputCard := widget.NewCard("3. Destination Output Folder", "Directory where the ready-to-play Splatoon PC port will be installed",
+	outputCard := widget.NewCard(v.wizard.tr("3. Destination Output Folder"), v.wizard.tr("Directory where the ready-to-play Splatoon PC port will be installed"),
 		container.NewBorder(nil, nil, nil, v.outputBrowseBtn, v.outputEntry),
 	)
 
 	v.prevBtn = widget.NewButtonWithIcon(v.wizard.tr("back"), theme.NavigateBackIcon(), func() {
-		v.wizard.GoToStep(StepWelcome)
+		v.wizard.GoToStep(StepSource)
 	})
 
 	v.nextBtn = widget.NewButtonWithIcon(v.wizard.tr("continue"), theme.NavigateNextIcon(), func() {
@@ -206,11 +206,11 @@ func (v *StepRomsView) refreshLayers() {
 			idx := i
 			l := layer
 
-			badge := "[Mod]"
+			badge := v.wizard.tr("[Mod]")
 			if l.IsV288 {
-				badge = "⭐ [v288 Update (Active RPX)]"
+				badge = v.wizard.tr("⭐ [v288 Update (Active RPX)]")
 			} else if l.HasRPX {
-				badge = "⚠️ [Mod - RPX Ignored]"
+				badge = v.wizard.tr("⚠️ [Mod - RPX Ignored]")
 			}
 
 			lbl := widget.NewLabelWithStyle(fmt.Sprintf("#%d %s %s", idx+1, badge, l.Name), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})

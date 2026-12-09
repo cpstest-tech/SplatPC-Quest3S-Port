@@ -23,6 +23,7 @@ type StepID int
 const (
 	StepWelcome     StepID = -2
 	StepPrereq      StepID = -1
+	StepSource      StepID = 0
 	StepRoms        StepID = 1
 	StepSettings    StepID = 2
 	StepBuildConfig StepID = 3
@@ -50,6 +51,7 @@ type Wizard struct {
 	stepperBar    *fyne.Container
 	stepContent   *fyne.Container
 	languageMenu  *widget.Select
+	installed     *installedQuest
 	updateLink    *widget.Hyperlink
 
 	prereqView      *StepPrereqView
@@ -79,8 +81,8 @@ func NewWizard(a fyne.App, w fyne.Window, repoRoot string, isStandalone bool) *W
 		messages: readLanguage(language),
 	}
 
-	build, installed := findInstalledBuild(a.Preferences(), wiz.config.OutputDir)
-	if installed {
+	build, prepared := findPreparedBuild(a.Preferences(), wiz.config.OutputDir)
+	if prepared {
 		wiz.config.OutputDir = build.dir
 	}
 
@@ -109,7 +111,14 @@ func NewWizard(a fyne.App, w fyne.Window, repoRoot string, isStandalone bool) *W
 		if !engine.HasBundledRecompiler(repoRoot) {
 			report = prereq.RunChecks()
 		}
-		fyne.Do(func() { wiz.start(report, build, installed) })
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		device, err := engine.CheckQuestConnection(ctx, func(string, ...interface{}) {})
+		installed := false
+		if err == nil {
+			installed, _ = device.HasInstalledGame(ctx)
+		}
+		fyne.Do(func() { wiz.start(report, device, build, installed) })
 		if link := engine.CheckBuilderUpdate(context.Background()); link != nil {
 			fyne.Do(func() {
 				wiz.updateLink.SetURL(link)
@@ -122,13 +131,21 @@ func NewWizard(a fyne.App, w fyne.Window, repoRoot string, isStandalone bool) *W
 
 // start opens the first step once the system check is done: the prerequisites
 // if something is missing, otherwise the ROMs, or the installed game.
-func (w *Wizard) start(report prereq.CheckReport, build installedBuild, installed bool) {
+func (w *Wizard) start(report prereq.CheckReport, device engine.QuestDevice, build preparedBuild, installed bool) {
 	w.report = &report
 	w.prereqView.ShowReport(report)
-	if installed && w.currentStep == StepWelcome {
-		w.doneView.SetInstalled(build)
-		w.GoToStep(StepDone)
+	if installed {
+		w.installed = &installedQuest{device: device, build: build}
+		if w.currentStep == StepWelcome {
+			w.GoToStep(StepWelcome)
+		}
 	}
+}
+
+// installedQuest is the headset found with the game already on it.
+type installedQuest struct {
+	device engine.QuestDevice
+	build  preparedBuild
 }
 
 func (w *Wizard) initViews() {
@@ -214,6 +231,8 @@ func (w *Wizard) GoToStep(step StepID) {
 		w.stepContent.Add(w.welcome())
 	case StepPrereq:
 		w.stepContent.Add(w.prereqView.Container())
+	case StepSource:
+		w.stepContent.Add(w.installSource())
 	case StepRoms:
 		w.stepContent.Add(w.romsView.Container())
 		w.window.SetOnDropped(func(_ fyne.Position, files []fyne.URI) {
@@ -233,17 +252,21 @@ func (w *Wizard) GoToStep(step StepID) {
 	w.stepContent.Refresh()
 }
 
+func (w *Wizard) hasV288() bool {
+	return w.config.QuestBundlePath != "" || roms.HasV288(w.config.BaseDumpPath, w.overlays, w.config.OutputDir)
+}
+
 func (w *Wizard) StartBuild() {
 	if w.building {
 		return
 	}
-	if w.config.BaseDumpPath == "" {
-		dialog.ShowError(fmt.Errorf("please specify the base ROM in Step 1"), w.window)
+	if w.config.BaseDumpPath == "" && w.config.QuestBundlePath == "" {
+		dialog.ShowError(fmt.Errorf(w.tr("please specify the base ROM in Step 1")), w.window)
 		w.GoToStep(StepRoms)
 		return
 	}
-	if w.config.EnableOnline && !roms.HasV288(w.config.BaseDumpPath, w.overlays, w.config.OutputDir) {
-		dialog.ShowError(fmt.Errorf("online multiplayer requires the latest game version (v288). Please add the v288 update in Step 1 or disable Online in Step 2"), w.window)
+	if w.config.EnableOnline && !w.hasV288() {
+		dialog.ShowError(fmt.Errorf(w.tr("online multiplayer requires the latest game version (v288). Please add the v288 update in Step 1 or disable Online in Step 2")), w.window)
 		w.GoToStep(StepSettings)
 		return
 	}
@@ -273,7 +296,7 @@ func (w *Wizard) StartBuild() {
 						w.doneView.SetSuccess(elapsed)
 						w.GoToStep(StepDone)
 					} else if ctx.Err() == context.Canceled {
-						dialog.ShowInformation("Cancelled", "Build was cancelled by the user.", w.window)
+						dialog.ShowInformation(w.tr("Cancelled"), w.tr("Build was cancelled by the user."), w.window)
 						w.GoToStep(StepBuildConfig)
 					} else {
 						w.buildingView.SetFailed(err)
@@ -286,8 +309,8 @@ func (w *Wizard) StartBuild() {
 }
 
 func (w *Wizard) showBuildFailed(err error) {
-	message := wrappedLabel(fmt.Sprintf("Build failed: %v\n\nYou can inspect the build log and click Retry Build or Back to Config.", err))
-	d := dialog.NewCustomConfirm("Build failed", w.tr("report"), "Close", message, func(copyReport bool) {
+	message := wrappedLabel(fmt.Sprintf(w.tr("Build failed: %v\n\nYou can inspect the build log and click Retry Build or Back to Config."), err))
+	d := dialog.NewCustomConfirm(w.tr("Build failed"), w.tr("report"), "Close", message, func(copyReport bool) {
 		if copyReport {
 			if log, readErr := os.ReadFile(filepath.Join(w.repoRoot, "build", "build.log")); readErr == nil {
 				w.window.Clipboard().SetContent(err.Error() + "\n\n" + string(log))
