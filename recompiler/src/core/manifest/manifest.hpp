@@ -89,6 +89,7 @@ bool seal_file(const std::string& path, std::string* error);
 
 // SHA-256 of a file, lowercase hex. Empty string on read failure.
 std::string file_sha256(const std::string& path, std::string* error);
+std::string text_sha256(std::string_view text);
 
 // Verifies that an RPX file matches this manifest's [identity] section.
 // Checks size always; checks SHA-256 when the field is present.

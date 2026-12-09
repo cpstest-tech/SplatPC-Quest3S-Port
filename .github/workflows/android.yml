@@ -66,7 +66,7 @@ jobs:
           path: build/quest/splatpc-quest-phase0.apk
           if-no-files-found: error
 
-      - name: Link split gameplay build with an authored PowerPC fixture
+      - name: Link the distributable runtime with an authored PowerPC fixture
         run: |
           cmake=$ANDROID_SDK_ROOT/cmake/3.22.1/bin/cmake
           ndk=$ANDROID_SDK_ROOT/ndk/28.2.13676358
@@ -84,16 +84,20 @@ jobs:
             "-DCMAKE_PREFIX_PATH=$deps/target;$deps/sdl2-vulkan;$deps/glslang-vulkan" \
             "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$PWD/build/quest/source/imgui" \
             -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON -DRBREW_BUILD_GAME=ON -DRBREW_BUILD_TESTS=OFF \
-            -DRBREW_GAME_REVISION=288 -DRBREW_QUEST_SPLIT_BENCHMARK=ON "-DGAMBIT_GENERATED_DIR=$fixture" \
+            -DRBREW_GAME_REVISION=288 -DRBREW_QUEST_RUNTIME=ON "-DGAMBIT_GENERATED_DIR=$fixture" \
+            "-DRBREW_MANIFEST=$PWD/Manifest/Gambit_v288.manifest" \
             -DRBREW_DIAGNOSTIC_RUNTIME=OFF "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include"
           "$cmake" --build build/quest/runtime-release --parallel 4 --target Gambit
 
           readelf=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
-          "$readelf" --dynamic build/quest/runtime-release/libSplatoon.so > build/quest/game.dynamic
-          "$readelf" --dyn-syms build/quest/runtime-release/libSplatoon.so > build/quest/game.symbols
-          "$readelf" --dyn-syms build/quest/runtime-release/libsplatpc_bench_runtime.so > build/quest/runtime.symbols
-          grep -F 'Shared library: [libsplatpc_bench_runtime.so]' build/quest/game.dynamic
-          grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +SDL_main$' build/quest/game.symbols
+          "$readelf" --dynamic build/quest/runtime-release/libGambit.so > build/quest/game.dynamic
+          "$readelf" --dyn-syms build/quest/runtime-release/libGambit.so > build/quest/game.symbols
+          "$readelf" --dyn-syms build/quest/runtime-release/libsplatpc_runtime.so > build/quest/runtime.symbols
+          grep -F 'Shared library: [libsplatpc_runtime.so]' build/quest/game.dynamic
+          grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +rbrew_game_info$' build/quest/game.symbols
           grep -E 'UND +rbrew_register_func$' build/quest/game.symbols
           grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +rbrew_register_func$' build/quest/runtime.symbols
+          grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +SDL_main$' build/quest/runtime.symbols
           grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +Java_org_libsdl_app_SDLActivity_nativeRunMain$' build/quest/runtime.symbols
+          actual=$(build/quest/host-recompiler/bin/rebrewu fingerprint --manifest Manifest/Gambit_v288.manifest 2>&1 | awk 'END {print $NF}')
+          test "$actual" = "$(jq -er .codegen_id build/quest/runtime-release/quest-compat.json)"

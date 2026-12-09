@@ -767,10 +767,49 @@ int main(int argc, char** argv) {
 #include <android/log.h>
 #include <filesystem>
 
+#ifdef RBREW_QUEST_RUNTIME
+#include "android/launcher/quest_contract.h"
+#include <dlfcn.h>
+#include <string_view>
+
+namespace {
+bool load_quest_game(const std::filesystem::path& path) {
+    void* library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        __android_log_print(ANDROID_LOG_ERROR, "SplatPC", "Cannot load game library: %s", dlerror());
+        return false;
+    }
+
+    using GameInfo = const RbrewQuestGameInfo* (*)();
+    const auto describe = reinterpret_cast<GameInfo>(dlsym(library, "rbrew_game_info"));
+    const auto* info = describe ? describe() : nullptr;
+    if (!info || info->size != sizeof(RbrewQuestGameInfo) || info->revision != kRbrewQuestRevision ||
+        info->region != kRbrewQuestRegion ||
+        std::string_view(info->abi, sizeof(info->abi) - 1) != RBREW_QUEST_ABI ||
+        std::string_view(info->codegen_id, sizeof(info->codegen_id) - 1) != RBREW_QUEST_CODEGEN ||
+        !info->register_game || !info->initialize_data || !info->entry) {
+        __android_log_write(ANDROID_LOG_ERROR, "SplatPC", "Game library incompatible. Rebuild with SplatPC Builder.");
+        dlclose(library);
+        return false;
+    }
+
+    Gambit_game_register = info->register_game;
+    Gambit_data_init = info->initialize_data;
+    rebrewu_generated::Gambit_entry_point = info->entry;
+    return true;
+}
+} // namespace
+#endif
+
 extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
     const char* intl = SDL_AndroidGetInternalStoragePath();
+#ifdef RBREW_QUEST_RUNTIME
+    const bool external_requested = true;
+    if (!intl || !*intl || !load_quest_game(std::filesystem::path(intl) / "game" / "libGambit.so")) return 1;
+#else
     const char* external = std::getenv("RBREW_ANDROID_EXTERNAL_ROOT");
     const bool external_requested = external && strcmp(external, "1") == 0;
+#endif
     const char* base = (!external_requested && intl && *intl) ? intl : SDL_AndroidGetExternalStoragePath();
     if (external_requested && (!base || !*base)) {
         __android_log_write(ANDROID_LOG_ERROR, "SplatPC", "Requested external game root is unavailable");
@@ -805,7 +844,7 @@ extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
 }
 #endif
 
-#ifdef RBREW_DISTRIBUTABLE_RUNTIME
+#if defined(RBREW_DISTRIBUTABLE_RUNTIME) && !defined(__ANDROID__)
 // Only boot crosses this boundary. Guest dispatch keeps the existing direct
 // function pointers, CPUState layout and exception ABI (clang-cl/MSVC x64).
 extern "C" __declspec(dllexport) unsigned rbrew_runtime_abi() {

@@ -261,6 +261,23 @@ int main(int argc, char** argv) {
     auto opts = cli::parse(argc, argv);
     if (!opts) return EXIT_FAILURE;
 
+    if (opts->command == cli::Command::Version) {
+        cli::print_version();
+        return EXIT_SUCCESS;
+    }
+    if (opts->command == cli::Command::Fingerprint) {
+        std::ifstream file(opts->manifest_path, std::ios::binary);
+        if (!file) {
+            RBREW_LOG_ERROR(nullptr, "fingerprint requires a readable --manifest\n");
+            return EXIT_FAILURE;
+        }
+        std::string source(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+        for (size_t pos = source.find("\r\n"); pos != std::string::npos; pos = source.find("\r\n", pos))
+            source.erase(pos, 1);
+        const auto fingerprint = manifest::text_sha256(RBREW_CODEGEN_SOURCE_ID ":" + manifest::text_sha256(source));
+        RBREW_LOG_INFO(nullptr, "%s\n", fingerprint.c_str());
+        return EXIT_SUCCESS;
+    }
     if (opts->command == cli::Command::Manifest) return run_manifest_command(*opts, argv[0]);
 
     diagnostics::DiagEngine diag(opts->verbose);

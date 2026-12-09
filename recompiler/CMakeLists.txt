@@ -108,6 +108,9 @@ target_link_libraries(rebrewu_config
 # rebrewu CLI executable
 file(GLOB_RECURSE REBREWU_CLI_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/cli/*.cpp")
 add_executable(rebrewu ${REBREWU_CLI_SRCS})
+include(cmake/QuestFingerprints.cmake)
+rbrew_codegen_source_id("${CMAKE_CURRENT_SOURCE_DIR}" RBREW_CODEGEN_SOURCE_ID)
+target_compile_definitions(rebrewu PRIVATE RBREW_CODEGEN_SOURCE_ID="${RBREW_CODEGEN_SOURCE_ID}")
 target_include_directories(rebrewu
     PRIVATE
         ${CMAKE_SOURCE_DIR}/src

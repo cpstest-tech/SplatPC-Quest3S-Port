@@ -17,6 +17,7 @@ enum class Command {
     Audit,        // reusable read-only discovery/CFG inventory
     Analyze,      // run analysis only (no codegen)
     Manifest,     // verify / seal / emit / show a manifest
+    Fingerprint,  // codegen identity for a selected manifest
     Help,
     Version
 };

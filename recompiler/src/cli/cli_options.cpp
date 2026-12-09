@@ -14,6 +14,7 @@ void print_usage(const char* prog) {
            "  recompile   Recompile an RPX to C++ (default)\n"
            "  audit       Write read-only discovery/CFG/semantics JSON inventory\n"
            "  manifest    list|verify|seal|emit|show [file]  Per-image guest data\n"
+           "  fingerprint --manifest <file>  Print the codegen identity\n"
            "  inspect     Inspect binary structure\n"
            "  symbols     List symbols\n"
            "  sections    List sections\n"
@@ -80,6 +81,9 @@ std::optional<CliOptions> parse(int argc, char** argv) {
     } else if (cmd == "audit") {
         opts.command = Command::Audit;
         ++i;
+    } else if (cmd == "fingerprint") {
+        opts.command = Command::Fingerprint;
+        ++i;
     } else if (cmd == "manifest") {
         opts.command = Command::Manifest;
         ++i;
@@ -99,8 +103,8 @@ std::optional<CliOptions> parse(int argc, char** argv) {
         print_usage(argv[0]);
         return {};
     } else if (cmd == "version") {
-        print_version();
-        return {};
+        opts.command = Command::Version;
+        ++i;
     }
     // else treat first arg as RPX path with default Recompile command
 

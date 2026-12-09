@@ -582,6 +582,12 @@ bool seal_file(const std::string& path, std::string* error) {
     return static_cast<bool>(file);
 }
 
+std::string text_sha256(std::string_view text) {
+    Sha256 sha;
+    sha.update(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    return to_hex(sha.finish());
+}
+
 std::string file_sha256(const std::string& path, std::string* error) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
