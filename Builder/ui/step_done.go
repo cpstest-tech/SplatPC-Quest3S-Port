@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -27,6 +28,8 @@ type StepDoneView struct {
 	cleanupLabel *widget.Label
 	cleanDepsBtn *widget.Button
 	cleanAllBtn  *widget.Button
+	backupBtn    *widget.Button
+	restoreBtn   *widget.Button
 }
 
 func NewStepDoneView(w *Wizard) *StepDoneView {
@@ -59,8 +62,23 @@ func (v *StepDoneView) initUI() {
 			dialog.ShowError(err, v.wizard.window)
 		}
 	})
-	settingsBtn := widget.NewButtonWithIcon("Back to Settings / Recompile", theme.SettingsIcon(), func() {
-		v.wizard.GoToStep(StepSettings)
+	settingsBtn := widget.NewButtonWithIcon(v.wizard.tr("update_quest"), theme.ViewRefreshIcon(), func() {
+		v.wizard.GoToStep(StepRoms)
+	})
+	settingsBtn.Importance = widget.HighImportance
+	v.backupBtn = widget.NewButton(v.wizard.tr("backup"), func() {
+		v.runSaveTask("")
+	})
+	v.restoreBtn = widget.NewButton(v.wizard.tr("restore"), func() {
+		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
+			if err == nil && uri != nil {
+				dialog.ShowConfirm(v.wizard.tr("restore"), v.wizard.tr("restore_confirm"), func(confirm bool) {
+					if confirm {
+						v.runSaveTask(uri.Path())
+					}
+				}, v.wizard.window)
+			}
+		}, v.wizard.window)
 	})
 
 	v.summary = container.New(layout.NewFormLayout())
@@ -89,9 +107,37 @@ func (v *StepDoneView) initUI() {
 
 	content := container.NewVBox(
 		widget.NewCard("Summary", "", v.summary),
+		container.NewHBox(v.backupBtn, v.restoreBtn),
 		v.cleanupCard,
 	)
 	v.container = container.NewBorder(header, bottomBar, nil, nil, container.NewVScroll(container.NewPadded(content)))
+}
+
+func (v *StepDoneView) runSaveTask(backup string) {
+	v.backupBtn.Disable()
+	v.restoreBtn.Disable()
+	folder := v.wizard.config.OutputDir
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		var message string
+		var err error
+		if backup == "" {
+			message, err = engine.BackupQuestSaves(ctx, folder)
+		} else {
+			err = engine.RestoreQuestSaves(ctx, folder, backup)
+			message = v.wizard.tr("restore_done")
+		}
+		fyne.Do(func() {
+			v.backupBtn.Enable()
+			v.restoreBtn.Enable()
+			if err != nil {
+				dialog.ShowError(err, v.wizard.window)
+			} else {
+				dialog.ShowInformation(v.wizard.tr("backup"), message, v.wizard.window)
+			}
+		})
+	}()
 }
 
 func languageName(id int) string {
@@ -105,7 +151,7 @@ func languageName(id int) string {
 
 // SetSuccess shows the build that just finished.
 func (v *StepDoneView) SetSuccess(elapsed time.Duration) {
-	v.show("Quest files ready", "The game code is recompiled and the game files are ready for the headset.",
+	v.show(v.wizard.tr("installed"), v.wizard.tr("installed_help"),
 		[2]string{"Build time", elapsed.Round(time.Second).String()})
 }
 

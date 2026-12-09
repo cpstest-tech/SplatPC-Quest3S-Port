@@ -34,6 +34,7 @@ public final class SplatoonActivity extends SDLActivity {
     @Override
     protected String[] getArguments() {
         nativeSetenv("RBREW_XR", "1");
+        nativeSetenv("RBREW_QUEST_RUNNING_VERSION", runtime.version);
         if (runtime.health != null) nativeSetenv("RBREW_QUEST_HEALTH_FILE", runtime.health.getAbsolutePath());
         return new String[] {game.sha256};
     }

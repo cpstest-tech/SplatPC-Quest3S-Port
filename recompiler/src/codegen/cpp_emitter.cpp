@@ -6,6 +6,7 @@
 #include <cassert>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace rebrewu::codegen {
 
@@ -142,16 +143,11 @@ bool CppEmitter::emit(const std::filesystem::path& outdir) {
     // --- data file ---
     if (m_cfg.emit_data_sections && !m_ir.data_sections.empty()) {
         auto path = outdir / (m_ir.name + "_data.cpp");
-        std::ofstream f(path);
-        if (!f) {
-            m_last_error = "Cannot open " + path.string();
-            return false;
-        }
+        std::ostringstream f;
         emit_file_prologue(f);
         f << "#include \"" << hdr << "\"\n\n";
         emit_data(f);
-        f.flush();
-        if (!f) {
+        if (!write_text_if_changed(path, std::move(f).str())) {
             m_last_error = "Cannot write " + path.string();
             return false;
         }

@@ -86,6 +86,8 @@ server.json
 !/scripts/build-android-game-apk.sh
 !/scripts/build-quest-phase0-apk.sh
 !/scripts/build-quest-launcher.sh
+!/scripts/build-macos-builder.sh
+/SplatPC-Builder-macOS.dmg
 !/scripts/test-android-probe-apk.sh
 !/scripts/test-quest-phase0-apk.sh
 !/scripts/test-android-runtime.sh

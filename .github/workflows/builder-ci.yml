@@ -77,6 +77,19 @@ jobs:
           cd Builder
           go test -v ./...
 
+      - name: Capture the installer welcome screen
+        env:
+          SPLATPC_UI_CAPTURE_DIR: ${{ github.workspace }}/build/installer-preview
+        working-directory: Builder
+        run: go test ./ui -run '^TestQuestWelcomePreview$' -v
+
+      - name: Upload the installer preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: splatpc-installer-preview
+          path: build/installer-preview/splatpc-builder.png
+          if-no-files-found: error
+
       - name: Build SplatPC-Builder Executable and AppImage
         run: |
           cd Builder
@@ -240,3 +253,26 @@ jobs:
           name: splatpc-builder-windows-ci
           path: SplatPC-Builder.exe
           retention-days: 1
+
+  build-and-test-macos:
+    name: Build & Test macOS Builder
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache-dependency-path: Builder/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify the Builder and package the universal app
+        run: |
+          command -v ninja || brew install ninja
+          (cd Builder && go test ./...)
+          scripts/build-macos-builder.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: splatpc-builder-macos
+          path: SplatPC-Builder-macOS.dmg
+          if-no-files-found: error

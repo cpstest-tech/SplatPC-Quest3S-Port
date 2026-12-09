@@ -2,6 +2,7 @@ package engine
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +25,8 @@ import (
 const questPackage = "org.rebrewu.splatoon"
 const questRoot = "/sdcard/Android/data/" + questPackage + "/files"
 const questStaging = questRoot + "/.install"
+
+var versionCodePattern = regexp.MustCompile(`(?m)^\s*versionCode=([0-9]+)\b`)
 
 type QuestDevice struct {
 	ADB    string
@@ -108,6 +113,10 @@ func (d QuestDevice) push(ctx context.Context, source, destination string) error
 
 func installQuest(ctx context.Context, device QuestDevice, apk string, cfg settings.Configuration,
 	progress func(done, total int), log logFunc) error {
+	version, err := questAPKVersion(apk)
+	if err != nil {
+		return fmt.Errorf("reading the Quest launcher: %w", err)
+	}
 	if err := device.shell(ctx, "am force-stop "+questPackage); err != nil {
 		return err
 	}
@@ -116,7 +125,17 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 		return fmt.Errorf("backing up Quest saves: %w", err)
 	}
 
-	result, err := device.run(ctx, "install", "-r", apk)
+	var result []byte
+	installed, err := installedQuestVersion(ctx, device)
+	if err != nil {
+		return err
+	}
+	if installed > version {
+		return fmt.Errorf("the installed Quest launcher is newer. Download the matching SplatPC Builder")
+	}
+	if installed != version {
+		result, err = device.run(ctx, "install", "-r", apk)
+	}
 	if err != nil {
 		if !strings.Contains(string(result), "INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
 			return fmt.Errorf("installing the Quest launcher: %s", result)
@@ -176,6 +195,44 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 		return fmt.Errorf("invalid local Quest game descriptor")
 	}
 	return waitQuestImport(ctx, device, game.Digest)
+}
+
+func installedQuestVersion(ctx context.Context, device QuestDevice) (int, error) {
+	data, err := device.run(ctx, "shell", "dumpsys package "+questPackage)
+	if err != nil {
+		return 0, fmt.Errorf("checking the installed launcher: %s", data)
+	}
+	if !strings.Contains(string(data), ".HubActivity") {
+		return 0, nil
+	}
+	match := versionCodePattern.FindSubmatch(data)
+	if len(match) != 2 {
+		return 0, fmt.Errorf("could not identify the installed Quest launcher version")
+	}
+	return strconv.Atoi(string(match[1]))
+}
+
+func questAPKVersion(apk string) (int, error) {
+	reader, err := zip.OpenReader(apk)
+	if err != nil {
+		return 0, err
+	}
+	defer reader.Close()
+	config, err := reader.Open("assets/launcher.json")
+	if err != nil {
+		return 0, err
+	}
+	defer config.Close()
+	var info struct {
+		VersionCode int `json:"version_code"`
+	}
+	if err := json.NewDecoder(io.LimitReader(config, 65536)).Decode(&info); err != nil {
+		return 0, err
+	}
+	if info.VersionCode < 1 {
+		return 0, fmt.Errorf("invalid launcher version code")
+	}
+	return info.VersionCode, nil
 }
 
 func waitQuestImport(ctx context.Context, device QuestDevice, hash string) error {
@@ -238,6 +295,67 @@ func backupQuest(ctx context.Context, device QuestDevice, folder string, log log
 		}
 	}
 	return dir, nil
+}
+
+func BackupQuestSaves(ctx context.Context, folder string) (string, error) {
+	ignore := func(string, ...interface{}) {}
+	device, err := CheckQuestConnection(ctx, ignore)
+	if err != nil {
+		return "", err
+	}
+	if err := device.shell(ctx, "am force-stop "+questPackage); err != nil {
+		return "", err
+	}
+	return backupQuest(ctx, device, folder, ignore)
+}
+
+func RestoreQuestSaves(ctx context.Context, folder, backup string) error {
+	device, err := CheckQuestConnection(ctx, func(string, ...interface{}) {})
+	if err != nil {
+		return err
+	}
+	if err := device.shell(ctx, "am force-stop "+questPackage); err != nil {
+		return err
+	}
+	if _, err := backupQuest(ctx, device, folder, func(string, ...interface{}) {}); err != nil {
+		return fmt.Errorf("backing up current saves before restoring: %w", err)
+	}
+	restored := 0
+	for _, name := range questSaveNames {
+		root := filepath.Join(backup, name)
+		if _, err := os.Stat(root); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			if !entry.Type().IsRegular() {
+				return fmt.Errorf("invalid Quest backup file %s", file)
+			}
+			rel, err := filepath.Rel(backup, file)
+			if err != nil {
+				return err
+			}
+			if err := device.push(ctx, file, questRoot+"/"+filepath.ToSlash(rel)); err != nil {
+				return err
+			}
+			restored++
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if restored == 0 {
+		return fmt.Errorf("the selected folder has no Quest saves or settings")
+	}
+	return nil
 }
 
 func backupDevelopmentQuest(ctx context.Context, device QuestDevice, dir string) error {

@@ -56,7 +56,7 @@ func NewStepBuildingView(w *Wizard) *StepBuildingView {
 }
 
 func (v *StepBuildingView) initUI() {
-	v.stepTitle = widget.NewLabelWithStyle("Step 5: Compiling Splatoon...", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	v.stepTitle = widget.NewLabelWithStyle(v.wizard.tr("installing"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	v.stepDesc = widget.NewLabel("Initializing compilation processes...")
 
 	v.progressBar = widget.NewProgressBar()

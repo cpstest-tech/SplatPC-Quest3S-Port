@@ -1,6 +1,7 @@
 # Piano: distribuzione Quest (installer PC + aggiornamenti nel visore)
 
-Stato: approvato come direzione, da implementare. Leggi anche `AGENTS.md` e la regola globale
+Stato: implementazione in verifica su CI. La validazione su Quest 3S e l’attivazione
+della firma di progetto restano necessarie per la release. Leggi anche `AGENTS.md` e la regola globale
 "niente compilazione in locale": ogni verifica di build/test passa da GitHub Actions
 (`gh run view --log-failed`); le prove sul visore le fa l'utente.
 

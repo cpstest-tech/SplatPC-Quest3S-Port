@@ -8,6 +8,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,10 +32,12 @@ final class RuntimeUpdates {
     static final class Choice {
         final File library;
         final File health;
+        final String version;
 
-        Choice(File library, File health) {
+        Choice(File library, File health, String version) {
             this.library = library;
             this.health = health;
+            this.version = version;
         }
     }
 
@@ -105,8 +110,15 @@ final class RuntimeUpdates {
 
     String statusCode() {
         try (InputStream input = java.nio.file.Files.newInputStream(status().toPath())) {
-            return LauncherFiles.read(input, 128).trim();
-        } catch (IOException e) {
+            String code = LauncherFiles.read(input, 128).trim();
+            if (UPDATE_READY.equals(code)) {
+                JSONObject candidate = readState().optJSONObject("candidate");
+                if (candidate != null && new File(location(candidate.optInt("version_code")), "healthy").isFile()) {
+                    return "";
+                }
+            }
+            return code;
+        } catch (IOException | JSONException e) {
             return "";
         }
     }
@@ -119,7 +131,7 @@ final class RuntimeUpdates {
         if (!packaged.optString("abi").equals(game.abi) || !packaged.optString("codegen_id").equals(game.codegen)) {
             return null;
         }
-        return new Choice(new File(context.getApplicationInfo().nativeLibraryDir, LIBRARY), null);
+        return new Choice(new File(context.getApplicationInfo().nativeLibraryDir, LIBRARY), null, version());
     }
 
     private Choice verified(Release release, InstalledGame game, int launcher) throws IOException {
@@ -127,13 +139,19 @@ final class RuntimeUpdates {
         File dir = location(release.versionCode);
         File library = new File(dir, LIBRARY);
         if (!library.isFile() || !release.hash.equals(LauncherFiles.digest(library))) return null;
-        return new Choice(library, new File(dir, "healthy"));
+        return new Choice(library, new File(dir, "healthy"), release.record.optString("version"));
+    }
+
+    private FileChannel lockSelection() throws IOException {
+        if (!root.mkdirs() && !root.isDirectory()) throw new IOException("Cannot create the runtime directory");
+        return FileChannel.open(new File(root, "selection.lock").toPath(),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
     }
 
     Choice choose(InstalledGame game) {
         final int launcher = packaged.optInt("version_code");
         final String key = packaged.optString("update_key");
-        try {
+        try (FileChannel channel = lockSelection(); FileLock lock = channel.lock()) {
             JSONObject state = readState();
             JSONObject active = state.optJSONObject("candidate");
             if (active == null || key.isEmpty()) return packagedRuntime(game);
@@ -197,16 +215,18 @@ final class RuntimeUpdates {
         }
         // The game process can finish a launch attempt while the network transfer runs.
         // Publish the completed download alongside the latest selection data.
-        state = readState();
-        candidate = state.optJSONObject("candidate");
-        if (candidate != null && location(candidate.optInt("version_code")).isDirectory()
-                && new File(location(candidate.optInt("version_code")), "healthy").isFile()) {
-            state.put("previous", candidate);
+        try (FileChannel channel = lockSelection(); FileLock lock = channel.lock()) {
+            state = readState();
+            candidate = state.optJSONObject("candidate");
+            if (candidate != null && candidate.optInt("version_code") >= release.versionCode) return;
+            if (candidate != null && new File(location(candidate.optInt("version_code")), "healthy").isFile()) {
+                state.put("previous", candidate);
+            }
+            state.put("candidate", release.record);
+            state.put("attempts", 0);
+            LauncherFiles.write(state(), state.toString());
+            LauncherFiles.write(status(), UPDATE_READY);
         }
-        state.put("candidate", release.record);
-        state.put("attempts", 0);
-        LauncherFiles.write(state(), state.toString());
-        LauncherFiles.write(status(), UPDATE_READY);
     }
 
     private static HttpURLConnection open(String value) throws IOException {

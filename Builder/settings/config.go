@@ -29,6 +29,13 @@ var SupportedLanguages = []LanguageOption{
 	{ID: 11, Code: "ZH-TW", Name: "Traditional Chinese (繁體中文)"},
 }
 
+func QuestLanguages() []LanguageOption {
+	return []LanguageOption{
+		SupportedLanguages[1], SupportedLanguages[2], SupportedLanguages[3], SupportedLanguages[4],
+		SupportedLanguages[5], SupportedLanguages[8], SupportedLanguages[9], SupportedLanguages[10],
+	}
+}
+
 type Configuration struct {
 	// Step 1: Paths
 	BaseDumpPath string

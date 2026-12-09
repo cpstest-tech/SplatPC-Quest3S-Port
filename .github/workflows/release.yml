@@ -52,6 +52,7 @@ jobs:
             wget \
             curl \
             file
+          sudo apt-get install -y --no-install-recommends ninja-build zlib1g-dev
 
       - name: Install appimagetool
         run: |
@@ -176,9 +177,88 @@ jobs:
           path: SplatPC-Builder-Windows-x64.zip
           retention-days: 1
 
+  build-macos:
+    name: Build universal macOS Builder
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache-dependency-path: Builder/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and package the macOS app
+        env:
+          BUILDER_RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
+        run: |
+          command -v ninja || brew install ninja
+          python3 scripts/integrity.py --make "$BUILDER_RELEASE_TAG"
+          scripts/build-macos-builder.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: splatpc-builder-macos
+          path: SplatPC-Builder-macOS.dmg
+          if-no-files-found: error
+
+  build-quest:
+    name: Build signed Quest distribution
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build unzip zip
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" 'ndk;28.2.13676358' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+      - name: Build and sign the Quest launcher and runtime feed
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          QUEST_APK_KEYSTORE_B64: ${{ secrets.QUEST_APK_KEYSTORE_B64 }}
+          QUEST_APK_KEYSTORE_PASSWORD: ${{ secrets.QUEST_APK_KEYSTORE_PASSWORD }}
+          QUEST_APK_KEY_PASSWORD: ${{ secrets.QUEST_APK_KEY_PASSWORD }}
+          QUEST_APK_KEY_ALIAS: ${{ secrets.QUEST_APK_KEY_ALIAS }}
+          QUEST_UPDATE_KEY_PEM: ${{ secrets.QUEST_UPDATE_KEY_PEM }}
+          QUEST_MIN_LAUNCHER_CODE: ${{ vars.QUEST_MIN_LAUNCHER_CODE || '1' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$QUEST_APK_KEYSTORE_B64" || -z "$QUEST_UPDATE_KEY_PEM" ]]; then
+            echo "::error::Configure the project APK signing keystore and Ed25519 key in GitHub Secrets."
+            exit 1
+          fi
+          keys=$(mktemp -d)
+          trap 'rm -rf -- "$keys"' EXIT
+          umask 077
+          printf '%s' "$QUEST_APK_KEYSTORE_B64" | base64 --decode > "$keys/launcher.jks"
+          printf '%s\n' "$QUEST_UPDATE_KEY_PEM" > "$keys/runtime.pem"
+          export QUEST_APK_KEYSTORE="$keys/launcher.jks"
+          export QUEST_UPDATE_KEY_DER=$(openssl pkey -in "$keys/runtime.pem" -pubout -outform DER | base64 -w0)
+          export QUEST_UPDATE_URL="$SERVER_URL/$REPOSITORY/releases/latest/download/update.json"
+          export QUEST_VERSION="${RELEASE_TAG#v}"
+          JOBS=4 scripts/build-quest-launcher.sh build/quest
+          python3 scripts/quest-release.py build/quest/distribution --version "$QUEST_VERSION" --base-url "$SERVER_URL/$REPOSITORY/releases/download/$RELEASE_TAG" --min-launcher-code "$QUEST_MIN_LAUNCHER_CODE" --sign-key "$keys/runtime.pem"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: splatpc-quest-release
+          path: |
+            build/quest/distribution/SplatPC-Quest-Launcher.apk
+            build/quest/distribution/splatpc-runtime-android-*.zip
+            build/quest/distribution/splatpc-runtime-android-*.so
+            build/quest/distribution/update.json
+          if-no-files-found: error
+
   publish:
     name: Publish Builder Binaries to Release
-    needs: [build-linux, build-windows]
+    needs: [build-linux, build-windows, build-macos, build-quest]
     runs-on: ubuntu-latest
 
     steps:
@@ -214,6 +294,16 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: splatpc-builder-macos
+          path: release-assets
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: splatpc-quest-release
+          path: release-assets
+
       - name: Generate Integrity Manifest
         run: |
           python3 scripts/integrity.py --make "${{ steps.tag.outputs.tag }}"
@@ -222,7 +312,7 @@ jobs:
       - name: Generate Checksums
         run: |
           cd release-assets
-          sha256sum SplatPC-Builder-x86_64.AppImage SplatPC-Builder-Windows-x64.zip > SHA256SUMS.txt
+          sha256sum SplatPC-Builder-x86_64.AppImage SplatPC-Builder-Windows-x64.zip SplatPC-Builder-macOS.dmg SplatPC-Quest-Launcher.apk splatpc-runtime-android-* update.json > SHA256SUMS.txt
           cp SHA256SUMS.txt SHA256SUMS-BUILDER.txt
           cat SHA256SUMS.txt
 
@@ -240,6 +330,7 @@ jobs:
             |---|---|---|
             | Windows 10/11 (x64) | `SplatPC-Builder-Windows-x64.zip` | Unzip and run `SplatPC-Builder.exe` |
             | Linux (x64) | `SplatPC-Builder-x86_64.AppImage` | `chmod +x SplatPC-Builder-x86_64.AppImage && ./SplatPC-Builder-x86_64.AppImage` |
+            | macOS (Intel and Apple Silicon) | `SplatPC-Builder-macOS.dmg` | Open the disk image and move SplatPC Builder to Applications |
 
             The builder sets up its tools, checks your Splatoon dump (Europe, base game v16 + update 288) and prepares the game for the Meta Quest.
             No game files are included (you need your own dump of Splatoon).
@@ -247,6 +338,11 @@ jobs:
           files: |
             release-assets/SplatPC-Builder-x86_64.AppImage
             release-assets/SplatPC-Builder-Windows-x64.zip
+            release-assets/SplatPC-Builder-macOS.dmg
+            release-assets/SplatPC-Quest-Launcher.apk
+            release-assets/splatpc-runtime-android-*.zip
+            release-assets/splatpc-runtime-android-*.so
+            release-assets/update.json
             release-assets/SHA256SUMS.txt
             release-assets/SHA256SUMS-BUILDER.txt
             release-assets/integrity-manifest.txt

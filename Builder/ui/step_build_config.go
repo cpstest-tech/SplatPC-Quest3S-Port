@@ -1,128 +1,84 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"runtime"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"splatpc-builder/engine"
 )
 
 type StepBuildConfigView struct {
-	wizard *Wizard
-
-	container        *fyne.Container
-	jobsSlider       *widget.Slider
-	jobsLabel        *widget.Label
-	cleanCheck       *widget.Check
-	cleanupDepsCheck *widget.Check
-	systemInfo       *widget.Label
-
-	prevBtn  *widget.Button
-	buildBtn *widget.Button
+	wizard   *Wizard
+	view     fyne.CanvasObject
+	status   *widget.Label
+	check    *widget.Button
+	install  *widget.Button
+	checking bool
 }
 
 func NewStepBuildConfigView(w *Wizard) *StepBuildConfigView {
-	v := &StepBuildConfigView{
-		wizard: w,
+	v := &StepBuildConfigView{wizard: w}
+	v.status = wrappedLabel(w.tr("headset_help"))
+	v.check = widget.NewButtonWithIcon(w.tr("headset_check"), theme.ViewRefreshIcon(), v.checkConnection)
+	v.install = widget.NewButton(w.tr("install"), w.StartBuild)
+	v.install.Importance = widget.HighImportance
+	v.install.Disable()
+
+	jobs := widget.NewSlider(1, float64(runtime.NumCPU()))
+	jobs.SetValue(float64(w.config.ParallelJobs))
+	jobsValue := widget.NewLabel(fmt.Sprintf("Parallel build jobs · %d", w.config.ParallelJobs))
+	jobs.OnChanged = func(value float64) {
+		w.config.ParallelJobs = int(value)
+		jobsValue.SetText(fmt.Sprintf("Parallel build jobs · %d", w.config.ParallelJobs))
 	}
-	v.initUI()
+	migration := widget.NewCheck(w.tr("migration"), func(value bool) { w.config.AllowDevMigration = value })
+	migration.SetChecked(w.config.AllowDevMigration)
+	clean := widget.NewCheck("Clean rebuild", func(value bool) { w.config.CleanBuild = value })
+	clean.SetChecked(w.config.CleanBuild)
+	options := widget.NewAccordion(widget.NewAccordionItem(w.tr("advanced"), container.NewVBox(jobsValue, jobs, clean, migration)))
+
+	title := widget.NewLabelWithStyle(w.tr("headset"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	header := container.NewVBox(title, wrappedLabel(w.tr("headset_help")), widget.NewSeparator())
+	footer := container.NewBorder(nil, nil,
+		widget.NewButtonWithIcon(w.tr("back"), theme.NavigateBackIcon(), func() { w.GoToStep(StepSettings) }), v.install)
+	v.view = container.NewBorder(header, footer, nil, nil, container.NewVScroll(container.NewPadded(container.NewVBox(
+		widget.NewCard(w.tr("headset"), "", container.NewVBox(v.status, v.check)), options,
+	))))
 	return v
 }
 
-func (v *StepBuildConfigView) initUI() {
-	title := widget.NewLabelWithStyle("Step 3: Compilation Configuration", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	desc := widget.NewLabel("Configure parallel compile jobs and build caching options before generating the native game.")
-
-	cfg := &v.wizard.config
-	maxCPU := runtime.NumCPU()
-
-	v.jobsLabel = widget.NewLabelWithStyle(fmt.Sprintf("%d cores / threads selected", cfg.ParallelJobs), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-
-	v.jobsSlider = widget.NewSlider(1, float64(maxCPU))
-	v.jobsSlider.Step = 1
-	v.jobsSlider.Value = float64(cfg.ParallelJobs)
-	v.jobsSlider.OnChanged = func(val float64) {
-		cfg.ParallelJobs = int(val)
-		v.jobsLabel.SetText(fmt.Sprintf("%d cores / threads selected", cfg.ParallelJobs))
+func (v *StepBuildConfigView) checkConnection() {
+	if v.checking {
+		return
 	}
-
-	v.cleanCheck = widget.NewCheck("Full clean rebuild (--clean)", func(b bool) {
-		cfg.CleanBuild = b
-	})
-	v.cleanCheck.SetChecked(cfg.CleanBuild)
-
-	v.cleanupDepsCheck = widget.NewCheck("Delete downloaded dependencies & build cache after build", func(b bool) {
-		cfg.CleanupDepsAfterBuild = b
-	})
-	v.cleanupDepsCheck.SetChecked(cfg.CleanupDepsAfterBuild)
-
-	v.systemInfo = widget.NewLabel(fmt.Sprintf(
-		"System Information:\n• CPU: %d logical cores detected\n• OS: %s / %s\n• Recommended jobs: %d (calibrated to RAM: ~3 GB RAM per job for C++ recompiler)",
-		maxCPU, runtime.GOOS, runtime.GOARCH, cfg.ParallelJobs,
-	))
-
-	cardJobs := widget.NewCard("Parallel Compilation Jobs", "",
-		container.NewVBox(
-			container.NewHBox(
-				widget.NewLabelWithStyle("Number of jobs:", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-				v.jobsLabel,
-			),
-			v.jobsSlider,
-			widget.NewLabelWithStyle("Note: Defaults to maximum CPU cores capped by available RAM to prevent OOM.", fyne.TextAlignLeading, fyne.TextStyle{Italic: true}),
-			widget.NewSeparator(),
-			v.systemInfo,
-		),
-	)
-
-	cardClean := widget.NewCard("Build Cache & Cleanup Options", "",
-		container.NewVBox(
-			v.cleanCheck,
-			widget.NewLabelWithStyle("Removes previous build/ directory to recompile every module from scratch.", fyne.TextAlignLeading, fyne.TextStyle{Italic: true}),
-			widget.NewSeparator(),
-			v.cleanupDepsCheck,
-			widget.NewLabelWithStyle("Automatically deletes downloaded userspace tools, dependency sources, and temporary build files once the game is ready.", fyne.TextAlignLeading, fyne.TextStyle{Italic: true}),
-		),
-	)
-
-	v.prevBtn = widget.NewButtonWithIcon("Settings", theme.NavigateBackIcon(), func() {
-		v.wizard.GoToStep(StepSettings)
-	})
-
-	v.buildBtn = widget.NewButtonWithIcon("🚀 Start Splatoon Compilation!", theme.MediaPlayIcon(), func() {
-		v.wizard.StartBuild()
-	})
-	v.buildBtn.Importance = widget.HighImportance
-
-	topBar := container.NewVBox(
-		title,
-		desc,
-		widget.NewSeparator(),
-	)
-
-	bottomBar := container.NewBorder(
-		nil, nil,
-		v.prevBtn,
-		v.buildBtn,
-	)
-
-	v.container = container.NewBorder(
-		topBar,
-		bottomBar,
-		nil,
-		nil,
-		container.NewVScroll(
-			container.NewVBox(
-				cardJobs,
-				widget.NewSeparator(),
-				cardClean,
-			),
-		),
-	)
+	v.checking = true
+	v.status.SetText(v.wizard.tr("headset_checking"))
+	v.check.Disable()
+	v.install.Disable()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		device, err := engine.CheckQuestConnection(ctx, func(string, ...interface{}) {})
+		fyne.Do(func() {
+			v.checking = false
+			v.check.Enable()
+			if err != nil {
+				v.status.SetText(err.Error())
+				return
+			}
+			v.status.SetText(fmt.Sprintf(v.wizard.tr("headset_ready"), device.Model))
+			v.install.Enable()
+		})
+	}()
 }
 
 func (v *StepBuildConfigView) Container() fyne.CanvasObject {
-	return v.container
+	return v.view
 }

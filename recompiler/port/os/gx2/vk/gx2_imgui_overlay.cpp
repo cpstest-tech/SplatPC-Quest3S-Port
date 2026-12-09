@@ -32,6 +32,9 @@
 
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
+#ifdef RBREW_QUEST_RUNTIME
+#include <SDL_system.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -1194,6 +1197,26 @@ void build_vr_page() {
     }
     if (language_save_failed) ImGui::TextUnformatted("Could not save game language.");
     else if (language_changed) ImGui::TextDisabled("Game language changes after restart.");
+#endif
+#ifdef RBREW_QUEST_RUNTIME
+    ImGui::SeparatorText("Updates");
+    static bool updates_enabled = rbrew_online_cfg::resolved(nullptr, "quest_update_check", "1") != "0";
+    bool enable_updates = updates_enabled;
+    if (ImGui::Checkbox("Check for updates automatically", &enable_updates) &&
+        rbrew_online_cfg::update_settings({{"quest_update_check", enable_updates ? "1" : "0"}}))
+        updates_enabled = enable_updates;
+    if (const char* version = std::getenv("RBREW_QUEST_RUNNING_VERSION"); version && *version)
+        ImGui::Text("Runtime %s", version);
+    static const std::string update_status = [] {
+        const char* dir = SDL_AndroidGetInternalStoragePath();
+        if (!dir || !*dir) return std::string{};
+        std::ifstream file(std::filesystem::path(dir) / "runtime" / "status");
+        std::string status;
+        std::getline(file, status);
+        return status;
+    }();
+    if (update_status == "pc_required")
+        ImGui::TextWrapped("Update available. Connect your Quest and open SplatPC Builder on your computer.");
 #endif
 
     ImGui::SeparatorText("Turning and comfort");

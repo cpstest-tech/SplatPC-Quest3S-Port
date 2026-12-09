@@ -106,6 +106,7 @@ public final class HubActivity extends Activity {
         panel.addView(locales);
 
         version = label(R.string.version, 14);
+        version.setText("");
         panel.addView(version);
         setContentView(scroll);
     }
@@ -129,6 +130,7 @@ public final class HubActivity extends Activity {
                 publish(false, R.string.preparing, "");
                 return;
             }
+            LegacyData.migrate(this);
             game = InstalledGame.importFromPC(this);
         } catch (Exception e) {
             Log.e(TAG, "Importing game from Builder", e);
@@ -183,7 +185,8 @@ public final class HubActivity extends Activity {
         }
         languages.setOnItemSelectedListener(new Selection(index -> {
             String language = Integer.toString(LANGUAGE_IDS[index]);
-            if (!language.equals(selected)) save(settings, "console_language", language);
+            if (languages.getTag() != null || !language.equals(selected)) save(settings, "console_language", language);
+            languages.setTag(Boolean.TRUE);
         }));
         panel.addView(languages);
         addSwitch(panel, R.string.theater, vr, "theater", "0");

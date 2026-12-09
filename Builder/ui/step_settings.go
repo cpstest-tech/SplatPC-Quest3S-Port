@@ -61,8 +61,7 @@ func NewStepSettingsView(w *Wizard) *StepSettingsView {
 }
 
 func (v *StepSettingsView) initUI() {
-	title := widget.NewLabelWithStyle("Step 2: Settings, Profile & Gameplay Options", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	desc := widget.NewLabel("Customize your player nickname, language, resolution, controls, and PC port enhancements.")
+	title := widget.NewLabelWithStyle(v.wizard.tr("settings"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 
 	cfg := &v.wizard.config
 
@@ -91,14 +90,14 @@ func (v *StepSettingsView) initUI() {
 
 	var langNames []string
 	selectedIndex := 0
-	for i, l := range settings.SupportedLanguages {
+	for i, l := range settings.QuestLanguages() {
 		langNames = append(langNames, l.Name)
 		if l.ID == cfg.LanguageID {
 			selectedIndex = i
 		}
 	}
 	v.langSelect = widget.NewSelect(langNames, func(selected string) {
-		for _, l := range settings.SupportedLanguages {
+		for _, l := range settings.QuestLanguages() {
 			if l.Name == selected {
 				cfg.LanguageID = l.ID
 				break
@@ -114,7 +113,7 @@ func (v *StepSettingsView) initUI() {
 			v.pseudoEntry,
 			pseudoHelp,
 			widget.NewSeparator(),
-			widget.NewLabelWithStyle("Game Language (Wii U Cafe Language):", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+			widget.NewLabelWithStyle(v.wizard.tr("game_language"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			v.langSelect,
 		),
 	)
@@ -333,18 +332,17 @@ func (v *StepSettingsView) initUI() {
 		),
 	)
 
-	v.prevBtn = widget.NewButtonWithIcon("ROMs", theme.NavigateBackIcon(), func() {
+	v.prevBtn = widget.NewButtonWithIcon(v.wizard.tr("back"), theme.NavigateBackIcon(), func() {
 		v.wizard.GoToStep(StepRoms)
 	})
 
-	v.nextBtn = widget.NewButtonWithIcon("Build Options", theme.NavigateNextIcon(), func() {
+	v.nextBtn = widget.NewButtonWithIcon(v.wizard.tr("continue"), theme.NavigateNextIcon(), func() {
 		v.wizard.GoToStep(StepBuildConfig)
 	})
 	v.nextBtn.Importance = widget.HighImportance
 
 	topBar := container.NewVBox(
 		title,
-		desc,
 		widget.NewSeparator(),
 	)
 
@@ -365,9 +363,8 @@ func (v *StepSettingsView) initUI() {
 				widget.NewSeparator(),
 				onlineCard,
 				widget.NewSeparator(),
-				graphicsCard,
-				widget.NewSeparator(),
-				controlsCard,
+				widget.NewAccordion(widget.NewAccordionItem(v.wizard.tr("advanced"),
+					container.NewVBox(graphicsCard, controlsCard))),
 			),
 		),
 	)
@@ -395,7 +392,7 @@ func (v *StepSettingsView) SyncUIFromConfig() {
 	v.syncServerFields()
 	v.setOnlineFieldsEnabled(effectiveOnline)
 
-	for i, l := range settings.SupportedLanguages {
+	for i, l := range settings.QuestLanguages() {
 		if l.ID == cfg.LanguageID {
 			v.langSelect.SetSelectedIndex(i)
 			break

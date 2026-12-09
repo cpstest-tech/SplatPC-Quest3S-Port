@@ -21,6 +21,7 @@ import (
 type StepID int
 
 const (
+	StepWelcome     StepID = -2
 	StepPrereq      StepID = -1
 	StepRoms        StepID = 1
 	StepSettings    StepID = 2
@@ -36,6 +37,9 @@ type Wizard struct {
 
 	config   settings.Configuration
 	overlays []roms.RomLayer
+	language string
+	messages map[string]string
+	report   *prereq.CheckReport
 
 	currentStep StepID
 	building    bool
@@ -44,6 +48,8 @@ type Wizard struct {
 	mainContainer *fyne.Container
 	stepperBar    *fyne.Container
 	stepContent   *fyne.Container
+	languageMenu  *widget.Select
+	updateLink    *widget.Hyperlink
 
 	prereqView      *StepPrereqView
 	romsView        *StepRomsView
@@ -56,6 +62,11 @@ type Wizard struct {
 func NewWizard(a fyne.App, w fyne.Window, repoRoot string, isStandalone bool) *Wizard {
 	cfg := settings.DefaultConfiguration(repoRoot)
 	cfg.OutputDir = settings.OutputDirFor(repoRoot, isStandalone)
+	cfg.InstallQuest = true
+	language := preferredLanguage(a)
+	if language == "it" {
+		cfg.LanguageID = 4
+	}
 
 	wiz := &Wizard{
 		app:      a,
@@ -63,6 +74,8 @@ func NewWizard(a fyne.App, w fyne.Window, repoRoot string, isStandalone bool) *W
 		repoRoot: repoRoot,
 		config:   cfg,
 		overlays: make([]roms.RomLayer, 0),
+		language: language,
+		messages: readLanguage(language),
 	}
 
 	build, installed := findInstalledBuild(a.Preferences(), wiz.config.OutputDir)
@@ -89,10 +102,19 @@ func NewWizard(a fyne.App, w fyne.Window, repoRoot string, isStandalone bool) *W
 
 	// The system check starts several programs and takes a moment: show a
 	// loading screen meanwhile instead of a window that is not there yet.
-	wiz.stepContent.Add(loadingView())
+	wiz.GoToStep(StepWelcome)
 	go func() {
-		report := prereq.RunChecks()
+		report := prereq.CheckReport{AllRequiredMet: true}
+		if !engine.HasBundledRecompiler(repoRoot) {
+			report = prereq.RunChecks()
+		}
 		fyne.Do(func() { wiz.start(report, build, installed) })
+		if link := engine.CheckBuilderUpdate(context.Background()); link != nil {
+			fyne.Do(func() {
+				wiz.updateLink.SetURL(link)
+				wiz.updateLink.Show()
+			})
+		}
 	}()
 	return wiz
 }
@@ -100,31 +122,12 @@ func NewWizard(a fyne.App, w fyne.Window, repoRoot string, isStandalone bool) *W
 // start opens the first step once the system check is done: the prerequisites
 // if something is missing, otherwise the ROMs, or the installed game.
 func (w *Wizard) start(report prereq.CheckReport, build installedBuild, installed bool) {
+	w.report = &report
 	w.prereqView.ShowReport(report)
-	firstStep := StepRoms
-	if !report.AllRequiredMet {
-		firstStep = StepPrereq
+	if installed && w.currentStep == StepWelcome {
+		w.doneView.SetInstalled(build)
+		w.GoToStep(StepDone)
 	}
-	if !installed {
-		w.GoToStep(firstStep)
-		return
-	}
-	w.doneView.SetInstalled(build)
-	w.GoToStep(StepDone)
-	w.askRebuild(build, firstStep)
-}
-
-func (w *Wizard) askRebuild(build installedBuild, firstStep StepID) {
-	message := wrappedLabel(fmt.Sprintf("A build of Splatoon was found in:\n%s\n\nBuilt: %s\n\n"+
-		"Rebuild it (for example after an update or to change the build settings), or keep it and play?",
-		build.dir, build.describe()))
-	confirm := dialog.NewCustomConfirm("Splatoon is already installed", "Rebuild", "Keep this build", message, func(rebuild bool) {
-		if rebuild {
-			w.GoToStep(firstStep)
-		}
-	}, w.window)
-	confirm.Resize(fyne.NewSize(520, 0))
-	confirm.Show()
 }
 
 func (w *Wizard) initViews() {
@@ -139,10 +142,13 @@ func (w *Wizard) initViews() {
 func (w *Wizard) initUI() {
 	w.stepContent = container.NewStack()
 	w.stepperBar = container.NewHBox()
+	w.languageMenu = w.languagePicker()
+	w.updateLink = widget.NewHyperlink(w.tr("builder_update"), nil)
+	w.updateLink.Hide()
 
 	header := container.NewVBox(
 		container.NewBorder(nil, nil, nil,
-			container.NewHBox(w.troubleshootingButton(), w.discordButton()), w.stepperBar),
+			container.NewHBox(w.updateLink, w.languageMenu, w.troubleshootingButton(), w.discordButton()), w.stepperBar),
 		widget.NewSeparator(),
 	)
 
@@ -162,12 +168,10 @@ func (w *Wizard) updateStepper() {
 		id    StepID
 		label string
 	}{
-		{StepPrereq, "[-1] Prerequisites"},
-		{StepRoms, "[1] ROMs & Output"},
-		{StepSettings, "[2] Settings"},
-		{StepBuildConfig, "[3] Build Config"},
-		{StepBuilding, "[5] Build"},
-		{StepDone, "[6] Play"},
+		{StepRoms, w.tr("files")},
+		{StepSettings, w.tr("settings")},
+		{StepBuildConfig, w.tr("headset")},
+		{StepBuilding, w.tr("installing")},
 	}
 
 	for _, s := range steps {
@@ -191,18 +195,35 @@ func (w *Wizard) updateStepper() {
 func (w *Wizard) GoToStep(step StepID) {
 	w.currentStep = step
 	w.updateStepper()
+	if step == StepWelcome {
+		w.languageMenu.Hide()
+	} else {
+		w.languageMenu.Show()
+	}
+	if step == StepBuilding {
+		w.languageMenu.Disable()
+	} else {
+		w.languageMenu.Enable()
+	}
+	w.window.SetOnDropped(nil)
 
 	w.stepContent.Objects = nil
 	switch step {
+	case StepWelcome:
+		w.stepContent.Add(w.welcome())
 	case StepPrereq:
 		w.stepContent.Add(w.prereqView.Container())
 	case StepRoms:
 		w.stepContent.Add(w.romsView.Container())
+		w.window.SetOnDropped(func(_ fyne.Position, files []fyne.URI) {
+			w.romsView.dropFolders(files)
+		})
 	case StepSettings:
 		w.settingsView.SyncUIFromConfig()
 		w.stepContent.Add(w.settingsView.Container())
 	case StepBuildConfig:
 		w.stepContent.Add(w.buildConfigView.Container())
+		w.buildConfigView.checkConnection()
 	case StepBuilding:
 		w.stepContent.Add(w.buildingView.Container())
 	case StepDone:
@@ -265,9 +286,11 @@ func (w *Wizard) StartBuild() {
 
 func (w *Wizard) showBuildFailed(err error) {
 	message := wrappedLabel(fmt.Sprintf("Build failed: %v\n\nYou can inspect the build log and click Retry Build or Back to Config.", err))
-	d := dialog.NewCustomConfirm("Build failed", "Troubleshooting", "Close", message, func(help bool) {
-		if help {
-			w.showTroubleshooting()
+	d := dialog.NewCustomConfirm("Build failed", w.tr("report"), "Close", message, func(copyReport bool) {
+		if copyReport {
+			if log, readErr := os.ReadFile(filepath.Join(w.repoRoot, "build", "build.log")); readErr == nil {
+				w.window.Clipboard().SetContent(err.Error() + "\n\n" + string(log))
+			}
 		}
 	}, w.window)
 	d.Resize(fyne.NewSize(520, 0))

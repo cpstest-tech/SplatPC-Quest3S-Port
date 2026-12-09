@@ -87,6 +87,33 @@ Use the matching APK for each command. Repeat in alternating order at comparable
 
 ## Game APK and Quest performance
 
+### Distribution build and installation
+
+The signed launcher for `org.rebrewu.splatoon` opens a Java panel that starts the SDL/OpenXR activity in a separate process. The APK includes Java, the OpenXR loader, `libc++_shared`, and the bundled runtime with SDL's Android native code. The running process loads one runtime and the game library compiled by the Builder. The runtime validates the game library's EUR v288 revision, ABI, and codegen identity before calling its registration and data callbacks. CMake computes the ABI from the headers that define the boundary. The codegen identity combines the generator sources and the selected manifest, so the value matches across host platforms.
+
+The Builder transfers the game library and a descriptor through the external app files directory. The launcher verifies the digest, copies the library into private storage as a read-only file and acknowledges the import. The runtime reads `content/`, `meta/`, `mlc01/`, `settings.ini`, and `vr.ini` from the external game root. The Builder backs up saves under `quest-backups/` in its output folder. To replace a differently signed development APK, enable the migration option in the installer's advanced settings. The Builder reads and validates the private save archive before uninstalling.
+
+```bash
+# Terminal equivalent for an already merged EUR v288 dump
+splatpc-builder --install-quest --game /path/to/merged-eur-v288
+```
+
+CI distributes the APK and a runtime SDK zip. The Builder checks that its bundled host recompiler's fingerprint matches the SDK. With a trusted CI test distribution and Builder from the same commit, set `SPLATPC_QUEST_DIST_DIR` to the extracted artifact folder before starting the Builder. The test APK is signed with an ephemeral key. Use the same test artifact for repeat installs on a test device. The dedicated Phase 0 probe package can coexist with the game and test launcher.
+
+### Runtime updates and rollback
+
+The launcher reads `update.json` in the background. The feed's Ed25519 signature covers the runtime digest, version, launcher minimum, ABI and accepted codegen IDs. It verifies the signature and the downloaded bytes before publishing the read-only library. The next launch tries that runtime only if it matches the installed game. Two launches without a rendered OpenXR frame trigger rollback to the previous compatible runtime or the bundled runtime. The runtime and hub show when a new game build or launcher needs the Builder.
+
+Use the automatic update switch in the hub or the VR settings to control the check. A compatible HTTPS feed can be selected with `quest_update_url` in `settings.ini`. The Builder can select another HTTPS release feed through `SPLATPC_QUEST_UPDATE_URL`.
+
+### Project signing
+
+The release workflow expects `QUEST_APK_KEYSTORE_B64`, `QUEST_APK_KEYSTORE_PASSWORD`, `QUEST_APK_KEY_PASSWORD`, `QUEST_APK_KEY_ALIAS`, and `QUEST_UPDATE_KEY_PEM` in GitHub Secrets. The last secret is the Ed25519 private key in PEM format. The workflow derives its public key for the APK. Keep a project-controlled offline backup of both private keys. An APK signed by another key cannot update the existing install. Set the repository variable `QUEST_MIN_LAUNCHER_CODE` when a runtime release needs newer launcher code or native APK dependencies.
+
+GitHub Releases is the primary distribution channel. A sideloading listing such as SideQuest can point to the launcher. The runtime feed and the Builder continue to use the release assets.
+
+### Development build
+
 Run `scripts/build-android-game-apk.sh /path/to/Gambit.rpx` with the local game RPX and JDK 17. The output is `build/quest/splatoon.apk`, with app ID `org.rebrewu.splatoon`.
 
 New Android settings start at 960×540 with a 60 FPS target and adaptive plaza timing. Existing `settings.ini` choices apply on restart. The render resolution can be raised to 720p in Settings. The 120 FPS option uses the existing interpolation path and requests a matching Android surface refresh rate when available.

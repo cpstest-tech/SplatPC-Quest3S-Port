@@ -24,11 +24,17 @@ Controls, options and the technical details are in the [Android runtime and VR g
 
 - **Headset:** Meta Quest 3S or Quest 3, in [developer mode](https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/).
 - **Game:** your own dump of **Splatoon, European version: base game v16 + update 288** (folders `code`, `content`, `meta`). Other regions are not supported on the Quest. See [VersionDb](VersionDb.md).
-- **PC for the installation:** Windows 10/11 or 64-bit Linux (macOS planned), a USB cable for the headset, about 40 GB free during the build.
+- **Computer for installation:** Windows 10/11 (x64), 64-bit Linux, or macOS (Intel and Apple Silicon), a USB data cable, and about 40 GB free during the build.
 
 ## Installation
 
-The **SplatPC installer** (`Builder/`) is becoming a one-click Quest installer: drop in your dump and the update, connect the headset and press *Install*. Until it is finished, the installer checks your dump and prepares the game files, and the headset build is done with the developer scripts:
+1. Open SplatPC Builder from the [release for your computer](https://github.com/cpstest-tech/SplatPC-Quest3S-Port/releases). On macOS, move the app from the disk image to Applications. If Gatekeeper blocks the first launch, use **Open Anyway** under **System Settings → Privacy & Security**.
+2. Select your European base game (v16) and update 288 folders, then choose the game language and player name.
+3. Connect the headset while it is awake and accept the USB debugging prompt inside it. If the Builder cannot find the headset, check the cable and developer mode. [Meta's device setup guide](https://developers.meta.com/vr/documentation/native/android/mobile-device-setup/)
+4. Choose **Install**. The Builder downloads the Android tools, recompiles your game, backs up the Quest saves and transfers the files.
+5. In the headset, open **SplatPC** from **Apps → Unknown Sources** and choose **Play**.
+
+The project-signed release and the Quest hardware checks are tracked in the [distribution plan](docs/quest-distribution-plan.md). The developer build remains available for testing from a private dump:
 
 ```bash
 # Linux, with the Android SDK, NDK 28.2.13676358, CMake 3.22.1 and JDK 17 (see docs/android-runtime.md)
@@ -40,7 +46,7 @@ The plan for the installer and for automatic updates in the headset: [docs/quest
 
 ### Updates & mods
 
-Official updates and resource mods are layered on the base dump in the installer (**Add update or mod...**) without touching your original files. `scripts/update_combinator.py` merges dumps by hand ([docs/update-288.md](docs/update-288.md)).
+The launcher can download compatible signed runtime updates. If it asks for a computer, open the matching SplatPC Builder release and choose **Update Quest**. The Builder copies changed game files and keeps a save backup in the selected output folder. `scripts/update_combinator.py` can merge dumps and resource mods by hand. [Update 288](docs/update-288.md)
 
 ## Why this project is legal
 

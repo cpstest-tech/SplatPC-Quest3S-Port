@@ -18,15 +18,15 @@ import (
 type StepRomsView struct {
 	wizard *Wizard
 
-	container       *fyne.Container
-	baseDumpEntry   *widget.Entry
-	baseBrowseBtn   *widget.Button
-	baseStatusLbl   *widget.Label
-	baseInfoCard    *widget.Card
+	container     *fyne.Container
+	baseDumpEntry *widget.Entry
+	baseBrowseBtn *widget.Button
+	baseStatusLbl *widget.Label
+	baseInfoCard  *widget.Card
 
-	layersList      *fyne.Container
-	addLayerBtn     *widget.Button
-	layersCard      *widget.Card
+	layersList  *fyne.Container
+	addLayerBtn *widget.Button
+	layersCard  *widget.Card
 
 	outputEntry     *widget.Entry
 	outputBrowseBtn *widget.Button
@@ -46,8 +46,8 @@ func NewStepRomsView(w *Wizard) *StepRomsView {
 }
 
 func (v *StepRomsView) initUI() {
-	title := widget.NewLabelWithStyle("Step 1: ROM Definitions, Updates & Output Folder", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	desc := widget.NewLabel("Specify your official base game dump (v16), overlay any updates (v288) or mods, and choose your output directory.")
+	title := widget.NewLabelWithStyle(v.wizard.tr("files"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	desc := wrappedLabel(v.wizard.tr("files_help"))
 
 	// Base ROM section
 	v.baseDumpEntry = widget.NewEntry()
@@ -57,7 +57,7 @@ func (v *StepRomsView) initUI() {
 		v.validateBaseROM(val)
 	}
 
-	v.baseBrowseBtn = widget.NewButtonWithIcon("Browse...", theme.FolderOpenIcon(), func() {
+	v.baseBrowseBtn = widget.NewButtonWithIcon(v.wizard.tr("browse"), theme.FolderOpenIcon(), func() {
 		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
 			if err == nil && uri != nil {
 				v.baseDumpEntry.SetText(uri.Path())
@@ -65,8 +65,8 @@ func (v *StepRomsView) initUI() {
 		}, v.wizard.window)
 	})
 
-	v.baseStatusLbl = widget.NewLabel("Awaiting folder selection...")
-	v.baseInfoCard = widget.NewCard("1. Official Base Game Dump (Splatoon v16)", "Dump containing code/, content/, and meta/ folders",
+	v.baseStatusLbl = wrappedLabel(v.wizard.tr("base_needed"))
+	v.baseInfoCard = widget.NewCard(v.wizard.tr("base"), "",
 		container.NewVBox(
 			container.NewBorder(nil, nil, nil, v.baseBrowseBtn, v.baseDumpEntry),
 			v.baseStatusLbl,
@@ -74,30 +74,18 @@ func (v *StepRomsView) initUI() {
 	)
 
 	// Overlays section
-	v.addLayerBtn = widget.NewButtonWithIcon("Add update or mod...", theme.ContentAddIcon(), func() {
+	v.addLayerBtn = widget.NewButtonWithIcon(v.wizard.tr("browse"), theme.ContentAddIcon(), func() {
 		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
 			if err == nil && uri != nil {
-				layer, err := roms.NewLayerFromPath(uri.Path())
-				if err != nil {
+				if err := v.addUpdate(uri.Path()); err != nil {
 					dialog.ShowError(err, v.wizard.window)
-					return
 				}
-				v.wizard.overlays = append(v.wizard.overlays, layer)
-				v.refreshLayers()
 			}
 		}, v.wizard.window)
 	})
 
-	infoNote := widget.NewLabelWithStyle(
-		"💡 Merging Rule: You can layer multiple folders (mods, updates, packs).\nNote: Only the official v288 update modifies the built .rpx executable. Other mods supply content/meta assets.",
-		fyne.TextAlignLeading,
-		fyne.TextStyle{Italic: true},
-	)
-
-	v.layersCard = widget.NewCard("2. ROM Overlays & Mods (Priority Order)", "",
+	v.layersCard = widget.NewCard(v.wizard.tr("update"), "",
 		container.NewVBox(
-			infoNote,
-			widget.NewSeparator(),
 			v.layersList,
 			container.NewHBox(v.addLayerBtn),
 		),
@@ -130,15 +118,16 @@ func (v *StepRomsView) initUI() {
 		container.NewBorder(nil, nil, nil, v.outputBrowseBtn, v.outputEntry),
 	)
 
-	v.prevBtn = widget.NewButtonWithIcon("Prerequisites", theme.NavigateBackIcon(), func() {
-		v.wizard.GoToStep(StepPrereq)
+	v.prevBtn = widget.NewButtonWithIcon(v.wizard.tr("back"), theme.NavigateBackIcon(), func() {
+		v.wizard.GoToStep(StepWelcome)
 	})
 
-	v.nextBtn = widget.NewButtonWithIcon("Game Settings", theme.NavigateNextIcon(), func() {
+	v.nextBtn = widget.NewButtonWithIcon(v.wizard.tr("continue"), theme.NavigateNextIcon(), func() {
 		v.wizard.GoToStep(StepSettings)
 	})
 	v.nextBtn.Importance = widget.HighImportance
 	v.nextBtn.Disable()
+	v.baseDumpEntry.SetText(v.wizard.config.BaseDumpPath)
 
 	topBar := container.NewVBox(
 		title,
@@ -162,8 +151,7 @@ func (v *StepRomsView) initUI() {
 				v.baseInfoCard,
 				widget.NewSeparator(),
 				v.layersCard,
-				widget.NewSeparator(),
-				outputCard,
+				widget.NewAccordion(widget.NewAccordionItem(v.wizard.tr("advanced"), outputCard)),
 			),
 		),
 	)
@@ -171,32 +159,58 @@ func (v *StepRomsView) initUI() {
 
 func (v *StepRomsView) validateBaseROM(path string) {
 	if path == "" {
-		v.baseStatusLbl.SetText("Please select your game dump folder.")
+		v.baseStatusLbl.SetText(v.wizard.tr("base_needed"))
 		v.nextBtn.Disable()
 		return
 	}
 
 	info := roms.ValidateDump(path)
-	if !info.IsValidDump {
-		v.baseStatusLbl.SetText(fmt.Sprintf("❌ Error: %s", info.ErrorMessage))
+	if !info.IsValidDump || !info.IsV16 || !info.HasRPX || info.ProductCode != "WUP-P-AGMP" {
+		v.baseStatusLbl.SetText(v.wizard.tr("base_needed"))
 		v.nextBtn.Disable()
 		return
 	}
 
-	statusMsg := fmt.Sprintf("✅ Valid game dump detected: %s (Title: %s, Version: %s)",
-		info.ProductCode, info.LongTitle, info.TitleVersion)
-	if info.IsV16 {
-		statusMsg += " [Certified v16 Base Dump]"
+	v.baseStatusLbl.SetText("✓ " + v.wizard.tr("base_ok"))
+	if len(v.wizard.overlays) == 1 {
+		v.nextBtn.Enable()
+	} else {
+		v.nextBtn.Disable()
 	}
-	v.baseStatusLbl.SetText(statusMsg)
-	v.nextBtn.Enable()
+}
+
+func (v *StepRomsView) addUpdate(folder string) error {
+	if err := roms.CheckQuestMergedDump(roms.ValidateDump(folder)); err != nil {
+		return err
+	}
+	layer, err := roms.NewLayerFromPath(folder)
+	if err != nil {
+		return err
+	}
+	v.wizard.overlays = []roms.RomLayer{layer}
+	v.refreshLayers()
+	return nil
+}
+
+func (v *StepRomsView) dropFolders(files []fyne.URI) {
+	for _, file := range files {
+		if file.Scheme() != "file" {
+			continue
+		}
+		info := roms.ValidateDump(file.Path())
+		if info.IsV16 && info.ProductCode == "WUP-P-AGMP" && info.HasRPX {
+			v.baseDumpEntry.SetText(file.Path())
+		} else if err := v.addUpdate(file.Path()); err != nil {
+			dialog.ShowError(err, v.wizard.window)
+		}
+	}
 }
 
 func (v *StepRomsView) refreshLayers() {
 	v.layersList.Objects = nil
 
 	if len(v.wizard.overlays) == 0 {
-		v.layersList.Add(widget.NewLabelWithStyle("No overlays added yet. The base ROM will be used alone.", fyne.TextAlignCenter, fyne.TextStyle{Italic: true}))
+		v.layersList.Add(wrappedLabel(v.wizard.tr("update_needed")))
 	} else {
 		for i, layer := range v.wizard.overlays {
 			idx := i
@@ -258,6 +272,7 @@ func (v *StepRomsView) refreshLayers() {
 		}
 	}
 	v.layersCard.Refresh()
+	v.validateBaseROM(v.wizard.config.BaseDumpPath)
 }
 
 func (v *StepRomsView) Container() fyne.CanvasObject {
