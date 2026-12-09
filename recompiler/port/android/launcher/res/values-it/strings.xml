@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SplatPC</string>
+    <string name="play">Gioca</string>
+    <string name="preparing">Preparazione del gioco…</string>
+    <string name="install_required">Installa i file del gioco con SplatPC Builder sul computer.</string>
+    <string name="import_failed">Importazione non riuscita. Collega il visore e riprova da SplatPC Builder.</string>
+    <string name="ready">Pronto per giocare</string>
+    <string name="update_pc">Aggiornamento disponibile. Collega il visore e apri SplatPC Builder sul computer.</string>
+    <string name="update_ready">Aggiornamento pronto per il prossimo avvio.</string>
+    <string name="rollback">Versione precedente ripristinata.</string>
+    <string name="game_language">Lingua del gioco (dal prossimo avvio)</string>
+    <string name="interface_language">Lingua del launcher</string>
+    <string name="theater">Modalità teatro (dal prossimo avvio)</string>
+    <string name="auto_updates">Controlla automaticamente gli aggiornamenti</string>
+    <string name="settings_failed">Impossibile salvare le impostazioni.</string>
+    <string name="version">Launcher %1$s</string>
+</resources>

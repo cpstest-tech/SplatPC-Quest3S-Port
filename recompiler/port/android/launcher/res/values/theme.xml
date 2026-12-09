@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink_background">#14121F</color>
+    <color name="ink_primary">#FF2D9B</color>
+    <style name="LauncherTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/ink_primary</item>
+        <item name="android:windowBackground">@color/ink_background</item>
+    </style>
+</resources>

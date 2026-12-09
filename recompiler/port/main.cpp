@@ -805,7 +805,10 @@ extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
     const char* intl = SDL_AndroidGetInternalStoragePath();
 #ifdef RBREW_QUEST_RUNTIME
     const bool external_requested = true;
-    if (!intl || !*intl || !load_quest_game(std::filesystem::path(intl) / "game" / "libGambit.so")) return 1;
+    const std::string_view game = argc == 2 ? argv[1] : "";
+    if (!intl || !*intl || game.size() != 64 || game.find_first_not_of("0123456789abcdef") != game.npos ||
+        !load_quest_game(std::filesystem::path(intl) / "game" / (std::string(game) + ".so")))
+        return 1;
 #else
     const char* external = std::getenv("RBREW_ANDROID_EXTERNAL_ROOT");
     const bool external_requested = external && strcmp(external, "1") == 0;

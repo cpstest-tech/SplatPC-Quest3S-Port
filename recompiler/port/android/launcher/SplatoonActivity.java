@@ -1,0 +1,43 @@
+package org.rebrewu.splatoon;
+
+import android.util.Log;
+import java.io.IOException;
+import org.json.JSONException;
+import org.libsdl.app.SDLActivity;
+
+public final class SplatoonActivity extends SDLActivity {
+    private InstalledGame game;
+    private RuntimeUpdates.Choice runtime;
+
+    @Override
+    public void loadLibraries() {
+        game = InstalledGame.current(this);
+        if (game == null) throw new UnsatisfiedLinkError("Install the game with SplatPC Builder");
+        try {
+            runtime = new RuntimeUpdates(this).choose(game);
+            if (runtime == null) throw new UnsatisfiedLinkError("Rebuild the game with SplatPC Builder");
+            System.load(runtime.library.getAbsolutePath());
+        } catch (IOException | JSONException e) {
+            Log.e("SplatPCLauncher", "Loading the selected runtime", e);
+            throw new UnsatisfiedLinkError(e.getMessage());
+        }
+    }
+
+    @Override
+    protected String getMainSharedObject() {
+        return runtime.library.getAbsolutePath();
+    }
+
+    @Override
+    protected String[] getArguments() {
+        nativeSetenv("RBREW_XR", "1");
+        if (runtime.health != null) nativeSetenv("RBREW_QUEST_HEALTH_FILE", runtime.health.getAbsolutePath());
+        return new String[] {game.sha256};
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (isFinishing()) System.exit(0);
+    }
+}

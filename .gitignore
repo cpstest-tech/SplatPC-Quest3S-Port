@@ -85,6 +85,7 @@ server.json
 !/scripts/build-android-probe-apk.sh
 !/scripts/build-android-game-apk.sh
 !/scripts/build-quest-phase0-apk.sh
+!/scripts/build-quest-launcher.sh
 !/scripts/test-android-probe-apk.sh
 !/scripts/test-quest-phase0-apk.sh
 !/scripts/test-android-runtime.sh
@@ -97,6 +98,7 @@ server.json
 !/scripts/update_combinator.py
 !/scripts/bundle_builder_assets.py
 !/scripts/bundle-host-recompiler.sh
+!/scripts/quest-release.py
 !/scripts/tests/
 !/scripts/tests/**
 

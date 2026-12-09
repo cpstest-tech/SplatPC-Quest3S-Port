@@ -7,6 +7,7 @@
 #include "../../../runtime/port_settings.h"
 #include "../../../runtime/splatoon_diagnostics.h"
 #include "gx2_vk.h"
+#include "../../../hooks/quest_health.h"
 #include "gx2_vk_capture.h"
 #include "gx2_vk_memory.h"
 #include "gx2_vk_device.h"
@@ -3063,6 +3064,9 @@ bool present(Image& source, uint32_t width, uint32_t height) {
         if (!shown) submit(false);
 #if defined(__ANDROID__)
         if (shown) report_android_present_timing();
+#endif
+#ifdef RBREW_QUEST_RUNTIME
+        if (shown) rbrew_quest_mark_runtime_ready();
 #endif
         ++s_presents;
         return shown;
