@@ -87,9 +87,10 @@ jobs:
 
           readelf=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
           "$readelf" --dynamic build/quest/runtime-release/libSplatoon.so > build/quest/game.dynamic
-          "$readelf" --dyn-syms --demangle build/quest/runtime-release/libSplatoon.so > build/quest/game.symbols
+          "$readelf" --dyn-syms build/quest/runtime-release/libSplatoon.so > build/quest/game.symbols
           "$readelf" --dyn-syms build/quest/runtime-release/libsplatpc_bench_runtime.so > build/quest/runtime.symbols
           grep -F 'Shared library: [libsplatpc_bench_runtime.so]' build/quest/game.dynamic
           grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +SDL_main$' build/quest/game.symbols
-          grep -E 'UND +rbrew_register_func\(' build/quest/game.symbols
+          grep -E 'UND +rbrew_register_func$' build/quest/game.symbols
+          grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +rbrew_register_func$' build/quest/runtime.symbols
           grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +Java_org_libsdl_app_SDLActivity_nativeRunMain$' build/quest/runtime.symbols
