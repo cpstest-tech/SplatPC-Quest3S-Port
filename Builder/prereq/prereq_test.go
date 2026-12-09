@@ -33,11 +33,3 @@ func TestIsVersionOlder(t *testing.T) {
 		t.Errorf("Expected 4.4.4 to not be older than 3.20")
 	}
 }
-
-func TestDetectGPU(t *testing.T) {
-	gpu := DetectGPU()
-	if gpu.Name == "" {
-		t.Errorf("Expected GPU name to be non-empty")
-	}
-	t.Logf("Detected GPU: %s (NVIDIA: %v, CUDA: %v, Status: %s)", gpu.Name, gpu.IsNvidia, gpu.IsCUDACompatible, gpu.StatusMessage)
-}

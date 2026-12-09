@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -35,20 +34,17 @@ type StepSettingsView struct {
 	syncingServer     bool
 	onlineErrorLabel  *widget.Label
 	resSelect         *widget.Select
-	fpsSelect        *widget.Select
-	plaza60Check     *widget.Check
-	shaderSelect     *widget.Select
-	fullscreenCheck  *widget.Check
-	gsyncCheck       *widget.Check
-	gyroCheck        *widget.Check
-	mouseDirectCheck *widget.Check
-	fovSlider        *widget.Slider
-	fovLabel         *widget.Label
-	volumeSlider     *widget.Slider
-	volumeLabel      *widget.Label
-	appImageCheck    *widget.Check
-	hdTexturesCheck  *widget.Check
-	hdTexturesStatus *widget.Label
+	fpsSelect         *widget.Select
+	plaza60Check      *widget.Check
+	shaderSelect      *widget.Select
+	fullscreenCheck   *widget.Check
+	gsyncCheck        *widget.Check
+	gyroCheck         *widget.Check
+	mouseDirectCheck  *widget.Check
+	fovSlider         *widget.Slider
+	fovLabel          *widget.Label
+	volumeSlider      *widget.Slider
+	volumeLabel       *widget.Label
 
 	importBtn *widget.Button
 	prevBtn   *widget.Button
@@ -272,22 +268,6 @@ func (v *StepSettingsView) initUI() {
 	})
 	v.shaderSelect.SetSelectedIndex(cfg.ShaderQuality)
 
-	v.hdTexturesCheck = widget.NewCheck("Enable HD Texturing (Real-ESRGAN AI Upscaling)", func(b bool) {
-		cfg.UpscaleTextures = b
-	})
-	v.hdTexturesCheck.SetChecked(cfg.UpscaleTextures)
-
-	v.hdTexturesStatus = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
-	if cfg.HasNvidiaGPU {
-		v.hdTexturesStatus.SetText(fmt.Sprintf("✅ Compatible NVIDIA GPU detected (%s) - HD texturing activated automatically", cfg.DetectedGPUName))
-	} else {
-		gpuDesc := cfg.DetectedGPUName
-		if gpuDesc == "" {
-			gpuDesc = "None detected"
-		}
-		v.hdTexturesStatus.SetText(fmt.Sprintf("ℹ️ GPU: %s - HD texturing disabled (NVIDIA CUDA recommended for fast upscaling)", gpuDesc))
-	}
-
 	graphicsCard := widget.NewCard("Graphics & Display Settings (README)", "",
 		container.NewVBox(
 			container.NewGridWithColumns(2,
@@ -303,10 +283,6 @@ func (v *StepSettingsView) initUI() {
 				v.fullscreenCheck,
 				v.gsyncCheck,
 			),
-			widget.NewSeparator(),
-			widget.NewLabelWithStyle("HD Textures (Real-ESRGAN AI Upscaling):", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-			v.hdTexturesCheck,
-			v.hdTexturesStatus,
 		),
 	)
 
@@ -357,25 +333,6 @@ func (v *StepSettingsView) initUI() {
 		),
 	)
 
-	// 4. Packaging & Platform
-	v.appImageCheck = widget.NewCheck("Generate single standalone Linux AppImage", func(b bool) {
-		cfg.CreateAppImage = b
-	})
-	v.appImageCheck.SetChecked(cfg.CreateAppImage)
-
-	if runtime.GOOS != "linux" {
-		v.appImageCheck.Disable()
-		v.appImageCheck.SetChecked(false)
-		cfg.CreateAppImage = false
-	}
-
-	platformCard := widget.NewCard("Distribution & Platform Options", "",
-		container.NewVBox(
-			v.appImageCheck,
-			widget.NewLabelWithStyle("Creates a portable, self-contained .AppImage file for Linux.", fyne.TextAlignLeading, fyne.TextStyle{Italic: true}),
-		),
-	)
-
 	v.prevBtn = widget.NewButtonWithIcon("ROMs", theme.NavigateBackIcon(), func() {
 		v.wizard.GoToStep(StepRoms)
 	})
@@ -411,8 +368,6 @@ func (v *StepSettingsView) initUI() {
 				graphicsCard,
 				widget.NewSeparator(),
 				controlsCard,
-				widget.NewSeparator(),
-				platformCard,
 			),
 		),
 	)
@@ -454,23 +409,12 @@ func (v *StepSettingsView) SyncUIFromConfig() {
 	v.gsyncCheck.SetChecked(cfg.GSync)
 	v.shaderSelect.SetSelectedIndex(cfg.ShaderQuality)
 
-	v.hdTexturesCheck.SetChecked(cfg.UpscaleTextures)
-	if cfg.HasNvidiaGPU {
-		v.hdTexturesStatus.SetText(fmt.Sprintf("✅ Compatible NVIDIA GPU detected (%s) - HD texturing activated automatically", cfg.DetectedGPUName))
-	} else {
-		gpuDesc := cfg.DetectedGPUName
-		if gpuDesc == "" {
-			gpuDesc = "None detected"
-		}
-		v.hdTexturesStatus.SetText(fmt.Sprintf("ℹ️ GPU: %s - HD texturing disabled (NVIDIA CUDA recommended for fast upscaling)", gpuDesc))
-	}
 	v.gyroCheck.SetChecked(cfg.Gyro)
 	v.mouseDirectCheck.SetChecked(cfg.MouseDirect)
 	v.fovSlider.SetValue(float64(cfg.CameraFOV))
 	v.fovLabel.SetText(fmt.Sprintf("%d°", cfg.CameraFOV))
 	v.volumeSlider.SetValue(float64(cfg.Volume))
 	v.volumeLabel.SetText(fmt.Sprintf("%d%%", cfg.Volume))
-	v.appImageCheck.SetChecked(cfg.CreateAppImage)
 }
 
 func (v *StepSettingsView) Container() fyne.CanvasObject {

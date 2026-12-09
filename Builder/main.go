@@ -19,15 +19,13 @@ func main() {
 	checkOnly := flag.Bool("check", false, "Check system prerequisites and exit")
 	installDeps := flag.Bool("install-deps", false, "Download and install missing userspace build dependencies and exit")
 	cleanupDeps := flag.Bool("cleanup-deps", false, "Delete downloaded build dependencies and intermediate build cache (or clean after --prepare)")
-	autoDeps := flag.Bool("auto-deps", false, "Automatically download missing userspace dependencies during --prepare or --build-runtime")
+	autoDeps := flag.Bool("auto-deps", false, "Automatically download missing userspace dependencies during --prepare or --build-recompiler")
 	userspaceOnly := flag.Bool("userspace-only", false, "Ignore system tools/headers and use only userspace tools")
-	buildRuntime := flag.Bool("build-runtime", false, "Build all native dependencies, rebrewu, and port runtime/tests without a game dump")
+	buildRecompiler := flag.Bool("build-recompiler", false, "Build the RebrewU recompiler and its libraries without a game dump")
 	prepare := flag.Bool("prepare", false, "Run the setup without a window, print progress lines and exit")
-	play := flag.Bool("play", false, "Start the built game and wait for it")
 	gamePath := flag.String("game", "", "Path to the player's dump folder (with --prepare)")
 
-	// Launch options players add come after ours: an unknown flag must not
-	// abort the process.
+	// An unknown flag must not abort the process.
 	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	if err := flag.CommandLine.Parse(os.Args[1:]); err == flag.ErrHelp {
 		os.Exit(0)
@@ -60,15 +58,15 @@ func main() {
 
 	repoRoot, isStandalone, err := embedded.ResolveRepoRoot()
 	if err != nil {
-		if *prepare || *play || *cleanupDeps || *buildRuntime {
+		if *prepare || *cleanupDeps || *buildRecompiler {
 			fmt.Fprintf(os.Stderr, "Resolving builder environment: %v\n", err)
 			os.Exit(exitSetupFailed)
 		}
 		fmt.Fprintf(os.Stderr, "Warning resolving builder environment: %v\n", err)
 	}
 
-	if *buildRuntime {
-		os.Exit(runBuildRuntime(repoRoot, isStandalone, *autoDeps, *cleanupDeps))
+	if *buildRecompiler {
+		os.Exit(runBuildRecompiler(repoRoot, isStandalone, *autoDeps, *cleanupDeps))
 	}
 	if *prepare {
 		os.Exit(runPrepareWithOptions(repoRoot, isStandalone, *gamePath, *autoDeps, *cleanupDeps))
@@ -76,15 +74,12 @@ func main() {
 	if *cleanupDeps {
 		os.Exit(runCleanupDeps(repoRoot, isStandalone))
 	}
-	if *play {
-		os.Exit(runPlay(repoRoot, isStandalone))
-	}
 
 	a := app.NewWithID("com.splatpc.builder")
 	a.Settings().SetTheme(&ui.SplatTheme{})
 	a.SetIcon(ui.AppIcon)
 
-	w := a.NewWindow("SplatPC - Splatoon PC Native Builder & Setup")
+	w := a.NewWindow("SplatPC - Quest Installer")
 	w.SetIcon(ui.AppIcon)
 	w.Resize(fyne.NewSize(960, 680))
 	w.CenterOnScreen()

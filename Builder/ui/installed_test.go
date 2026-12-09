@@ -14,10 +14,10 @@ import (
 
 func writeGame(t *testing.T, dir string) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(engine.PreparedMarker(dir)), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(engine.GameExecutable(dir), []byte("game"), 0755); err != nil {
+	if err := os.WriteFile(engine.PreparedMarker(dir), []byte("<menu/>"), 0644); err != nil {
 		t.Fatal(err)
 	}
 }

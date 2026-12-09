@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-
-	"splatpc-builder/prereq"
 )
 
 type LanguageOption struct {
@@ -65,10 +63,6 @@ type Configuration struct {
 	Clouds           bool
 	SunRays          bool
 	Bloom            int
-	CreateAppImage   bool // Linux single AppImage
-	UpscaleTextures  bool // HD Texturing (Real-ESRGAN AI Upscaling)
-	HasNvidiaGPU     bool
-	DetectedGPUName  string
 
 	// Step 3: Build jobs
 	ParallelJobs          int
@@ -102,7 +96,6 @@ func DefaultOnlineServer(repoRoot string) string {
 
 func DefaultConfiguration(repoRoot string) Configuration {
 	outDir := filepath.Join(repoRoot, "Game")
-	gpu := prereq.DetectGPU()
 	server := DefaultOnlineServer(repoRoot)
 
 	cfg := Configuration{
@@ -131,10 +124,6 @@ func DefaultConfiguration(repoRoot string) Configuration {
 		Clouds:           true,
 		SunRays:          true,
 		Bloom:            25,
-		CreateAppImage:   runtime.GOOS == "linux",
-		UpscaleTextures:  gpu.IsNvidia, // Automatically enabled on compatible NVIDIA GPUs!
-		HasNvidiaGPU:     gpu.IsNvidia,
-		DetectedGPUName:  gpu.Name,
 		ParallelJobs:     CalculateDefaultJobs(),
 		CleanBuild:       false,
 	}

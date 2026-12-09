@@ -1,6 +1,6 @@
-name: Linux CI
+name: Host tests (Linux)
 
-# Off on this branch: only the Android (Quest 3) build runs on push. Start it by hand if needed.
+# Runtime and recompiler tests on a Linux host; no game is built. Off on push: start it by hand if needed.
 on:
   workflow_dispatch:
 
@@ -10,7 +10,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: Build & Test (Linux)
+    name: Runtime tests (Linux host)
     runs-on: ubuntu-24.04
 
     steps:

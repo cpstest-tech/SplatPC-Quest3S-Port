@@ -22,8 +22,8 @@ func TestToolSpecsCoverSupportedPlatforms(t *testing.T) {
 		goos, goarch string
 		wantIDs      []string
 	}{
-		{"linux", "amd64", []string{"cmake", "ninja", "python3", "compiler", "appimagetool"}},
-		{"linux", "arm64", []string{"cmake", "ninja", "python3", "compiler", "appimagetool"}},
+		{"linux", "amd64", []string{"cmake", "ninja", "python3", "compiler"}},
+		{"linux", "arm64", []string{"cmake", "ninja", "python3", "compiler"}},
 		{"windows", "amd64", []string{"cmake", "ninja", "python3", "compiler"}},
 		{"windows", "arm64", []string{"cmake", "ninja", "python3", "compiler"}},
 	} {
@@ -44,8 +44,8 @@ func TestToolSpecsCoverSupportedPlatforms(t *testing.T) {
 }
 
 func TestOrderToolIDsPlacesPythonBeforeCompiler(t *testing.T) {
-	got := orderToolIDs([]string{"appimagetool", "compiler", "ninja", "cmake", "python3"})
-	want := []string{"python3", "cmake", "ninja", "compiler", "appimagetool"}
+	got := orderToolIDs([]string{"compiler", "ninja", "cmake", "python3"})
+	want := []string{"python3", "cmake", "ninja", "compiler"}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("orderToolIDs = %v, want %v", got, want)
@@ -59,7 +59,7 @@ func TestDownloadableMissingToolsFiltersFoundItems(t *testing.T) {
 			{ID: "cmake", Found: true},
 			{ID: "python3", Found: false},
 			{ID: "ninja", Found: false},
-			{ID: "display_headers", Found: false},
+			{ID: "zlib", Found: false},
 		},
 	}
 	got := DownloadableMissingTools(report)
@@ -201,7 +201,7 @@ func TestUserspaceOnlyIgnoresSystemTools(t *testing.T) {
 	if _, ok := LookPath("sh"); ok {
 		t.Errorf("expected LookPath to ignore system tools when SPLATPC_USERSPACE_ONLY=1")
 	}
-	if HasSystemVulkan() || HasSystemZlib() || HasSystemCurl() {
+	if HasSystemZlib() {
 		t.Errorf("expected HasSystem* to return false when SPLATPC_USERSPACE_ONLY=1")
 	}
 	report := RunChecks()

@@ -22,8 +22,8 @@ func troubleshootingTopics(logPath string) []troubleshootingTopic {
 		{"The build failed", "Everything the build printed is in this file:\n\n`" + logPath + "`\n\n" +
 			"**Copy Logs** on the build page copies the same output. Attach it when you open an issue on GitHib."},
 		{"Tools are missing", "The **Prerequisites** page lists what is missing.\n\n" +
-			"- Click **Download & Install Dependencies (100% Userspace)** to download CMake, Python, Ninja, the C++ toolchain, and AppImageTool directly from official sources into your user cache — no root or administrator password needed.\n" +
-			"- After the build finishes, you can delete all downloaded dependencies and build files from the final **Play** page (or automatically via Step 3) to reclaim disk space.\n" +
+			"- Click **Download & Install Dependencies (100% Userspace)** to download CMake, Python, Ninja, and the C++ toolchain directly from official sources into your user cache — no root or administrator password needed.\n" +
+			"- After the build finishes, you can delete all downloaded dependencies and build files from the final page (or automatically via Step 3) to reclaim disk space.\n" +
 			"- Alternatively, you can still use **Run in Terminal (System)** or your distribution's package manager."},
 		{"\"Visual Studio is not installed\" although it is", "The Builder needs the **C++** part of Visual Studio. " +
 			"Open the **Visual Studio Installer**, click **Modify** and tick **Desktop development with C++**. " +
@@ -34,20 +34,14 @@ func troubleshootingTopics(logPath string) []troubleshootingTopic {
 			"- Windows: if typing `python` opens the Microsoft Store, that is only a shortcut. The Builder also tries `py -3`. " +
 			"Turning the shortcuts off under *Settings > Apps > Advanced app settings > App execution aliases* helps other programs too.\n" +
 			"- Linux: Debian 12 and Ubuntu 22.04 ship an older Python. Install a newer one or use a newer release."},
-		{"\"Unsupported game version\"", "Your `code/Gambit.rpx` matches none of the supported versions. " +
+		{"\"Unsupported game version\"", "The Quest needs the **European** copy of the game with **update 288**. " +
 			"Use a clean dump from your own console (folders `code`, `content`, `meta`). " +
 			"Select the **base game (v16)** as the base ROM and add the v288 update with **Add update or mod...**, not the other way round."},
 		{"The build fails with an odd path error", "Brackets, accents or other special characters in a folder name " +
 			"(for example `...-main(1)` after downloading the ZIP twice) can break the C++ tools. " +
 			"Move the files to a short, plain folder such as `C:\\SplatPC` and build again."},
-		{"The game opens and closes right away", "- Start it from the Builder" +
-			"- The game needs Vulkan 1.3: update your graphics driver (NVIDIA, AMD or Intel).\n" +
-			"- Windows: a message about `MSVCP140.dll` or `VCRUNTIME140.dll` means the Visual C++ runtime is missing: " +
-			"`winget install --id Microsoft.VCRedist.2015+.x64 -e`"},
-		{"\"No dumped textures found\" (HD textures)", "The upscaler works on textures the game recorded while you played. " +
-			"Turn on HD texturing, play for a while (plaza, Octo Valley, a few stages), close the game, then click **Upscale Dumped Textures**."},
-		{"My installed game is not detected", "The Builder looks in the folder of its last successful build and in its default `Game` folder. " +
-			"A game built into another folder (or from an older setup) is found once the Builder has built into that folder."},
+		{"My prepared files are not detected", "The Builder looks in the folder of its last successful build and in its default `Game` folder. " +
+			"Files prepared in another folder (or by an older setup) are found once the Builder has prepared them in that folder."},
 	}
 	if runtime.GOOS != "windows" {
 		// The Visual Studio and winget topics only apply to Windows

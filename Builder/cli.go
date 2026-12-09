@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"time"
 
 	"splatpc-builder/engine"
@@ -16,17 +16,15 @@ import (
 	"splatpc-builder/settings"
 )
 
-// Exit codes of the headless modes, shown as a message instead of a crash
-// report by the launcher. The game itself only ever exits 0 or 1.
+// Exit codes of the headless modes.
 const (
 	exitSetupFailed    = 1
 	exitMissingTools   = 2
 	exitUnsupportedROM = 3
-	exitNotBuiltYet    = 4
 )
 
-// runPrepare builds the port without a window, for the launcher's setup
-// screen: it prints progress lines as it goes and returns the exit code.
+// runPrepare prepares the Quest files without a window: it prints progress
+// lines as it goes and returns the exit code.
 func runPrepare(repoRoot string, standalone bool, gamePath string) int {
 	return runPrepareWithOptions(repoRoot, standalone, gamePath, false, false)
 }
@@ -45,9 +43,16 @@ func runPrepareWithOptions(repoRoot string, standalone bool, gamePath string, au
 	// The build matches code/Gambit.rpx against the sealed manifests too; do
 	// it here so a wrong copy fails the setup with a clear exit code instead
 	// of hours into the build.
-	if out, err := selectManifest(repoRoot, gamePath); err != nil && !errors.Is(err, exec.ErrNotFound) {
+	out, err := selectManifest(repoRoot, gamePath)
+	if err != nil && !errors.Is(err, exec.ErrNotFound) {
 		fmt.Fprintf(os.Stderr, "Unsupported game version:\n%s\n", out)
 		return exitUnsupportedROM
+	}
+	if err == nil {
+		if err := engine.CheckQuestManifest(strings.TrimSpace(string(out))); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return exitUnsupportedROM
+		}
 	}
 
 	report := prereq.RunChecks()
@@ -76,8 +81,8 @@ func runPrepareWithOptions(repoRoot string, standalone bool, gamePath string, au
 	cfg.OutputDir = settings.OutputDirFor(repoRoot, standalone)
 	cfg.BaseDumpPath = gamePath
 	cfg.CleanupDepsAfterBuild = cleanupDeps
-	// A rebuild keeps what the player set in the launcher: settings.ini is
-	// rewritten from the configuration below, so start from the current file.
+	// A rebuild keeps what the player set before: settings.ini is rewritten
+	// from the configuration below, so start from the current file.
 	_ = settings.LoadSettingsIni(filepath.Join(cfg.OutputDir, "settings.ini"), &cfg)
 
 	exit := exitSetupFailed
@@ -88,7 +93,7 @@ func runPrepareWithOptions(repoRoot string, standalone bool, gamePath string, au
 		OnLog: func(line string) {
 			fmt.Println(line)
 		},
-		OnDone: func(success bool, err error, _ time.Duration, _ string) {
+		OnDone: func(success bool, err error, _ time.Duration) {
 			if success {
 				settings.RemoveOldBuild(repoRoot, cfg.OutputDir, func(format string, args ...interface{}) {
 					fmt.Printf(format+"\n", args...)
@@ -103,40 +108,7 @@ func runPrepareWithOptions(repoRoot string, standalone bool, gamePath string, au
 	return exit
 }
 
-// runPlay starts the built game the way the launcher scripts do and waits for
-// it, so the session can be backed up as soon as it closes.
-func runPlay(repoRoot string, standalone bool) int {
-	cfg := settings.DefaultConfiguration(repoRoot)
-	cfg.OutputDir = settings.OutputDirFor(repoRoot, standalone)
-	_ = settings.LoadSettingsIni(filepath.Join(cfg.OutputDir, "settings.ini"), &cfg)
-
-	exeName := "Splatoon"
-	if runtime.GOOS == "windows" {
-		exeName = "Splatoon.exe"
-	}
-	if _, err := os.Stat(filepath.Join(cfg.OutputDir, exeName)); err != nil {
-		fmt.Fprintf(os.Stderr, "The game is not built yet (%s); run the setup first.\n", cfg.OutputDir)
-		return exitNotBuiltYet
-	}
-
-	cmd, err := engine.LaunchGame(cfg.OutputDir, cfg, func(format string, args ...interface{}) {
-		fmt.Printf(format+"\n", args...)
-	})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return exitSetupFailed
-	}
-	if err := cmd.Wait(); err != nil {
-		if code := cmd.ProcessState.ExitCode(); code > 0 {
-			return code
-		}
-		fmt.Fprintln(os.Stderr, err)
-		return exitSetupFailed
-	}
-	return 0
-}
-
-func runBuildRuntime(repoRoot string, standalone, autoDeps, cleanupDeps bool) int {
+func runBuildRecompiler(repoRoot string, standalone, autoDeps, cleanupDeps bool) int {
 	report := prereq.RunChecks()
 	if !report.AllRequiredMet && autoDeps && len(report.MissingDownloadable) > 0 {
 		if err := prereq.InstallUserspaceTools(context.Background(), report.MissingDownloadable, func(format string, args ...interface{}) {
@@ -158,12 +130,14 @@ func runBuildRuntime(repoRoot string, standalone, autoDeps, cleanupDeps bool) in
 	}
 	cfg := settings.DefaultConfiguration(repoRoot)
 	cfg.OutputDir = settings.OutputDirFor(repoRoot, standalone)
-	if err := engine.RunRuntimeBuild(context.Background(), repoRoot, cfg, true, func(line string) {
+	exe, err := engine.RunRecompilerBuild(context.Background(), repoRoot, cfg, func(line string) {
 		fmt.Println(line)
-	}); err != nil {
-		fmt.Fprintf(os.Stderr, "Runtime build failed: %v\n", err)
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Recompiler build failed: %v\n", err)
 		return exitSetupFailed
 	}
+	fmt.Printf("RebrewU ready: %s\n", exe)
 	if cleanupDeps {
 		if _, err := engine.CleanupAfterBuild(repoRoot, cfg.OutputDir, true, func(format string, args ...interface{}) {
 			fmt.Printf(format+"\n", args...)

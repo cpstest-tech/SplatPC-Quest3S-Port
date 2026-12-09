@@ -17,14 +17,14 @@ const wingetFlags = "-e --accept-source-agreements --accept-package-agreements"
 
 // linuxPackages names the package that provides each check, per package manager.
 var linuxPackages = map[string]map[string]string{
-	"debian": {"cmake": "cmake", "python3": "python3", "compiler": "g++", "vulkan": "libvulkan-dev",
-		"zlib": "zlib1g-dev", "libcurl": "libcurl4-openssl-dev"},
-	"fedora": {"cmake": "cmake", "python3": "python3", "compiler": "gcc-c++", "vulkan": "vulkan-headers",
-		"zlib": "zlib-devel", "libcurl": "libcurl-devel"},
-	"arch": {"cmake": "cmake", "python3": "python", "compiler": "gcc", "vulkan": "vulkan-headers",
-		"zlib": "zlib", "libcurl": "curl"},
-	"opensuse": {"cmake": "cmake", "python3": "python3", "compiler": "gcc-c++", "vulkan": "vulkan-headers",
-		"zlib": "zlib-devel", "libcurl": "libcurl-devel"},
+	"debian": {"cmake": "cmake", "python3": "python3", "compiler": "g++",
+		"zlib": "zlib1g-dev"},
+	"fedora": {"cmake": "cmake", "python3": "python3", "compiler": "gcc-c++",
+		"zlib": "zlib-devel"},
+	"arch": {"cmake": "cmake", "python3": "python", "compiler": "gcc",
+		"zlib": "zlib"},
+	"opensuse": {"cmake": "cmake", "python3": "python3", "compiler": "gcc-c++",
+		"zlib": "zlib-devel"},
 }
 
 var linuxInstall = map[string]string{
@@ -100,7 +100,7 @@ func windowsInstallSteps(missing []string, partialVS *VisualStudio) []InstallSte
 
 // manualInstallHint is shown when no install command is known for this system.
 const manualInstallHint = "Install with your package manager: cmake, a C++ compiler (g++ or clang++), python3 (3.12 or newer), " +
-	"and the Vulkan headers, zlib and libcurl development packages"
+	"and the zlib development package"
 
 func installScript(steps []InstallStep, missing []string) string {
 	if len(steps) == 0 {

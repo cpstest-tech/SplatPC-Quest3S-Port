@@ -89,7 +89,6 @@ jobs:
 
           cp Builder/splatpc-builder "$APPDIR/usr/bin/splatpc-builder"
           chmod +x "$APPDIR/usr/bin/splatpc-builder"
-          cp recomplauncher.json "$APPDIR/recomplauncher.json"
 
           printf '#!/usr/bin/env bash\nHERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\nexport PATH="$HERE/usr/bin:$PATH"\nexec "$HERE/usr/bin/splatpc-builder" "$@"\n' > "$APPDIR/AppRun"
           chmod +x "$APPDIR/AppRun"
@@ -100,7 +99,7 @@ jobs:
             echo "Name=SplatPC Builder"
             echo "Exec=AppRun"
             echo "Icon=splatpc-builder"
-            echo "Comment=Native Splatoon PC Port Builder and Setup"
+            echo "Comment=Prepares Splatoon for the Meta Quest"
             echo "Categories=Game;Development;Utility;"
             echo "Terminal=false"
             echo "StartupNotify=true"
@@ -168,7 +167,7 @@ jobs:
       - name: Package Windows release zip
         shell: pwsh
         run: |
-          Compress-Archive -Force -Path SplatPC-Builder.exe, recomplauncher.json -DestinationPath SplatPC-Builder-Windows-x64.zip
+          Compress-Archive -Force -Path SplatPC-Builder.exe -DestinationPath SplatPC-Builder-Windows-x64.zip
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -231,7 +230,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
-          name: Splatoon 1 PC Port ${{ steps.tag.outputs.tag }}
+          name: SplatPC Quest ${{ steps.tag.outputs.tag }}
           generate_release_notes: true
           make_latest: true
           body: |
@@ -242,9 +241,8 @@ jobs:
             | Windows 10/11 (x64) | `SplatPC-Builder-Windows-x64.zip` | Unzip and run `SplatPC-Builder.exe` |
             | Linux (x64) | `SplatPC-Builder-x86_64.AppImage` | `chmod +x SplatPC-Builder-x86_64.AppImage && ./SplatPC-Builder-x86_64.AppImage` |
 
-            The builder tool automatically configures prerequisites, verifies your Splatoon dump, and compiles the native PC port.
+            The builder sets up its tools, checks your Splatoon dump (Europe, base game v16 + update 288) and prepares the game for the Meta Quest.
             No game files are included (you need your own dump of Splatoon).
-            Works with [RecompLauncher](https://recomplauncher.com): install, set up and start the port from the launcher.
             Checksums: `SHA256SUMS.txt`.
           files: |
             release-assets/SplatPC-Builder-x86_64.AppImage
@@ -252,4 +250,3 @@ jobs:
             release-assets/SHA256SUMS.txt
             release-assets/SHA256SUMS-BUILDER.txt
             release-assets/integrity-manifest.txt
-            recomplauncher.json

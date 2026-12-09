@@ -81,7 +81,6 @@ server.json
 # scripts/: only the maintained tools are tracked. One-off experiment scripts
 # and generated files (such as integrity-manifest.txt) stay untracked.
 /scripts/*
-!/scripts/hd_textures.py
 !/scripts/build-android-runtime.sh
 !/scripts/build-android-probe-apk.sh
 !/scripts/build-android-game-apk.sh

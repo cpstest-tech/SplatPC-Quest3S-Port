@@ -8,10 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
-	"splatpc-builder/prereq"
 	"splatpc-builder/proc"
 )
 
@@ -120,51 +118,9 @@ func (b dependencyBuilder) install(dep sourceDependency) (string, error) {
 	return dir, nil
 }
 
-func volkDependency(vulkanHeaders string) sourceDependency {
-	options := []string{"-DVOLK_INSTALL=ON"}
-	if vulkanHeaders != "" {
-		options = append(options, "-DVULKAN_HEADERS_INSTALL_DIR="+vulkanHeaders, "-DCMAKE_PREFIX_PATH="+vulkanHeaders)
-	}
-	return sourceDependency{
-		name:      "volk",
-		url:       "https://github.com/zeux/volk/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz",
-		archive:   "volk-1.4.363.tar.gz",
-		options:   options,
-		installed: []string{"volkConfig.cmake", "volk-config.cmake"},
-	}
-}
-
-func curlDependencyFor(goos string) sourceDependency {
-	opts := []string{
-		"-DBUILD_SHARED_LIBS=OFF", "-DBUILD_STATIC_LIBS=ON", "-DBUILD_CURL_EXE=OFF", "-DBUILD_TESTING=OFF",
-		"-DBUILD_LIBCURL_DOCS=OFF", "-DBUILD_MISC_DOCS=OFF", "-DENABLE_CURL_MANUAL=OFF",
-		"-DCURL_USE_LIBPSL=OFF", "-DCURL_USE_LIBSSH2=OFF", "-DCURL_ZLIB=OFF",
-		"-DCURL_ZSTD=OFF", "-DCURL_BROTLI=OFF", "-DUSE_NGHTTP2=OFF", "-DUSE_LIBIDN2=OFF", "-DCURL_DISABLE_LDAP=ON",
-	}
-	if goos == "windows" {
-		opts = append(opts, "-DCURL_USE_SCHANNEL=ON")
-	} else {
-		opts = append(opts, "-DCURL_ENABLE_SSL=OFF", "-DHTTP_ONLY=ON")
-	}
-	return sourceDependency{
-		name:      "curl",
-		url:       "https://github.com/curl/curl/releases/download/curl-8_11_1/curl-8.11.1.tar.gz",
-		archive:   "curl-8.11.1.tar.gz",
-		options:   opts,
-		installed: []string{"CURLConfig.cmake"},
-	}
-}
-
 // Libraries built from official upstream sources in userspace as static
-// Release libraries, so rebrewu and the game need no system dev packages or extra DLLs.
+// Release libraries, so rebrewu needs no system dev packages or extra DLLs.
 var (
-	vulkanHeadersDependency = sourceDependency{
-		name:      "vulkan-headers",
-		url:       "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz",
-		archive:   "Vulkan-Headers-1.4.363.tar.gz",
-		options:   []string{"-DVULKAN_HEADERS_ENABLE_TESTS=OFF", "-DVULKAN_HEADERS_ENABLE_MODULE=OFF"},
-		installed: []string{"VulkanHeadersConfig.cmake"},
-	}
 	zlibDependency = sourceDependency{
 		name:      "zlib",
 		url:       "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
@@ -172,32 +128,17 @@ var (
 		options:   []string{"-DZLIB_BUILD_EXAMPLES=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"},
 		installed: []string{"zlib.h"},
 	}
-	curlDependency = curlDependencyFor(runtime.GOOS)
 )
 
 // zlibStaticNames are the static library names zlib's CMake build installs.
 var zlibStaticNames = []string{"zlibstatic.lib", "zs.lib", "libzlibstatic.a", "libz.a"}
 
-// bundledLibraries holds the CMake definitions pointing rebrewu and the game
-// at the libraries the Builder built.
+// bundledLibraries holds the CMake definitions pointing rebrewu at the
+// libraries the Builder built.
 type bundledLibraries struct {
-	vulkanHeaders string // install prefix, empty when the system provides it
-	zlibDefines   []string
-	gameDefines   []string
-	prefixes      []string
-}
-
-func installVulkanHeaders(b dependencyBuilder) (bundledLibraries, error) {
-	dir, err := b.install(vulkanHeadersDependency)
-	if err != nil {
-		return bundledLibraries{}, err
-	}
-	prefix := b.prefix(vulkanHeadersDependency)
-	return bundledLibraries{
-		vulkanHeaders: prefix,
-		gameDefines:   []string{"-DVulkanHeaders_DIR=" + dir},
-		prefixes:      []string{prefix},
-	}, nil
+	zlibDefines []string
+	gameDefines []string
+	prefixes    []string
 }
 
 func installZlib(b dependencyBuilder, libs *bundledLibraries) error {
@@ -215,48 +156,11 @@ func installZlib(b dependencyBuilder, libs *bundledLibraries) error {
 	return nil
 }
 
-func installCurl(b dependencyBuilder, libs *bundledLibraries) error {
-	curlDir, err := b.install(curlDependencyFor(runtime.GOOS))
-	if err != nil {
-		return err
-	}
-	libs.gameDefines = append(libs.gameDefines, "-DCURL_DIR="+curlDir)
-	libs.prefixes = append(libs.prefixes, b.prefix(curlDependency))
-	return nil
-}
-
-func installZlibAndCurl(b dependencyBuilder, libs *bundledLibraries) error {
-	if err := installZlib(b, libs); err != nil {
-		return err
-	}
-	return installCurl(b, libs)
-}
-
 // zlibDefines points FindZLIB at one library. ZLIB_LIBRARY_RELEASE is set
 // too: FindZLIB links a cached ZLIB_LIBRARY_RELEASE before ZLIB_LIBRARY, so a
 // build folder that once found another zlib would keep linking its DLL.
 func zlibDefines(include, library string) []string {
 	return []string{"-DZLIB_INCLUDE_DIR=" + include, "-DZLIB_LIBRARY=" + library, "-DZLIB_LIBRARY_RELEASE=" + library}
-}
-
-// locateVolk prefers volk the Builder installed, then a system volk (when not
-// using the hermetic userspace compiler), and builds it otherwise.
-func locateVolk(b dependencyBuilder, dep sourceDependency) (string, string, error) {
-	if dir, ok := b.installedDir(dep); ok {
-		return dir, b.prefix(dep), nil
-	}
-	if !prereq.UsingUserspaceCompiler() {
-		if config, err := findVolkConfig(b.buildDir); err == nil && !strings.HasPrefix(config, b.prefix(dep)) {
-			dir := filepath.Dir(config)
-			p := filepath.Dir(dir)
-			if filepath.Base(p) == "cmake" {
-				p = filepath.Dir(p)
-			}
-			return dir, filepath.Dir(p), nil
-		}
-	}
-	dir, err := b.install(dep)
-	return dir, b.prefix(dep), err
 }
 
 const (

@@ -9,11 +9,11 @@ import (
 
 func TestInstalledDirNeedsTheReleaseStamp(t *testing.T) {
 	b := dependencyBuilder{prefixRoot: t.TempDir()}
-	dep := volkDependency("")
-	cfgDir := filepath.Join(b.prefix(dep), "lib", "cmake", "volk")
-	writeDummy(t, filepath.Join(cfgDir, "volkConfig.cmake"))
+	dep := zlibDependency
+	cfgDir := filepath.Join(b.prefix(dep), "include")
+	writeDummy(t, filepath.Join(cfgDir, "zlib.h"))
 
-	// A volk installed by an older Builder may be a Debug build.
+	// A zlib installed by an older Builder may be a Debug build.
 	if _, ok := b.installedDir(dep); ok {
 		t.Errorf("expected an install without a stamp to be rebuilt")
 	}
@@ -29,31 +29,6 @@ func TestInstalledDirNeedsTheReleaseStamp(t *testing.T) {
 	}
 	if dir, ok := b.installedDir(dep); !ok || dir != cfgDir {
 		t.Errorf("expected %s, got %q (found=%v)", cfgDir, dir, ok)
-	}
-}
-
-func TestVolkUsesTheBundledVulkanHeaders(t *testing.T) {
-	options := strings.Join(volkDependency(`C:\deps\vulkan-headers`).options, " ")
-	if !strings.Contains(options, `-DVULKAN_HEADERS_INSTALL_DIR=C:\deps\vulkan-headers`) {
-		t.Errorf("expected volk to be pointed at the Vulkan headers, got %s", options)
-	}
-	if strings.Contains(strings.Join(volkDependency("").options, " "), "VULKAN_HEADERS") {
-		t.Errorf("expected no Vulkan headers option without bundled headers")
-	}
-}
-
-func TestBundledLibrariesAreStatic(t *testing.T) {
-	winOptions := strings.Join(curlDependencyFor("windows").options, " ")
-	for _, want := range []string{"-DBUILD_SHARED_LIBS=OFF", "-DBUILD_STATIC_LIBS=ON", "-DCURL_USE_SCHANNEL=ON"} {
-		if !strings.Contains(winOptions, want) {
-			t.Errorf("expected %s in the Windows curl options", want)
-		}
-	}
-	linuxOptions := strings.Join(curlDependencyFor("linux").options, " ")
-	for _, want := range []string{"-DBUILD_SHARED_LIBS=OFF", "-DBUILD_STATIC_LIBS=ON", "-DCURL_ENABLE_SSL=OFF"} {
-		if !strings.Contains(linuxOptions, want) {
-			t.Errorf("expected %s in the Linux curl options", want)
-		}
 	}
 }
 

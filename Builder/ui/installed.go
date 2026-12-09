@@ -30,7 +30,7 @@ func rememberBuild(prefs fyne.Preferences, dir string, builtAt time.Time, durati
 	prefs.SetFloat(prefLastSeconds, duration.Seconds())
 }
 
-// findInstalledBuild looks for a built game in the folder of the last build,
+// findInstalledBuild looks for prepared Quest files in the folder of the last build,
 // then in the default output folder.
 func findInstalledBuild(prefs fyne.Preferences, defaultDir string) (installedBuild, bool) {
 	lastDir := prefs.String(prefLastOutputDir)
@@ -38,7 +38,7 @@ func findInstalledBuild(prefs fyne.Preferences, defaultDir string) (installedBui
 		if dir == "" {
 			continue
 		}
-		info, err := os.Stat(engine.GameExecutable(dir))
+		info, err := os.Stat(engine.PreparedMarker(dir))
 		if err != nil || info.IsDir() {
 			continue
 		}

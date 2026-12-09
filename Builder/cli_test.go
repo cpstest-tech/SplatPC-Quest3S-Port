@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -36,28 +35,5 @@ func TestRunPrepareRejectsAnUnsupportedCopy(t *testing.T) {
 	}
 	if got := runPrepare("..", false, dump); got != exitUnsupportedROM {
 		t.Errorf("Expected exit code %d for an unsupported copy, got %d", exitUnsupportedROM, got)
-	}
-}
-
-func TestRunPlayNeedsABuiltGame(t *testing.T) {
-	if got := runPlay(t.TempDir(), false); got != exitNotBuiltYet {
-		t.Errorf("Expected exit code %d before the build, got %d", exitNotBuiltYet, got)
-	}
-}
-
-func TestRunPlayReturnsTheGameExitCode(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the stand-in game is a shell script")
-	}
-	repoRoot := t.TempDir()
-	gameDir := filepath.Join(repoRoot, "Game")
-	if err := os.MkdirAll(gameDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(gameDir, "Splatoon"), []byte("#!/bin/sh\nexit 7\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if got := runPlay(repoRoot, false); got != 7 {
-		t.Errorf("Expected the game's exit code 7, got %d", got)
 	}
 }

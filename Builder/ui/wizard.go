@@ -241,14 +241,14 @@ func (w *Wizard) StartBuild() {
 			OnLog: func(line string) {
 				w.buildingView.AppendLog(line)
 			},
-			OnDone: func(success bool, err error, elapsed time.Duration, appImagePath string) {
+			OnDone: func(success bool, err error, elapsed time.Duration) {
 				fyne.Do(func() {
 					w.building = false
 					w.cancelFunc = nil
 					w.buildingView.StopTimer()
 					if success {
 						rememberBuild(w.app.Preferences(), w.config.OutputDir, time.Now(), elapsed)
-						w.doneView.SetSuccess(elapsed, appImagePath)
+						w.doneView.SetSuccess(elapsed)
 						w.GoToStep(StepDone)
 					} else if ctx.Err() == context.Canceled {
 						dialog.ShowInformation("Cancelled", "Build was cancelled by the user.", w.window)

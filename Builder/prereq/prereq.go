@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -148,105 +147,21 @@ func RunChecks() CheckReport {
 	}
 	report.Items = append(report.Items, ninjaItem)
 
-	// 5. Vulkan Headers / SDK
-	vulkanItem := CheckItem{
-		ID:       "vulkan",
-		Name:     "Vulkan Headers / SDK",
+	// 5. zlib (rebrewu reads compressed RPX sections; built in userspace when absent)
+	zlibItem := CheckItem{
+		ID:       "zlib",
+		Name:     "zlib development headers",
 		Category: "Library",
 		Required: true,
-	}
-	checkVulkan(&vulkanItem)
-	report.Items = append(report.Items, vulkanItem)
-
-	// 6. Linux specific libraries & tools
-	if runtime.GOOS == "linux" {
-		// appimagetool (Optional for AppImage packaging)
-		appImageItem := CheckItem{
-			ID:           "appimagetool",
-			Name:         "AppImageTool (Linux AppImage)",
-			Category:     "Tool",
-			Required:     false,
-			Downloadable: true,
-		}
-		if path, ok := LookPath("appimagetool"); ok {
-			appImageItem.Found = true
-			appImageItem.Path = path
-			if isUnderDir(path, toolsRoot) {
-				appImageItem.Userspace = true
-				appImageItem.Version = "userspace"
-			} else {
-				appImageItem.Version = "System"
-			}
-		} else {
-			appImageItem.ErrorMsg = "Optional (needed for standalone Linux AppImage packaging)"
-		}
-		report.Items = append(report.Items, appImageItem)
-
-		// zlib (built in userspace when absent on system)
-		zlibItem := CheckItem{
-			ID:       "zlib",
-			Name:     "zlib development headers",
-			Category: "Library",
-			Required: true,
-			Found:    true,
-		}
-		if HasSystemZlib() && !UsingUserspaceCompiler() {
-			zlibItem.Version = "System"
-		} else {
-			zlibItem.Userspace = true
-			zlibItem.Version = "built by the Builder (userspace)"
-		}
-		report.Items = append(report.Items, zlibItem)
-
-		// libcurl (built in userspace when absent on system)
-		curlItem := CheckItem{
-			ID:       "libcurl",
-			Name:     "libcurl development headers",
-			Category: "Library",
-			Required: true,
-			Found:    true,
-		}
-		if HasSystemCurl() && !UsingUserspaceCompiler() {
-			curlItem.Version = "System"
-		} else {
-			curlItem.Userspace = true
-			curlItem.Version = "built by the Builder (userspace)"
-		}
-		report.Items = append(report.Items, curlItem)
-
-		// X11 / Wayland
-		displayItem := CheckItem{
-			ID:       "display_headers",
-			Name:     "X11 / Wayland development headers",
-			Category: "Library",
-			Required: false,
-		}
-		if fileExists("/usr/include/X11/Xlib.h") || fileExists("/usr/include/wayland-client.h") {
-			displayItem.Found = true
-		} else {
-			displayItem.ErrorMsg = "Missing X11/Wayland headers; SDL2 may build without a window backend"
-		}
-		report.Items = append(report.Items, displayItem)
-	}
-
-	// 7. Graphics Hardware & HD Texturing capability
-	gpu := DetectGPU()
-	gpuItem := CheckItem{
-		ID:       "gpu_nvidia",
-		Name:     "Graphics Card (GPU)",
-		Category: "Hardware",
-		Required: false,
 		Found:    true,
-		Version:  gpu.Name,
 	}
-	if gpu.IsNvidia {
-		gpuItem.Name = "NVIDIA GPU (CUDA / HD Textures)"
-		gpuItem.ErrorMsg = "Compatible NVIDIA GPU detected: " + gpu.Name
+	if HasSystemZlib() && !UsingUserspaceCompiler() {
+		zlibItem.Version = "System"
 	} else {
-		gpuItem.Name = "Graphics Card (GPU)"
-		gpuItem.ErrorMsg = gpu.StatusMessage
+		zlibItem.Userspace = true
+		zlibItem.Version = "built by the Builder (userspace)"
 	}
-	report.Items = append(report.Items, gpuItem)
+	report.Items = append(report.Items, zlibItem)
 
 	// Calculate overall required status
 	report.AllRequiredMet = true
@@ -383,85 +298,12 @@ func setCompilerFound(item *CheckItem, path, cmdName string, userspace bool) {
 	}
 }
 
-// HasSystemVulkan reports whether Vulkan headers are available from the OS or VULKAN_SDK.
-func HasSystemVulkan() bool {
-	if runtime.GOOS == "windows" || UserspaceOnly() {
-		return false
-	}
-	if os.Getenv("VULKAN_SDK") != "" {
-		return true
-	}
-	if pkgConfigExists("vulkan") || pkgConfigExists("VulkanHeaders") {
-		return true
-	}
-	paths := []string{
-		"/usr/include/vulkan/vulkan.h",
-		"/usr/local/include/vulkan/vulkan.h",
-		"/usr/share/cmake/VulkanHeaders/VulkanHeadersConfig.cmake",
-		"/usr/lib/cmake/VulkanHeaders/VulkanHeadersConfig.cmake",
-	}
-	for _, p := range paths {
-		if fileExists(p) {
-			return true
-		}
-	}
-	return false
-}
-
 // HasSystemZlib reports whether zlib development headers are present on the OS.
 func HasSystemZlib() bool {
 	if runtime.GOOS != "linux" || UserspaceOnly() {
 		return false
 	}
 	return fileExists("/usr/include/zlib.h") || fileExists("/usr/local/include/zlib.h") || pkgConfigExists("zlib")
-}
-
-// HasSystemCurl reports whether libcurl development headers are present on the OS.
-func HasSystemCurl() bool {
-	if runtime.GOOS != "linux" || UserspaceOnly() {
-		return false
-	}
-	return fileExists("/usr/include/curl/curl.h") || fileExists("/usr/local/include/curl/curl.h") || pkgConfigExists("libcurl")
-}
-
-func checkVulkan(item *CheckItem) {
-	if runtime.GOOS == "windows" {
-		// The Builder downloads and builds Vulkan-Headers itself on Windows.
-		item.Found = true
-		item.Userspace = true
-		item.Version = "built by the Builder (userspace)"
-		return
-	}
-	if !UsingUserspaceCompiler() {
-		if os.Getenv("VULKAN_SDK") != "" {
-			item.Found = true
-			item.Path = os.Getenv("VULKAN_SDK")
-			item.Version = "SDK"
-			return
-		}
-		if pkgConfigExists("vulkan") || pkgConfigExists("VulkanHeaders") {
-			item.Found = true
-			item.Version = "System Headers"
-			return
-		}
-		paths := []string{
-			"/usr/include/vulkan/vulkan.h",
-			"/usr/local/include/vulkan/vulkan.h",
-			"/usr/share/cmake/VulkanHeaders/VulkanHeadersConfig.cmake",
-			"/usr/lib/cmake/VulkanHeaders/VulkanHeadersConfig.cmake",
-		}
-		for _, p := range paths {
-			if fileExists(p) {
-				item.Found = true
-				item.Path = filepath.Dir(p)
-				item.Version = "System Headers"
-				return
-			}
-		}
-	}
-	item.Found = true
-	item.Userspace = true
-	item.Version = "built by the Builder (userspace)"
 }
 
 func fileExists(p string) bool {

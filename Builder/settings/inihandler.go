@@ -93,8 +93,6 @@ func LoadSettingsIni(filePath string, cfg *Configuration) error {
 			if val != "" {
 				cfg.ConsoleRegion = val
 			}
-		case "hd_textures", "upscale_textures":
-			cfg.UpscaleTextures = (val != "0")
 		case "online_server":
 			cfg.OnlineServer = val
 			cfg.EnableOnline = (val != "")
@@ -149,7 +147,6 @@ func WriteSettingsIni(cfg Configuration, outFolder string) error {
 		"gyro_invert_pitch": strconv.Itoa(boolToInt(cfg.GyroInvertPitch)),
 		"mouse_sensitivity": strconv.Itoa(cfg.MouseSensitivity),
 		"mouse_direct":      strconv.Itoa(boolToInt(cfg.MouseDirect)),
-		"hd_textures":       strconv.Itoa(boolToInt(cfg.UpscaleTextures)),
 		"volume":            strconv.Itoa(cfg.Volume),
 		"shader_quality":    strconv.Itoa(cfg.ShaderQuality),
 		"day_cycle":         strconv.Itoa(boolToInt(cfg.DayCycle)),
@@ -243,7 +240,6 @@ sway_strength=100
 cloud_speed=100
 wind_direction=0
 mouse_direct=%d
-hd_textures=%d
 camera_distance=100
 camera_height=0
 realistic_look=0
@@ -286,7 +282,6 @@ bindings=2
 		cfg.Bloom,
 		cfg.CameraFOV,
 		boolToInt(cfg.MouseDirect),
-		boolToInt(cfg.UpscaleTextures),
 	)
 
 	for _, key := range []string{"online_register", "online_account", "online_boss", "online_nncs1", "online_nncs2"} {

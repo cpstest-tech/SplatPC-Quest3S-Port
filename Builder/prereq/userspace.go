@@ -29,7 +29,7 @@ type ToolSpec struct {
 	URL         string
 	ArchiveName string
 	SHA256      string
-	ArchiveType string // "tar.gz", "tar.xz", "zip", "appimage"
+	ArchiveType string // "tar.gz", "tar.xz", "zip"
 	InstallDir  string // Subdirectory under UserToolsDir()
 	StripTopDir bool
 }
@@ -79,7 +79,6 @@ func UserToolsBinDirs() []string {
 		filepath.Join(root, "python"),
 		filepath.Join(root, "toolchain", "bin"),
 		filepath.Join(root, "llvm-mingw", "bin"),
-		filepath.Join(root, "appimagetool"),
 	}
 	var dirs []string
 	for _, d := range candidates {
@@ -243,13 +242,6 @@ func ToolSpecsFor(goos, goarch string) map[string]ToolSpec {
 			SHA256:      "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
 			ArchiveType: "tar.xz", InstallDir: "zig", StripTopDir: true,
 		}
-		specs["appimagetool"] = ToolSpec{
-			ID: "appimagetool", Name: "appimagetool", Version: "1.9.1",
-			URL:         "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
-			ArchiveName: "appimagetool-x86_64.AppImage",
-			SHA256:      "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0",
-			ArchiveType: "appimage", InstallDir: "appimagetool", StripTopDir: false,
-		}
 	case "linux/arm64":
 		specs["cmake"] = ToolSpec{
 			ID: "cmake", Name: "CMake", Version: "4.5.1",
@@ -278,13 +270,6 @@ func ToolSpecsFor(goos, goarch string) map[string]ToolSpec {
 			ArchiveName: "zig-aarch64-linux-0.17.1.tar.xz",
 			SHA256:      "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
 			ArchiveType: "tar.xz", InstallDir: "zig", StripTopDir: true,
-		}
-		specs["appimagetool"] = ToolSpec{
-			ID: "appimagetool", Name: "appimagetool", Version: "1.9.1",
-			URL:         "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage",
-			ArchiveName: "appimagetool-aarch64.AppImage",
-			SHA256:      "f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158",
-			ArchiveType: "appimage", InstallDir: "appimagetool", StripTopDir: false,
 		}
 	case "windows/amd64":
 		specs["cmake"] = ToolSpec{
@@ -397,7 +382,7 @@ func InstallUserspaceTools(ctx context.Context, ids []string, log func(string, .
 }
 
 func orderToolIDs(ids []string) []string {
-	priority := map[string]int{"python3": 0, "cmake": 1, "ninja": 2, "compiler": 3, "appimagetool": 4}
+	priority := map[string]int{"python3": 0, "cmake": 1, "ninja": 2, "compiler": 3}
 	out := slices.Clone(ids)
 	slices.SortStableFunc(out, func(a, b string) int {
 		pa, okA := priority[a]
@@ -443,10 +428,6 @@ func installOneTool(ctx context.Context, root, downloads string, spec ToolSpec, 
 		if err := extractTarXz(ctx, archivePath, destDir, spec.StripTopDir); err != nil {
 			return fmt.Errorf("extracting %s: %w", spec.Name, err)
 		}
-	case "appimage":
-		if err := installAppImageTool(ctx, archivePath, destDir); err != nil {
-			return fmt.Errorf("installing %s: %w", spec.Name, err)
-		}
 	default:
 		return fmt.Errorf("unsupported archive type %q", spec.ArchiveType)
 	}
@@ -488,44 +469,6 @@ func createZigWrappers(root, zigDir string) error {
 		}
 	}
 	return nil
-}
-
-func installAppImageTool(ctx context.Context, archivePath, destDir string) error {
-	rawPath := filepath.Join(destDir, "appimagetool.AppImage")
-	if err := os.Rename(archivePath, rawPath); err != nil {
-		in, openErr := os.Open(archivePath)
-		if openErr != nil {
-			return openErr
-		}
-		out, createErr := os.OpenFile(rawPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-		if createErr != nil {
-			in.Close()
-			return createErr
-		}
-		_, copyErr := io.Copy(out, in)
-		in.Close()
-		out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-	}
-	_ = os.Chmod(rawPath, 0755)
-
-	// Extract once so appimagetool runs even in containers or systems without FUSE.
-	extractCmd := proc.CommandContext(ctx, rawPath, "--appimage-extract")
-	extractCmd.Dir = destDir
-	wrapperPath := filepath.Join(destDir, "appimagetool")
-	if err := extractCmd.Run(); err == nil {
-		appRun := filepath.Join(destDir, "squashfs-root", "AppRun")
-		if _, statErr := os.Stat(appRun); statErr == nil {
-			_ = os.Remove(rawPath)
-			script := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", appRun)
-			return os.WriteFile(wrapperPath, []byte(script), 0755)
-		}
-	}
-
-	script := fmt.Sprintf("#!/bin/sh\nAPPIMAGE_EXTRACT_AND_RUN=1 exec %q \"$@\"\n", rawPath)
-	return os.WriteFile(wrapperPath, []byte(script), 0755)
 }
 
 func downloadVerified(ctx context.Context, url, dest, expectedSHA256 string) error {

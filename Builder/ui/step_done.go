@@ -2,8 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,21 +19,14 @@ import (
 type StepDoneView struct {
 	wizard *Wizard
 
-	container     *fyne.Container
-	title         *widget.Label
-	description   *widget.Label
-	summary       *fyne.Container
-	hdCard        *widget.Card
-	appImageCard  *widget.Card
-	appImageLabel *widget.Label
-	cleanupCard   *widget.Card
-	cleanupLabel  *widget.Label
-	cleanDepsBtn  *widget.Button
-	cleanAllBtn   *widget.Button
-
-	launchAppImage *widget.Button
-
-	currentAppImagePath string
+	container    *fyne.Container
+	title        *widget.Label
+	description  *widget.Label
+	summary      *fyne.Container
+	cleanupCard  *widget.Card
+	cleanupLabel *widget.Label
+	cleanDepsBtn *widget.Button
+	cleanAllBtn  *widget.Button
 }
 
 func NewStepDoneView(w *Wizard) *StepDoneView {
@@ -63,26 +54,7 @@ func (v *StepDoneView) initUI() {
 		widget.NewSeparator(),
 	)
 
-	launchBtn := widget.NewButtonWithIcon("Launch Splatoon", theme.MediaPlayIcon(), func() {
-		_, err := engine.LaunchGame(v.wizard.config.OutputDir, v.wizard.config, func(format string, args ...interface{}) {
-			fmt.Printf(format+"\n", args...)
-		})
-		if err != nil {
-			dialog.ShowError(err, v.wizard.window)
-		}
-	})
-	launchBtn.Importance = widget.HighImportance
-
-	v.launchAppImage = widget.NewButtonWithIcon("Launch AppImage", theme.MediaFastForwardIcon(), func() {
-		if v.currentAppImagePath != "" {
-			if err := exec.Command(v.currentAppImagePath).Start(); err != nil {
-				dialog.ShowError(fmt.Errorf("failed to launch AppImage: %w", err), v.wizard.window)
-			}
-		}
-	})
-	v.launchAppImage.Hide()
-
-	openFolderBtn := widget.NewButtonWithIcon("Open Game Folder", theme.FolderOpenIcon(), func() {
+	openFolderBtn := widget.NewButtonWithIcon("Open Quest Files Folder", theme.FolderOpenIcon(), func() {
 		if err := engine.OpenFolder(v.wizard.config.OutputDir); err != nil {
 			dialog.ShowError(err, v.wizard.window)
 		}
@@ -93,26 +65,6 @@ func (v *StepDoneView) initUI() {
 
 	v.summary = container.New(layout.NewFormLayout())
 
-	upscaleBtn := widget.NewButtonWithIcon("Upscale Dumped Textures", theme.MediaPlayIcon(), func() {
-		err := engine.UpscaleTextures(v.wizard.repoRoot, v.wizard.config.OutputDir, func(format string, args ...interface{}) {
-			fmt.Printf(format+"\n", args...)
-		})
-		if err != nil {
-			dialog.ShowError(err, v.wizard.window)
-		} else {
-			dialog.ShowInformation("HD Upscaling Complete", "Finished upscaling textures! They will load automatically next time you play.", v.wizard.window)
-		}
-	})
-	v.hdCard = widget.NewCard("HD Texturing (Real-ESRGAN)", "", container.NewVBox(
-		wrappedLabel("Play the game first so textures are recorded into texture-dump/, then upscale them here."),
-		container.NewHBox(upscaleBtn),
-	))
-	v.hdCard.Hide()
-
-	v.appImageLabel = wrappedLabel("")
-	v.appImageCard = widget.NewCard("Linux AppImage", "", v.appImageLabel)
-	v.appImageCard.Hide()
-
 	v.cleanupLabel = wrappedLabel("")
 	v.cleanDepsBtn = widget.NewButtonWithIcon("Delete Dependencies", theme.DeleteIcon(), func() {
 		v.runCleanup(false)
@@ -122,7 +74,7 @@ func (v *StepDoneView) initUI() {
 	})
 	v.cleanAllBtn.Importance = widget.DangerImportance
 	v.cleanupCard = widget.NewCard("Free Disk Space (Build Cleanup)",
-		"Delete downloaded tools and dependencies now that Splatoon is built. Your game and saves are untouched.",
+		"Delete downloaded tools and dependencies now that the Quest files are ready. Your game files and saves are untouched.",
 		container.NewVBox(
 			v.cleanupLabel,
 			container.NewHBox(v.cleanDepsBtn, v.cleanAllBtn),
@@ -132,17 +84,11 @@ func (v *StepDoneView) initUI() {
 
 	bottomBar := container.NewVBox(
 		widget.NewSeparator(),
-		container.NewPadded(container.NewVBox(
-			launchBtn,
-			v.launchAppImage,
-			container.NewGridWithColumns(2, openFolderBtn, settingsBtn),
-		)),
+		container.NewPadded(container.NewGridWithColumns(2, openFolderBtn, settingsBtn)),
 	)
 
 	content := container.NewVBox(
-		widget.NewCard("Installation Summary", "", v.summary),
-		v.hdCard,
-		v.appImageCard,
+		widget.NewCard("Summary", "", v.summary),
 		v.cleanupCard,
 	)
 	v.container = container.NewBorder(header, bottomBar, nil, nil, container.NewVScroll(container.NewPadded(content)))
@@ -158,62 +104,38 @@ func languageName(id int) string {
 }
 
 // SetSuccess shows the build that just finished.
-func (v *StepDoneView) SetSuccess(elapsed time.Duration, appImagePath string) {
-	v.show("Build completed successfully", "Your native Splatoon PC port is ready to play.",
-		[2]string{"Build time", elapsed.Round(time.Second).String()}, appImagePath)
+func (v *StepDoneView) SetSuccess(elapsed time.Duration) {
+	v.show("Quest files ready", "The game code is recompiled and the game files are ready for the headset.",
+		[2]string{"Build time", elapsed.Round(time.Second).String()})
 }
 
 // SetInstalled shows a build the Builder found when it started.
 func (v *StepDoneView) SetInstalled(build installedBuild) {
-	v.show("Splatoon is already installed", "Play it, or go back to the settings to rebuild it.",
-		[2]string{"Built", build.describe()}, "")
+	v.show("Quest files already prepared", "Go back to the settings to prepare them again.",
+		[2]string{"Built", build.describe()})
 }
 
-func (v *StepDoneView) show(title, description string, buildRow [2]string, appImagePath string) {
+func (v *StepDoneView) show(title, description string, buildRow [2]string) {
 	cfg := v.wizard.config
-	v.currentAppImagePath = appImagePath
 	v.title.SetText(title)
 	v.description.SetText(description)
-
-	hdStatus := "Disabled"
-	if cfg.UpscaleTextures {
-		hdStatus = "Enabled"
-	}
 
 	onlineStatus := "Disabled (offline)"
 	if cfg.EnableOnline && strings.TrimSpace(cfg.OnlineServer) != "" {
 		onlineStatus = "Enabled (" + strings.TrimSpace(cfg.OnlineServer) + ")"
 	}
 	rows := [][2]string{
-		{"Game folder", cfg.OutputDir},
-		{"Executable", engine.GameExecutable(cfg.OutputDir)},
+		{"Quest files", cfg.OutputDir},
 		{"Player name", cfg.PlayerName},
 		{"Online", onlineStatus},
-		{"Resolution", fmt.Sprintf("%s at %d FPS", cfg.Resolution, cfg.FrameRate)},
 		{"Language", languageName(cfg.LanguageID)},
 		{"Region", cfg.ConsoleRegion},
-		{"HD texturing", hdStatus},
 		buildRow,
 	}
 	v.summary.RemoveAll()
 	for _, row := range rows {
 		v.summary.Add(widget.NewLabelWithStyle(row[0], fyne.TextAlignLeading, fyne.TextStyle{Bold: true}))
 		v.summary.Add(wrappedLabel(row[1]))
-	}
-
-	if cfg.UpscaleTextures {
-		v.hdCard.Show()
-	} else {
-		v.hdCard.Hide()
-	}
-
-	if appImagePath != "" && filepath.Ext(appImagePath) == ".AppImage" {
-		v.appImageLabel.SetText("Standalone AppImage is ready:\n" + appImagePath)
-		v.appImageCard.Show()
-		v.launchAppImage.Show()
-	} else {
-		v.appImageCard.Hide()
-		v.launchAppImage.Hide()
 	}
 
 	v.refreshCleanupCard()
@@ -253,7 +175,7 @@ func (v *StepDoneView) runCleanup(includeBuildArtifacts bool) {
 		targetBytes = stats.TotalAllBytes()
 		scopeDesc = "downloaded userspace tools, dependencies, AND intermediate C++/recompiler build directories"
 	}
-	msg := fmt.Sprintf("Delete %s?\n\nThis will free %s.\nYour built game in %s and your saves are NOT deleted.",
+	msg := fmt.Sprintf("Delete %s?\n\nThis will free %s.\nYour game files in %s and your saves are NOT deleted.",
 		scopeDesc, engine.FormatBytes(targetBytes), v.wizard.config.OutputDir)
 	dialog.ShowConfirm("Confirm Cleanup", msg, func(confirm bool) {
 		if !confirm {

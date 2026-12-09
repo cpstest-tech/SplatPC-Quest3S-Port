@@ -1,5 +1,7 @@
 # Tested working Version / Region :
 
+> **On the Meta Quest only the European version with update 288 is supported** (it runs better and has the VR hooks). The table below records what was tested on the earlier PC builds.
+
 > Playable : Boot, Tutorial ok, Plaza ok, Story Mode ok
 > Experimental : Boot, Tutorial ok, Plaza ok, other modes not fully tested (see docs/update-288.md)
 > Boot Screen : Boot ok, not after
