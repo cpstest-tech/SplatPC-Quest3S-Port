@@ -60,9 +60,17 @@ func CheckQuestManifest(manifestPath string) error {
 	return nil
 }
 
+func HasBundledRecompiler(repoRoot string) bool {
+	info, err := os.Stat(filepath.Join(repoRoot, "host-tools", exeName("rebrewu")))
+	return err == nil && info.Mode().IsRegular()
+}
+
 func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, overlays []roms.RomLayer, cb BuildCallbacks) {
 	startTime := time.Now()
-	const totalSteps = 6
+	totalSteps := 6
+	if cfg.InstallQuest {
+		totalSteps = 8
+	}
 
 	buildDir := filepath.Join(repoRoot, "build")
 	downloadsDir := filepath.Join(buildDir, "downloads")
@@ -175,7 +183,7 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 	}
 
 	rebrewuExe := filepath.Join(repoRoot, "host-tools", exeName("rebrewu"))
-	if info, err := os.Stat(rebrewuExe); err == nil && info.Mode().IsRegular() {
+	if HasBundledRecompiler(repoRoot) {
 		progress(4, "RebrewU Recompiler", "Using the included recompiler", 0.40)
 		log("Using the included recompiler: %s", rebrewuExe)
 	} else {
@@ -244,6 +252,37 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 		failDone(fmt.Errorf("writing Quest settings: %w", err))
 		return
 	}
+	if cfg.InstallQuest {
+		device, err := CheckQuestConnection(ctx, log)
+		if err != nil {
+			failDone(err)
+			return
+		}
+		progress(7, "Building for Meta Quest", "Compiling the game for your headset", 0.84)
+		cache := filepath.Join(downloadsDir, "quest")
+		if err := os.MkdirAll(cache, 0755); err != nil {
+			failDone(err)
+			return
+		}
+		dist, err := resolveQuestDistribution(ctx, cache, log)
+		if err != nil {
+			failDone(fmt.Errorf("getting Quest distribution: %w", err))
+			return
+		}
+		if err := buildQuestGame(ctx, rebrewuExe, selectedManifest, generatedDir, dist.sdk, cfg.OutputDir, cfg.ParallelJobs, log); err != nil {
+			failDone(fmt.Errorf("building the Quest game library: %w", err))
+			return
+		}
+		progress(8, "Installing on Meta Quest", device.Model, 0.90)
+		if err := installQuest(ctx, device, dist.apk, cfg, func(done, total int) {
+			if total != 0 {
+				progress(8, "Copying game files", fmt.Sprintf("%d / %d", done, total), 0.90+0.09*float64(done)/float64(total))
+			}
+		}, log); err != nil {
+			failDone(err)
+			return
+		}
+	}
 	// Remove legacy launcher scripts if present from earlier builds
 	_ = os.Remove(filepath.Join(cfg.OutputDir, "Splatoon.sh"))
 	_ = os.Remove(filepath.Join(cfg.OutputDir, "Launch_Splatoon.bat"))
@@ -259,7 +298,9 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 	progress(totalSteps, "Build Complete!", fmt.Sprintf("Files ready in %.1f seconds", elapsed.Seconds()), 1.0)
 	log("=== Success! The game files for the Quest are ready in %s ===", cfg.OutputDir)
 	log("Generated C++: %s", generatedDir)
-	cb.OnDone(true, nil, elapsed)
+	if cb.OnDone != nil {
+		cb.OnDone(true, nil, elapsed)
+	}
 }
 
 // RunRecompilerBuild builds the libraries RebrewU needs and RebrewU itself,

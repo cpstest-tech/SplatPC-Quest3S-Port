@@ -125,6 +125,10 @@ public final class HubActivity extends Activity {
     private void refresh() {
         InstalledGame game;
         try {
+            if (LauncherSettings.external(this, ".install/installing").exists()) {
+                publish(false, R.string.preparing, "");
+                return;
+            }
             game = InstalledGame.importFromPC(this);
         } catch (Exception e) {
             Log.e(TAG, "Importing game from Builder", e);

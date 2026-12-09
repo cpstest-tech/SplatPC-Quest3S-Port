@@ -14,6 +14,9 @@ public final class SplatoonActivity extends SDLActivity {
         game = InstalledGame.current(this);
         if (game == null) throw new UnsatisfiedLinkError("Install the game with SplatPC Builder");
         try {
+            if (LauncherSettings.external(this, ".install/installing").exists()) {
+                throw new UnsatisfiedLinkError("Wait until SplatPC Builder finishes installing");
+            }
             runtime = new RuntimeUpdates(this).choose(game);
             if (runtime == null) throw new UnsatisfiedLinkError("Rebuild the game with SplatPC Builder");
             System.load(runtime.library.getAbsolutePath());

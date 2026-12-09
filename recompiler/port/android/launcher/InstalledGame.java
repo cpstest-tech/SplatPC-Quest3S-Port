@@ -59,11 +59,15 @@ final class InstalledGame {
         File ready = new File(staging, "game.json");
         if (!ready.isFile()) return current;
         InstalledGame next = new InstalledGame(LauncherFiles.readJson(ready));
-        if (current != null && current.sha256.equals(next.sha256)) return current;
+        if (current != null && current.sha256.equals(next.sha256)) {
+            LauncherFiles.write(new File(staging, "installed.sha256"), current.sha256 + "\n");
+            return current;
+        }
         try (InputStream source = Files.newInputStream(new File(staging, "libGambit.so").toPath())) {
             LauncherFiles.installLibrary(source, next.library(context), next.sha256);
         }
         LauncherFiles.write(active(context), next.descriptor.toString());
+        LauncherFiles.write(new File(staging, "installed.sha256"), next.sha256 + "\n");
         if (current != null) {
             try {
                 Files.deleteIfExists(current.library(context).toPath());

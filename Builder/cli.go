@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"splatpc-builder/engine"
@@ -30,6 +27,10 @@ func runPrepare(repoRoot string, standalone bool, gamePath string) int {
 }
 
 func runPrepareWithOptions(repoRoot string, standalone bool, gamePath string, autoDeps, cleanupDeps bool) int {
+	return runQuestCLI(repoRoot, standalone, gamePath, autoDeps, cleanupDeps, false, false)
+}
+
+func runQuestCLI(repoRoot string, standalone bool, gamePath string, autoDeps, cleanupDeps, install, migrate bool) int {
 	fmt.Println("progress 0.00 Checking your copy of the game")
 	if gamePath == "" {
 		fmt.Fprintln(os.Stderr, "No game folder given; pass --game <path>.")
@@ -40,22 +41,15 @@ func runPrepareWithOptions(repoRoot string, standalone bool, gamePath string, au
 		fmt.Fprintln(os.Stderr, info.ErrorMessage)
 		return exitUnsupportedROM
 	}
-	// The build matches code/Gambit.rpx against the sealed manifests too; do
-	// it here so a wrong copy fails the setup with a clear exit code instead
-	// of hours into the build.
-	out, err := selectManifest(repoRoot, gamePath)
-	if err != nil && !errors.Is(err, exec.ErrNotFound) {
-		fmt.Fprintf(os.Stderr, "Unsupported game version:\n%s\n", out)
+	if err := roms.CheckQuestMergedDump(info); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return exitUnsupportedROM
 	}
-	if err == nil {
-		if err := engine.CheckQuestManifest(strings.TrimSpace(string(out))); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return exitUnsupportedROM
-		}
-	}
 
-	report := prereq.RunChecks()
+	report := prereq.CheckReport{AllRequiredMet: true}
+	if !engine.HasBundledRecompiler(repoRoot) {
+		report = prereq.RunChecks()
+	}
 	if !report.AllRequiredMet && autoDeps && len(report.MissingDownloadable) > 0 {
 		fmt.Println("progress 0.02 Downloading missing dependencies in userspace")
 		if err := prereq.InstallUserspaceTools(context.Background(), report.MissingDownloadable, func(format string, args ...interface{}) {
@@ -81,6 +75,8 @@ func runPrepareWithOptions(repoRoot string, standalone bool, gamePath string, au
 	cfg.OutputDir = settings.OutputDirFor(repoRoot, standalone)
 	cfg.BaseDumpPath = gamePath
 	cfg.CleanupDepsAfterBuild = cleanupDeps
+	cfg.InstallQuest = install
+	cfg.AllowDevMigration = migrate
 	// A rebuild keeps what the player set before: settings.ini is rewritten
 	// from the configuration below, so start from the current file.
 	_ = settings.LoadSettingsIni(filepath.Join(cfg.OutputDir, "settings.ini"), &cfg)
@@ -176,17 +172,4 @@ func runCleanupDeps(repoRoot string, standalone bool) int {
 	}
 	fmt.Printf("Freed %s.\n", engine.FormatBytes(freed))
 	return 0
-}
-
-// selectManifest asks plt_resolver.py which manifest describes the dump's
-// code/Gambit.rpx, the same call the build makes in its first step.
-func selectManifest(repoRoot, gamePath string) ([]byte, error) {
-	python, _, ok := prereq.FindPython()
-	if !ok {
-		return nil, exec.ErrNotFound
-	}
-	cmd := python.Command(context.Background(), filepath.Join(repoRoot, "recompiler", "tools", "plt_resolver.py"),
-		"select", "--rpx", filepath.Join(gamePath, "code", "Gambit.rpx"),
-		"--manifest-dir", filepath.Join(repoRoot, "Manifest"))
-	return cmd.CombinedOutput()
 }

@@ -68,6 +68,8 @@ type Configuration struct {
 	ParallelJobs          int
 	CleanBuild            bool
 	CleanupDepsAfterBuild bool
+	InstallQuest          bool
+	AllowDevMigration     bool
 }
 
 const FallbackOnlineServer = "173.249.46.125:60000"

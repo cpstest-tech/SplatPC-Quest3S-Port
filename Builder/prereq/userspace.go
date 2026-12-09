@@ -5,9 +5,11 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"os"
@@ -472,6 +474,10 @@ func createZigWrappers(root, zigDir string) error {
 }
 
 func downloadVerified(ctx context.Context, url, dest, expectedSHA256 string) error {
+	return downloadWithDigest(ctx, url, dest, expectedSHA256, sha256.New)
+}
+
+func downloadWithDigest(ctx context.Context, url, dest, expected string, newDigest func() hash.Hash) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -485,12 +491,13 @@ func downloadVerified(ctx context.Context, url, dest, expectedSHA256 string) err
 		return fmt.Errorf("HTTP %s", resp.Status)
 	}
 
-	tmp := dest + ".part"
-	out, err := os.Create(tmp)
+	out, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
 	if err != nil {
 		return err
 	}
-	hasher := sha256.New()
+	tmp := out.Name()
+	defer os.Remove(tmp)
+	hasher := newDigest()
 	if _, err := io.Copy(io.MultiWriter(out, hasher), resp.Body); err != nil {
 		out.Close()
 		_ = os.Remove(tmp)
@@ -500,14 +507,32 @@ func downloadVerified(ctx context.Context, url, dest, expectedSHA256 string) err
 		_ = os.Remove(tmp)
 		return err
 	}
-	if expectedSHA256 != "" {
+	if expected != "" {
 		actual := hex.EncodeToString(hasher.Sum(nil))
-		if !strings.EqualFold(actual, expectedSHA256) {
-			_ = os.Remove(tmp)
-			return fmt.Errorf("SHA-256 mismatch for %s: got %s, expected %s", filepath.Base(dest), actual, expectedSHA256)
+		if !strings.EqualFold(actual, expected) {
+			return fmt.Errorf("SHA-%d checksum mismatch for %s: got %s, expected %s", hasher.Size()*8, filepath.Base(dest), actual, expected)
 		}
 	}
 	return os.Rename(tmp, dest)
+}
+
+func FetchQuestAsset(ctx context.Context, url, dest, digest string) error {
+	if len(digest) != sha256.Size*2 {
+		return fmt.Errorf("invalid SHA-256 for %s", filepath.Base(dest))
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return fmt.Errorf("invalid SHA-256 for %s", filepath.Base(dest))
+	}
+	return downloadVerified(ctx, url, dest, digest)
+}
+
+func ExtractQuestArchive(archive, destination string) error {
+	return extractZip(archive, destination, false)
+}
+
+func downloadAndroidNDK(ctx context.Context, url, dest, checksum string) error {
+	// Google publishes SHA-1 for this pinned NDK in the Android SDK repository.
+	return downloadWithDigest(ctx, url, dest, checksum, sha1.New)
 }
 
 func stripArchiveTopComponent(name string, strip bool) (string, bool) {

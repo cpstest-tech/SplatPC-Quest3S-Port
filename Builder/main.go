@@ -23,6 +23,8 @@ func main() {
 	userspaceOnly := flag.Bool("userspace-only", false, "Ignore system tools/headers and use only userspace tools")
 	buildRecompiler := flag.Bool("build-recompiler", false, "Build the RebrewU recompiler and its libraries without a game dump")
 	prepare := flag.Bool("prepare", false, "Run the setup without a window, print progress lines and exit")
+	installQuest := flag.Bool("install-quest", false, "Build and install on the connected Meta Quest without a window")
+	migrateQuest := flag.Bool("migrate-quest-dev", false, "Back up and replace a development APK when its signature differs")
 	gamePath := flag.String("game", "", "Path to the player's dump folder (with --prepare)")
 
 	// An unknown flag must not abort the process.
@@ -58,7 +60,7 @@ func main() {
 
 	repoRoot, isStandalone, err := embedded.ResolveRepoRoot()
 	if err != nil {
-		if *prepare || *cleanupDeps || *buildRecompiler {
+		if *prepare || *installQuest || *cleanupDeps || *buildRecompiler {
 			fmt.Fprintf(os.Stderr, "Resolving builder environment: %v\n", err)
 			os.Exit(exitSetupFailed)
 		}
@@ -68,8 +70,8 @@ func main() {
 	if *buildRecompiler {
 		os.Exit(runBuildRecompiler(repoRoot, isStandalone, *autoDeps, *cleanupDeps))
 	}
-	if *prepare {
-		os.Exit(runPrepareWithOptions(repoRoot, isStandalone, *gamePath, *autoDeps, *cleanupDeps))
+	if *prepare || *installQuest {
+		os.Exit(runQuestCLI(repoRoot, isStandalone, *gamePath, *autoDeps, *cleanupDeps, *installQuest, *migrateQuest))
 	}
 	if *cleanupDeps {
 		os.Exit(runCleanupDeps(repoRoot, isStandalone))
