@@ -66,17 +66,14 @@ func (v *StepSettingsView) initUI() {
 	cfg := &v.wizard.config
 
 	v.importBtn = widget.NewButtonWithIcon("Import Existing settings.ini...", theme.DocumentIcon(), func() {
-		dialog.ShowFileOpen(func(uri fyne.URIReadCloser, err error) {
-			if err == nil && uri != nil {
-				filePath := uri.URI().Path()
-				if err := settings.LoadSettingsIni(filePath, &v.wizard.config); err != nil {
-					dialog.ShowError(fmt.Errorf("failed to load settings.ini: %w", err), v.wizard.window)
-					return
-				}
-				v.SyncUIFromConfig()
-				dialog.ShowInformation("Settings Imported", fmt.Sprintf("Successfully imported settings from:\n%s", filePath), v.wizard.window)
+		v.wizard.pickPath("Import Existing settings.ini", false, func(filePath string) {
+			if err := settings.LoadSettingsIni(filePath, &v.wizard.config); err != nil {
+				dialog.ShowError(fmt.Errorf("failed to load settings.ini: %w", err), v.wizard.window)
+				return
 			}
-		}, v.wizard.window)
+			v.SyncUIFromConfig()
+			dialog.ShowInformation("Settings Imported", fmt.Sprintf("Successfully imported settings from:\n%s", filePath), v.wizard.window)
+		})
 	})
 
 	// 1. Profile & Nickname

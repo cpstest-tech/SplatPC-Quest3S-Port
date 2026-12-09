@@ -70,15 +70,13 @@ func (v *StepDoneView) initUI() {
 		v.runSaveTask("")
 	})
 	v.restoreBtn = widget.NewButton(v.wizard.tr("restore"), func() {
-		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
-			if err == nil && uri != nil {
-				dialog.ShowConfirm(v.wizard.tr("restore"), v.wizard.tr("restore_confirm"), func(confirm bool) {
-					if confirm {
-						v.runSaveTask(uri.Path())
-					}
-				}, v.wizard.window)
-			}
-		}, v.wizard.window)
+		v.wizard.pickPath(v.wizard.tr("restore"), true, func(path string) {
+			dialog.ShowConfirm(v.wizard.tr("restore"), v.wizard.tr("restore_confirm"), func(confirm bool) {
+				if confirm {
+					v.runSaveTask(path)
+				}
+			}, v.wizard.window)
+		})
 	})
 
 	v.summary = container.New(layout.NewFormLayout())

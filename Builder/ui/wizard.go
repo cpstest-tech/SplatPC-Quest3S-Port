@@ -43,6 +43,7 @@ type Wizard struct {
 
 	currentStep StepID
 	building    bool
+	pickingPath bool
 	cancelFunc  context.CancelFunc
 
 	mainContainer *fyne.Container

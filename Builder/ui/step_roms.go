@@ -58,11 +58,7 @@ func (v *StepRomsView) initUI() {
 	}
 
 	v.baseBrowseBtn = widget.NewButtonWithIcon(v.wizard.tr("browse"), theme.FolderOpenIcon(), func() {
-		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
-			if err == nil && uri != nil {
-				v.baseDumpEntry.SetText(uri.Path())
-			}
-		}, v.wizard.window)
+		v.wizard.pickPath(v.wizard.tr("base"), true, v.baseDumpEntry.SetText)
 	})
 
 	v.baseStatusLbl = wrappedLabel(v.wizard.tr("base_needed"))
@@ -75,13 +71,11 @@ func (v *StepRomsView) initUI() {
 
 	// Overlays section
 	v.addLayerBtn = widget.NewButtonWithIcon(v.wizard.tr("browse"), theme.ContentAddIcon(), func() {
-		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
-			if err == nil && uri != nil {
-				if err := v.addUpdate(uri.Path()); err != nil {
-					dialog.ShowError(err, v.wizard.window)
-				}
+		v.wizard.pickPath(v.wizard.tr("update"), true, func(path string) {
+			if err := v.addUpdate(path); err != nil {
+				dialog.ShowError(err, v.wizard.window)
 			}
-		}, v.wizard.window)
+		})
 	})
 
 	v.layersCard = widget.NewCard(v.wizard.tr("update"), "",
@@ -107,11 +101,7 @@ func (v *StepRomsView) initUI() {
 	}
 
 	v.outputBrowseBtn = widget.NewButtonWithIcon("Browse...", theme.FolderOpenIcon(), func() {
-		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
-			if err == nil && uri != nil {
-				v.outputEntry.SetText(uri.Path())
-			}
-		}, v.wizard.window)
+		v.wizard.pickPath("Destination Output Folder", true, v.outputEntry.SetText)
 	})
 
 	outputCard := widget.NewCard("3. Destination Output Folder", "Directory where the ready-to-play Splatoon PC port will be installed",
