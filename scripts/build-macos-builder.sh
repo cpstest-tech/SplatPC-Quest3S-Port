@@ -21,7 +21,7 @@ fi
     done
 )
 lipo -create "$out/builder-amd64" "$out/builder-arm64" -output "$app/Contents/MacOS/SplatPC-Builder"
-lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/SplatPC-Builder"
+lipo "$app/Contents/MacOS/SplatPC-Builder" -verify_arch x86_64 arm64
 version=${tag#v}
 version=${version:-0.0.1}
 python3 - "$app/Contents/Info.plist" "$version" <<'PY'
