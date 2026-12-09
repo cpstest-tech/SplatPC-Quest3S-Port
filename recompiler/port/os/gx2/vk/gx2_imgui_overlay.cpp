@@ -13,7 +13,9 @@
 #include "gx2_vk.h"
 #include "gx2_vk_shader.h"
 #include "gx2_xr.h"
+#include "../../../hooks/console_language.h"
 #include "../../../hooks/vr_first_person.h"
+#include "../../../loader/native_console_profile.h"
 
 #include "../../runtime/port_settings.h"
 #include "../../runtime/splatoon_diagnostics.h"
@@ -1170,6 +1172,29 @@ void build_vr_page() {
         ImGui::SameLine();
         ImGui::TextDisabled("(after restart)");
     }
+#ifdef __ANDROID__
+    static int language = [] {
+        const auto current = rbrew_parse_native_uc_scalar(
+            rbrew_console_language::load(rbrew_online::config().online), 11);
+        const auto& ids = rbrew_console_language::kEuropeanIds;
+        const auto found = std::find(ids.begin(), ids.end(), static_cast<int>(current));
+        return found == ids.end() ? -1 : static_cast<int>(found - ids.begin());
+    }();
+    int selected_language = language;
+    static bool language_save_failed = false;
+    static bool language_changed = false;
+    const auto& languages = rbrew_console_language::kEuropeanLabels;
+    if (ImGui::Combo("Game language", &selected_language, languages.data(), static_cast<int>(languages.size()))) {
+        const auto id = rbrew_console_language::kEuropeanIds[selected_language];
+        language_save_failed = !rbrew_online_cfg::update_settings({{"console_language", std::to_string(id)}});
+        if (!language_save_failed) {
+            language = selected_language;
+            language_changed = true;
+        }
+    }
+    if (language_save_failed) ImGui::TextUnformatted("Could not save game language.");
+    else if (language_changed) ImGui::TextDisabled("Game language changes after restart.");
+#endif
 
     ImGui::SeparatorText("Turning and comfort");
     int snap = int(o.body.snap_turn + 0.5f);

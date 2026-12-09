@@ -16,6 +16,7 @@ func LoadSettingsIni(filePath string, cfg *Configuration) error {
 	}
 
 	lines := strings.Split(string(data), "\n")
+	explicitLanguage := false
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -86,8 +87,12 @@ func LoadSettingsIni(filePath string, cfg *Configuration) error {
 				cfg.Bloom = n
 			}
 		case "console_language", "language":
+			if key == "language" && explicitLanguage {
+				continue
+			}
 			if n, err := strconv.Atoi(val); err == nil {
 				cfg.LanguageID = n
+				explicitLanguage = key == "console_language"
 			}
 		case "console_region", "region":
 			if val != "" {

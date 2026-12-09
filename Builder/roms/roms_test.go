@@ -6,6 +6,26 @@ import (
 	"testing"
 )
 
+func TestCheckQuestMergedDump(t *testing.T) {
+	info := DumpInfo{
+		IsValidDump: true, HasRPX: true, ProductCode: "WUP-P-AGMP",
+		TitleVersion: "0x0120", RPXHash: V288_SHA256,
+	}
+	if err := CheckQuestMergedDump(info); err != nil {
+		t.Fatal(err)
+	}
+	us := info
+	us.ProductCode = "WUP-P-AGME"
+	if CheckQuestMergedDump(us) == nil {
+		t.Error("accepted a US dump with the same RPX hash")
+	}
+	old := info
+	old.TitleVersion = "16"
+	if CheckQuestMergedDump(old) == nil {
+		t.Error("accepted v16 metadata")
+	}
+}
+
 func TestValidateDumpStructure(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "splatpc_test_dump_*")
 	if err != nil {

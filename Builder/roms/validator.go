@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -35,6 +36,30 @@ type metaXml struct {
 const (
 	V288_SHA256 = "06684edefe90fea2de20430eb0e68500995980fef154caa88e4dcb59cdb7cd65"
 )
+
+func titleVersion(value string) uint64 {
+	value = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), "v")
+	base := 10
+	if strings.HasPrefix(value, "0x") {
+		base = 16
+		value = value[2:]
+	}
+	version, _ := strconv.ParseUint(value, base, 16)
+	return version
+}
+
+func CheckQuestMergedDump(info DumpInfo) error {
+	if !info.IsValidDump || !info.HasRPX {
+		return fmt.Errorf("missing game files or Gambit.rpx")
+	}
+	if info.ProductCode != "WUP-P-AGMP" {
+		return fmt.Errorf("Meta Quest requires the European game files (EUR)")
+	}
+	if titleVersion(info.TitleVersion) != 288 || !strings.EqualFold(info.RPXHash, V288_SHA256) {
+		return fmt.Errorf("Meta Quest requires the European update 288")
+	}
+	return nil
+}
 
 func ValidateDump(dumpPath string) DumpInfo {
 	info := DumpInfo{
@@ -79,10 +104,10 @@ func ValidateDump(dumpPath string) DumpInfo {
 		}
 	}
 
-	if info.TitleVersion == "16" || info.TitleVersion == "v16" {
+	if titleVersion(info.TitleVersion) == 16 {
 		info.IsV16 = true
 	}
-	if info.TitleVersion == "288" || info.TitleVersion == "v288" || strings.EqualFold(info.RPXHash, V288_SHA256) {
+	if titleVersion(info.TitleVersion) == 288 || strings.EqualFold(info.RPXHash, V288_SHA256) {
 		info.IsV288 = true
 	}
 
@@ -125,7 +150,7 @@ func HasV288(baseDumpPath string, overlays []RomLayer, outputDir string) bool {
 		return ValidateDump(baseDumpPath).IsV288
 	}
 	v := ReadMetaVersion(outputDir)
-	return v == "288" || v == "v288"
+	return titleVersion(v) == 288
 }
 
 func computeSHA256(filePath string) (string, error) {

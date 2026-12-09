@@ -1,5 +1,6 @@
 #include "runtime/rbrew_diagnostics.h"
 #include "runtime/benchmark_input.h"
+#include "hooks/console_language.h"
 // Gambit PC Port — main entry point
 //
 // Boot sequence:
@@ -521,24 +522,16 @@ int main(int argc, char** argv) {
         }
 #endif
         std::optional<uint32_t> selected;
-        if (const char* region = getenv("RBREW_CONSOLE_REGION"); region && *region)
+        const auto region = rbrew_online_cfg::resolved("RBREW_CONSOLE_REGION", "console_region", "");
+        if (!region.empty())
             selected = rbrew_parse_console_region(region);
         const auto regions = rbrew_read_native_regions(metadata, selected);
         RbrewMcpSystemProfile profile;
         profile.product_area = regions.console_region;
         profile.game_region = regions.title_regions;
         rbrew_mcp_configure_profile(&cpu_reg, profile);
-        // Explicit native offline profile: English and unregistered country.
-        // These match the selected local reference profile, independently of
-        // title region. Neither the provider nor guest code depends on Cemu.
-        RbrewUcSystemProfile uc_profile{1, 0};
-        // language= of settings.ini (written by the online login) counts in online mode only.
-        const char* language_env = getenv("RBREW_CONSOLE_LANGUAGE");
-        if (const std::string value = rbrew_online::config().online
-                                          ? rbrew_online_cfg::resolved("RBREW_CONSOLE_LANGUAGE", "language", "1")
-                                          : std::string(language_env ? language_env : "");
-            !value.empty())
-            uc_profile.language = rbrew_parse_native_uc_scalar(value.c_str(), 11);
+        const auto language = rbrew_console_language::load(rbrew_online::config().online);
+        RbrewUcSystemProfile uc_profile{rbrew_parse_native_uc_scalar(language, 11), 0};
         if (const char* value = getenv("RBREW_COUNTRY_REGISTRATION"); value && *value)
             uc_profile.country_registration = rbrew_parse_native_uc_scalar(value, 255);
         rbrew_uc_configure_profile(&cpu_reg, uc_profile);

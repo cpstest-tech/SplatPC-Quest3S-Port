@@ -47,6 +47,9 @@ jobs:
           mkdir -p build
           g++ -std=c++20 -O1 -Wall -Irecompiler/port recompiler/tests/test_vr_body.cpp -o build/test_vr_body
           build/test_vr_body
+          g++ -std=c++20 -O1 -Wall -Irecompiler/port -Irecompiler/include \
+            recompiler/tests/test_console_language.cpp -o build/test_console_language
+          build/test_console_language
 
       - name: Build runtime and native tests (diagnostic runtime)
         run: JOBS=4 scripts/build-android-runtime.sh build/quest

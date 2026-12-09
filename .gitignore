@@ -96,6 +96,7 @@ server.json
 # Merged-ROM update tooling (tracked on purpose)
 !/scripts/update_combinator.py
 !/scripts/bundle_builder_assets.py
+!/scripts/bundle-host-recompiler.sh
 !/scripts/tests/
 !/scripts/tests/**
 

@@ -125,13 +125,6 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 		prefixRoot: depsDir,
 		log:        log,
 	}
-	python, pythonVersion, ok := prereq.FindPython()
-	if !ok {
-		failDone(fmt.Errorf("Python 3 was not found (python3, python and py -3 were tried)"))
-		return
-	}
-	log("Python: %s (%s)", strings.Join(python, " "), pythonVersion)
-
 	// STEP 1: Process and combine ROMs
 	progress(1, "Preparing ROMs", "Validating and merging game dump files", 0.05)
 	log("=== Step 1/6: ROM Validation ===")
@@ -162,40 +155,12 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 		return
 	}
 
-	// Select manifest using plt_resolver.py
-	log("Selecting manifest for Gambit.rpx...")
-	cmdSelect := python.Command(ctx, filepath.Join(recompilerDir, "tools", "plt_resolver.py"),
-		"select", "--rpx", rpxPath, "--manifest-dir", manifestDir)
-	cmdSelect.Env = prereq.ToolEnv(os.Environ())
-	selectOut, err := cmdSelect.Output()
-	if err != nil {
-		failDone(fmt.Errorf("unsupported game version or manifest selection failed: %w", err))
+	if err := roms.CheckQuestMergedDump(roms.ValidateDump(gameSourceDump)); err != nil {
+		failDone(fmt.Errorf("invalid Quest game files: %w", err))
 		return
 	}
-	selectedManifest := strings.TrimSpace(string(selectOut))
-	log("Selected manifest: %s", filepath.Base(selectedManifest))
-	if err := CheckQuestManifest(selectedManifest); err != nil {
-		failDone(err)
-		return
-	}
-
-	// Read app_version from manifest
-	gameRevision := "16"
-	if data, err := os.ReadFile(selectedManifest); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "app_version") {
-				parts := strings.Split(line, "=")
-				if len(parts) >= 2 {
-					val := strings.TrimSpace(parts[1])
-					val = strings.Split(val, "#")[0]
-					gameRevision = strings.TrimSpace(val)
-					break
-				}
-			}
-		}
-	}
-	log("Detected game version: %s", gameRevision)
+	selectedManifest := filepath.Join(manifestDir, QuestManifest)
+	log("Selected manifest: %s", QuestManifest)
 
 	// STEP 2: Wii U Folders & Resources
 	progress(2, "Wii U Resources & Fonts", "Initializing Wii U folders and Cemu replacement fonts", 0.15)
@@ -209,26 +174,23 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 		return
 	}
 
-	// STEP 3: Libraries the recompiler needs
-	progress(3, "Recompiler Libraries", "Setting up zlib and the headers RebrewU uses", 0.25)
-	log("=== Step 3/6: Recompiler Libraries ===")
-	libs, err := prepareRecompilerDependencies(deps, recompilerDir)
-	if err != nil {
-		failDone(err)
-		return
-	}
-	if err := ctx.Err(); err != nil {
-		failDone(err)
-		return
-	}
-
-	// STEP 4: Build RebrewU recompiler
-	progress(4, "RebrewU Recompiler", "Building the RebrewU recompiler executable", 0.40)
-	log("=== Step 4/6: RebrewU Recompiler ===")
-	rebrewuExe, err := buildRebrewu(ctx, recompilerDir, buildDir, cmake, libs, log)
-	if err != nil {
-		failDone(err)
-		return
+	rebrewuExe := filepath.Join(repoRoot, "host-tools", exeName("rebrewu"))
+	if info, err := os.Stat(rebrewuExe); err == nil && info.Mode().IsRegular() {
+		progress(4, "RebrewU Recompiler", "Using the included recompiler", 0.40)
+		log("Using the included recompiler: %s", rebrewuExe)
+	} else {
+		progress(3, "Recompiler Libraries", "Setting up zlib and the headers RebrewU uses", 0.25)
+		libs, err := prepareRecompilerDependencies(deps, recompilerDir)
+		if err != nil {
+			failDone(fmt.Errorf("preparing dependencies: %w", err))
+			return
+		}
+		progress(4, "RebrewU Recompiler", "Building the RebrewU recompiler executable", 0.40)
+		rebrewuExe, err = buildRebrewu(ctx, recompilerDir, buildDir, cmake, libs, log)
+		if err != nil {
+			failDone(err)
+			return
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		failDone(err)
@@ -264,12 +226,12 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 
 	// Copy content and meta
 	log("Copying game content (content/ and meta/)...")
-	if err := copyDirectoryTreeContext(ctx, filepath.Join(gameSourceDump, "content"), filepath.Join(cfg.OutputDir, "content")); err != nil && ctx.Err() != nil {
-		failDone(ctx.Err())
+	if err := copyDirectoryTreeContext(ctx, filepath.Join(gameSourceDump, "content"), filepath.Join(cfg.OutputDir, "content")); err != nil {
+		failDone(fmt.Errorf("copying content: %w", err))
 		return
 	}
-	if err := copyDirectoryTreeContext(ctx, filepath.Join(gameSourceDump, "meta"), filepath.Join(cfg.OutputDir, "meta")); err != nil && ctx.Err() != nil {
-		failDone(ctx.Err())
+	if err := copyDirectoryTreeContext(ctx, filepath.Join(gameSourceDump, "meta"), filepath.Join(cfg.OutputDir, "meta")); err != nil {
+		failDone(fmt.Errorf("copying metadata: %w", err))
 		return
 	}
 
@@ -278,8 +240,9 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 	if cfg.EnableOnline && strings.TrimSpace(cfg.OnlineServer) != "" {
 		log("Online multiplayer configured: server %s (pseudo: '%s')", strings.TrimSpace(cfg.OnlineServer), cfg.PlayerName)
 	}
-	if err := settings.WriteSettingsIni(cfg, cfg.OutputDir); err != nil {
-		log("Warning: Failed to write settings.ini: %v", err)
+	if err := settings.WriteQuestSettingsIni(cfg, cfg.OutputDir); err != nil {
+		failDone(fmt.Errorf("writing Quest settings: %w", err))
+		return
 	}
 	// Remove legacy launcher scripts if present from earlier builds
 	_ = os.Remove(filepath.Join(cfg.OutputDir, "Splatoon.sh"))

@@ -7,8 +7,9 @@ into Builder/embedded/assets.zip so that the standalone SplatPC-Builder executab
 can function completely offline and standalone without needing an external repository clone.
 """
 
+import argparse
 import os
-import sys
+from pathlib import Path
 import zipfile
 
 IGNORED_DIRS = {"__pycache__", ".git", ".vscode", "build", "dist", "Game"}
@@ -29,7 +30,7 @@ def should_include_file(path: str) -> bool:
     return True
 
 
-def bundle_assets(repo_root: str, output_zip: str):
+def bundle_assets(repo_root: str, output_zip: str, recompiler: Path | None = None):
     os.makedirs(os.path.dirname(os.path.abspath(output_zip)), exist_ok=True)
     count = 0
     total_uncompressed = 0
@@ -48,13 +49,23 @@ def bundle_assets(repo_root: str, output_zip: str):
                         zf.write(file_path, rel_path)
                         count += 1
                         total_uncompressed += os.path.getsize(file_path)
+        if recompiler is not None:
+            name = "rebrewu.exe" if recompiler.suffix.lower() == ".exe" else "rebrewu"
+            zf.write(recompiler, "host-tools/" + name)
+            count += 1
+            total_uncompressed += recompiler.stat().st_size
 
     zip_size = os.path.getsize(output_zip)
     print(f"Bundled {count} files ({total_uncompressed / (1024*1024):.2f} MB uncompressed) into {output_zip} ({zip_size / (1024*1024):.2f} MB compressed)")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recompiler", type=Path)
+    args = parser.parse_args()
+    if args.recompiler is not None and not args.recompiler.is_file():
+        parser.error("--recompiler must point to the compiled RebrewU executable")
     script_dir = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.abspath(os.path.join(script_dir, ".."))
     output_zip = os.path.join(repo_root, "Builder", "embedded", "assets.zip")
-    bundle_assets(repo_root, output_zip)
+    bundle_assets(repo_root, output_zip, args.recompiler)

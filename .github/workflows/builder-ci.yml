@@ -70,7 +70,7 @@ jobs:
 
       - name: Bundle Builder Assets (Build Time)
         run: |
-          python3 scripts/bundle_builder_assets.py
+          scripts/bundle-host-recompiler.sh
 
       - name: Run Go Unit Tests
         run: |
@@ -180,9 +180,9 @@ jobs:
           python scripts/integrity.py --make "$tag"
 
       - name: Bundle Builder Assets (Build Time)
-        shell: pwsh
+        shell: bash
         run: |
-          python scripts/bundle_builder_assets.py
+          scripts/bundle-host-recompiler.sh
 
       - name: Run Go Unit Tests
         shell: pwsh
