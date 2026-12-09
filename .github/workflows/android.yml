@@ -28,9 +28,9 @@ jobs:
       - name: Install NDK and CMake
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build unzip
+          sudo apt-get install -y --no-install-recommends ninja-build unzip zip
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" \
-            'ndk;28.2.13676358' 'cmake;3.22.1' > /dev/null
+            'ndk;28.2.13676358' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
 
       - name: Cache Android dependencies
         uses: actions/cache@v4
@@ -50,6 +50,18 @@ jobs:
 
       - name: Build runtime and native tests (diagnostic runtime)
         run: JOBS=4 scripts/build-android-runtime.sh build/quest
+
+      - name: Build and verify the Quest distribution probe APK
+        run: |
+          JOBS=4 scripts/build-quest-phase0-apk.sh build/quest
+          scripts/test-quest-phase0-apk.sh build/quest/splatpc-quest-phase0.apk
+
+      - name: Upload the Quest distribution probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: splatpc-quest-phase0
+          path: build/quest/splatpc-quest-phase0.apk
+          if-no-files-found: error
 
       - name: Build gameplay runtime (logging compiled out, as in the APK)
         run: |

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SplatPC Quest tests</string>
+    <string name="start_vr">Start immersive test</string>
+    <string name="test_loader">Test loading from internal storage</string>
+    <string name="test_direct">Test SDL loading directly</string>
+    <string name="check_storage">Check file copied from PC</string>
+    <string name="storage_pass">File received from PC.</string>
+    <string name="storage_fail">Test file missing or invalid.</string>
+    <string name="launch_error">Could not start the test. See the system log for details.</string>
+</resources>

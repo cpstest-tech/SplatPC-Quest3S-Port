@@ -84,7 +84,9 @@ server.json
 !/scripts/build-android-runtime.sh
 !/scripts/build-android-probe-apk.sh
 !/scripts/build-android-game-apk.sh
+!/scripts/build-quest-phase0-apk.sh
 !/scripts/test-android-probe-apk.sh
+!/scripts/test-quest-phase0-apk.sh
 !/scripts/test-android-runtime.sh
 !/scripts/quest-ab.sh
 !/scripts/install-hooks.sh
