@@ -46,7 +46,7 @@ The plan for the installer and for automatic updates in the headset: [docs/quest
 
 ### Updates & mods
 
-The launcher can download compatible signed runtime updates. If it asks for a computer, open the matching SplatPC Builder release and choose **Update Quest**. The Builder copies changed game files and keeps a save backup in the selected output folder. `scripts/update_combinator.py` can merge dumps and resource mods by hand. [Update 288](docs/update-288.md)
+The launcher can download compatible signed runtime updates. If it asks for a computer, open the matching SplatPC Builder release and choose **Update Quest**. The Builder copies changed game files and keeps a save backup in the selected output folder. The **Update-combinator** script (`scripts/update_combinator.py`) can merge dumps and resource mods by hand. [Update 288](docs/update-288.md)
 
 ## Why this project is legal
 

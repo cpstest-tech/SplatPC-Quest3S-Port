@@ -22,32 +22,24 @@ base game.
 - Tutorial enemy ink stamps are no longer dropped while their shaders compile on a cold pipeline
   cache (PR-7).
 
-## Quick start
+## Quick start on Quest
 
-You need the base v16 dump and the update 288 dump (folders `code`, `content`, `meta`), Python 3,
-the normal setup tools, and about 10 GB free. Do not use a save you cannot afford to reset.
+The Quest Builder accepts the European base v16 and update 288. Select both directories in **Game files**,
+connect your headset and choose **Install**. Start SplatPC from **Apps → Unknown Sources** on the headset.
+[Installation guide](../README.md#installation)
 
-1. Download and launch **SplatPC Builder**.
-2. Either layer the update directly in SplatPC Builder's ROM step (**"Add update or mod..."**), or merge the two dumps first:
-   ```bash
-   python scripts/update_combinator.py --base "D:/Owned/Splatoon v16" --update "D:/Owned/Splatoon 288" --output "D:/Owned/Splatoon v288 combined"
-   ```
-   On Linux use `python3`. Add `--force` to replace an existing merged folder.
-3. Select your ROM (or the merged folder) in **SplatPC Builder** and run the build.
-4. Start `Game\Splatoon.exe` on Windows or `./Game/Splatoon` on Linux.
-
-The merged folder is a normal Wii U dump structure, so SplatPC Builder builds it directly. The original
-dumps are not modified. Keep the merged folder private; it contains Nintendo content.
+For terminal use, a merged European v288 folder can be passed to
+`splatpc-builder --install-quest --game /path/to/merged-eur-v288`. The merged folder is a normal Wii U dump
+structure. Keep it private because it contains game data.
 
 ## Reporting a problem
 
-Say which step failed, your GPU, and the exact error text. Do not attach game content, dumps,
+Say which step failed, your headset and firmware, and the exact error text. Do not attach game content, dumps,
 saves or generated files.
 
-## Build
+## Merge the dumps by hand
 
-Windows needs Visual Studio 2022 (or 2026) C++ tools; Linux needs the packages listed in the README.
-Both need Python 3. Update-combinator uses only the Python standard library and runs on either OS.
+Update-combinator uses Python's standard library. The packaged Builder handles the merge itself.
 
 ```bash
 python scripts/update_combinator.py \
@@ -57,8 +49,8 @@ python scripts/update_combinator.py \
 ```
 
 The tool copies the base dump first and overlays the update dump. Original dumps are not changed.
-It refuses to write into a non-empty folder unless `--force` is given. Then run SplatPC Builder on the merged
-folder; SplatPC Builder reads the revision from the selected manifest and compiles the matching game.
+It refuses to write into a non-empty folder unless `--force` is given. Use the resulting folder with
+the terminal command above. The Builder checks the revision, European product code, and RPX digest.
 
 ## Validation
 
