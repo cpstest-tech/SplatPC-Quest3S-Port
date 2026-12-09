@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -23,4 +25,31 @@ func OpenFolder(path string) error {
 // PreparedMarker is the file that shows the Quest files were prepared in dir.
 func PreparedMarker(dir string) string {
 	return filepath.Join(dir, "meta", "meta.xml")
+}
+
+// copyDirectoryTreeContext copies the tree at src into dst.
+func copyDirectoryTreeContext(ctx context.Context, src, dst string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		return copySingleFile(path, target)
+	})
 }
