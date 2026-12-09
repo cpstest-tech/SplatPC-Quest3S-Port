@@ -34,7 +34,7 @@ Controls, options and the technical details are in the [Android runtime and VR g
 4. Choose **Install**. The Builder downloads the Android tools, recompiles your game, backs up the Quest saves and transfers the files.
 5. In the headset, open **SplatPC** from **Apps → Unknown Sources** and choose **Play**.
 
-The project-signed release and the Quest hardware checks are tracked in the [distribution plan](docs/quest-distribution-plan.md). The developer build remains available for testing from a private dump:
+The project-signed release is pending. To try the CI builds and record results on the headset, use the [Quest 3S test checklist](docs/quest-distribution-plan.md#test-da-completare-su-quest-3s). The developer build remains available for testing from a private dump:
 
 ```bash
 # Linux, with the Android SDK, NDK 28.2.13676358, CMake 3.22.1 and JDK 17 (see docs/android-runtime.md)

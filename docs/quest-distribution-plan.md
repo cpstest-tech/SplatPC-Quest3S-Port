@@ -1,9 +1,31 @@
 # Piano: distribuzione Quest (installer PC + aggiornamenti nel visore)
 
-Stato: implementazione in verifica su CI. La validazione su Quest 3S e l’attivazione
+Stato: Android CI, i test nativi Linux e i pacchetti Builder per Windows, Linux e macOS
+sono stati verificati con codice di prova. La validazione su Quest 3S e l’attivazione
 della firma di progetto restano necessarie per la release. Leggi anche `AGENTS.md` e la regola globale
 "niente compilazione in locale": ogni verifica di build/test passa da GitHub Actions
 (`gh run view --log-failed`); le prove sul visore le fa l'utente.
+
+## Test da completare su Quest 3S
+
+Prima di iniziare, annota la versione di Horizon OS e il commit o il run CI degli artefatti.
+Per provare l’installazione completa, usa il Builder e la distribuzione di test dello stesso commit.
+Scarica l’artefatto `splatpc-quest-test-distribution` e imposta `SPLATPC_QUEST_DIST_DIR` sulla cartella
+estratta prima di aprire il Builder. [Installazione con gli artefatti CI](android-runtime.md#distribution-build-and-installation)
+
+| Prova | Risultato da registrare |
+|---|---|
+| [APK di prova della Fase 0](android-runtime.md#quest-distribution-feasibility) | Il pannello 2D apre la VR, compare il pannello magenta e si torna all’hub. Annota separatamente l’esito di `dlopen`, SDL diretto, `System.load()` e copia ADB con APK non debuggable. |
+| [Benchmark della libreria separata e dello storage](android-runtime.md#game-benchmarks-for-tests-3-and-4) | Con lo stesso dump EUR v288, confronta build unica e separata, poi memoria interna ed esterna. Registra tempo per arrivare in piazza, FPS, p95/p99, scatti oltre 50 ms e stato termico. |
+| Prima installazione dal Builder | Seleziona base EUR v16 e update EUR 288, autorizza il debug USB e premi **Installa**. Il launcher conferma l’importazione, **Gioca** apre il titolo in VR e la lingua scelta si applica anche offline. |
+| Reinstallazione e salvataggi | Ripeti **Aggiorna il Quest** con gli stessi file. Controlla che i contenuti restino invariati, che il trasferimento incrementale salti i file immutati e che salvataggi e impostazioni del visore vengano conservati. Prova anche il ripristino da un backup su dati di prova. |
+| Migrazione da una build di sviluppo | Con un salvataggio di prova in un APK di sviluppo debuggable, abilita la migrazione nelle opzioni avanzate. Verifica che il backup in `quest-backups/` sia disponibile e che il salvataggio si apra nel launcher appena installato. |
+| Aggiornamento del runtime | Con un feed di prova HTTPS e la chiave di test incorporata nel launcher, pubblica un runtime compatibile e verifica che entri in uso al prossimo avvio. Un feed incompatibile deve mostrare il messaggio che chiede il Builder. Una firma non valida deve lasciare attiva la versione corrente. |
+| Rollback e interruttore degli aggiornamenti | Con un runtime candidato di prova che si arresta prima del primo frame OpenXR, verifica che dopo due tentativi il launcher torni a una versione utilizzabile. Disattiva poi gli aggiornamenti automatici e verifica che una nuova versione del feed non venga scaricata. |
+
+Il controllo della firma in CI usa un programma PowerPC sintetico e chiavi temporanee. Le prove del feed
+e del rollback sul dispositivo richiedono un ambiente di test firmato con una chiave sotto il tuo controllo.
+[Feed e firma](android-runtime.md#runtime-updates-and-rollback)
 
 ## Obiettivo
 
@@ -175,20 +197,14 @@ manifest EUR, che ha già i due hook VR (`0x0200E410`, `0x028E6D2C`). Niente lav
   Nessuna parte degli aggiornamenti deve dipendere da SideQuest: un DMCA sulla scheda non deve
   bloccare gli aggiornamenti.
 
-## Stato attuale (dopo la rimozione della parte PC)
-- Il progetto è **solo VR**: rimossi workflow Windows, release del gioco desktop, AppImage del gioco,
-  texture HD/Real-ESRGAN, target Windows in CMake, `recomplauncher.json`. Il codice runtime condiviso
-  (anche le funzioni solo desktop) resta, da sfoltire a piccoli passi con verifica sul visore.
-- Il Builder non compila più il gioco PC. Oggi: dump (solo EUR v16 + 288, `engine.CheckQuestManifest`)
-  → font → zlib/header → `rebrewu` → C++ generato → cartella con `content/`, `meta/`, `settings.ini`.
-  Mancano compilazione della game lib con NDK e installazione via adb (Fase 5).
+## Stato attuale
+- Il gioco è **solo VR**. Il Builder gira su Windows, Linux e macOS e installa sul Quest.
+- Il Builder usa `rebrewu` per ricompilare il dump EUR v288, crea la game lib con il NDK
+  contro l’SDK del runtime e trasferisce dati e libreria al launcher via ADB.
 - `--build-recompiler` costruisce solo `rebrewu` (usato da `builder-ci.yml`).
 - `linux.yml` ora è "Host tests": runtime e test nativi su Linux, nessun gioco.
-- **Da sistemare nella Fase 5:** `settings.WriteSettingsIni` scrive ancora valori pensati per il
-  desktop (risoluzione 1080p, schermo intero, mouse…). Sul Quest sovrascriverebbero i default Android
-  (960×540): scrivere solo le chiavi utili al visore (nome, lingua, online).
-  `RBREW_CONSOLE_LANGUAGE`/`RBREW_CONSOLE_REGION` prima passavano dall'avvio PC: sul Quest vanno letti
-  da `settings.ini` (vedi Fase 1).
+- Il Builder salva nome, lingua, regione e opzioni online in `settings.ini`, preservando le altre
+  impostazioni. Il runtime legge la lingua anche offline.
 
 ## Decisioni prese
 - Quest: solo EUR v16 + update 288.
