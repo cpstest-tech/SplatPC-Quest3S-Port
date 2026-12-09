@@ -31,6 +31,60 @@ The build produces `build/quest/runtime-probe.apk` with a local debug signature.
 
 The APK build runs the host RebrewU CLI on a generated RPX containing eight authored PowerPC instructions. NDK Clang builds the emitted C++ for `arm64-v8a`. The Android test registers the generated entry point and calls it through the runtime dispatcher. Two inputs exercise both sides of a branch and check the return register, big-endian memory writes, and preservation of the output on failure.
 
+## Quest distribution feasibility
+
+The Android CI artifact `splatpc-quest-phase0` contains a signed arm64 APK targeting API 34. It uses the separate package `org.rebrewu.questphase0` and runs without a game dump. Each CI runner creates a test signing key. If ADB reports a signature mismatch with a previous probe, uninstall `org.rebrewu.questphase0` before installing the new artifact.
+
+```bash
+gh run download RUN_ID -n splatpc-quest-phase0 -D build/quest/phase0
+adb install -r build/quest/phase0/splatpc-quest-phase0.apk
+adb shell getprop ro.build.display.id
+adb logcat -v threadtime -s SplatPCPhase0:V SDL:V AndroidRuntime:E
+```
+
+In the headset library, open **SplatPC Quest tests** from Unknown Sources. The first launch prepares the external files directory. Keep logcat open while running the probes.
+
+| Test | What to check on the headset | Expected log |
+|---|---|---|
+| 0 | The app opens as a 2D panel. **Start immersive test** opens an OpenXR session, shows a magenta panel for four seconds, and returns to the hub. | `HUB_READY`, `XR_START`, `XR_FRAME_READY` |
+| 1 | **Test loading from internal storage** opens the read-only library staged under the app’s private `files/`. | `DLOPEN_PASS` |
+| 2 | **Test SDL loading directly** launches the same library through `getMainSharedObject()`. The previous button also checks the alternative launcher path using `dlopen` and `SDL_main`. | `SDL_DIRECT_PASS` for direct, `SDL_LOADER_PASS` for the alternative |
+| 4 | Push the test file below, then select **Check file copied from PC** in the hub. | `EXTERNAL_PUSH_PASS` |
+
+```bash
+printf 'splatpc-quest-phase0\n' > build/quest/phase0/phase0-marker.txt
+adb push build/quest/phase0/phase0-marker.txt \
+  /sdcard/Android/data/org.rebrewu.questphase0/files/phase0-marker.txt
+```
+
+If the immersive button fails, try launching the VR activity directly to help diagnose the transition. A successful direct launch leaves test 0 pending until the hub can open it.
+
+```bash
+adb shell am start -a android.intent.action.MAIN -c com.oculus.intent.category.VR \
+  -n org.rebrewu.questphase0/.VrProbeActivity
+```
+
+### Game benchmarks for tests 3 and 4
+
+Build both variants from the same private EUR v288 dump and commit in a private GitHub Actions environment with access to the dump. Keep the two APKs, the generated C++, and the dump private. Public Android CI checks the split link with authored PowerPC instructions.
+
+```bash
+VR=1 JOBS=4 scripts/build-android-game-apk.sh "$QUEST_RPX" build/quest
+VR=1 QUEST_SPLIT_BENCHMARK=1 JOBS=4 scripts/build-android-game-apk.sh "$QUEST_RPX" build/quest
+```
+
+The outputs are `splatoon-vr.apk` and `splatoon-vr-split.apk`. Both variants have the development game package and share a signing key when built in the same directory. The split build keeps the generated code and SDL entry in `libSplatoon.so` and links it against `libsplatpc_bench_runtime.so`. This measures calls across the shared-library boundary with the existing game entry path.
+
+For test 3, install with `adb install -r` and alternate the single-library and split builds, using the same game root and warmed caches. For test 4, keep the same build and alternate `GAME_ROOT=internal` and `GAME_ROOT=external`. Prepare identical copies of `content/`, `meta/`, `mlc01/`, `settings.ini`, `vr.ini` and warmed caches in each root before measuring. The external root is `/sdcard/Android/data/org.rebrewu.splatoon/files/`. The benchmark reads and restores settings from the selected root.
+
+```bash
+RUNS=1 GAME_ROOT=internal scripts/quest-bench.sh mono-internal-r1
+RUNS=1 GAME_ROOT=internal scripts/quest-bench.sh split-internal-r1
+RUNS=1 GAME_ROOT=external scripts/quest-bench.sh mono-external-r1
+```
+
+Use the matching APK for each command. Repeat in alternating order at comparable temperatures and keep the headset still between runs. Record seconds to the playable plaza, guest FPS, p95 and p99 frame times, hitches over 50 ms, shader compilations and thermal status from each run. Both game comparisons require a Quest 3S and the private dump.
+
 ## Game APK and Quest performance
 
 Run `scripts/build-android-game-apk.sh /path/to/Gambit.rpx` with the local game RPX and JDK 17. The output is `build/quest/splatoon.apk`, with app ID `org.rebrewu.splatoon`.

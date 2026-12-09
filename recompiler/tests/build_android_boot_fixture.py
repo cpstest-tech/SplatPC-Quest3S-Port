@@ -48,9 +48,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('recompiler', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--game-benchmark', action='store_true',
+                        help='Generate the synthetic input for the Android game-library link check')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    rpx = args.output / 'AndroidBootProbe.rpx'
+    rpx = args.output / ('Gambit.rpx' if args.game_benchmark else 'AndroidBootProbe.rpx')
     manifest = args.output / 'AndroidBootProbe.manifest'
     image = build_image()
     rpx.write_bytes(image)
@@ -63,6 +65,10 @@ def main():
     subprocess.run([args.recompiler, 'manifest', 'seal', '--manifest', manifest], check=True)
     subprocess.run([args.recompiler, 'recompile', '--rpx', rpx, '--manifest', manifest,
                     '--output', args.output], check=True)
+    if args.game_benchmark:
+        # This fixture has no data sections, but the game target requires an initializer.
+        (args.output / 'Gambit_data.cpp').write_text(
+            '#include <cstdint>\nvoid Gambit_data_init(uint8_t*) {}\n', encoding='ascii')
 
 
 if __name__ == '__main__':

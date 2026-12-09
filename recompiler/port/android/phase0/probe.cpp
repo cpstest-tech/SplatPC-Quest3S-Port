@@ -33,7 +33,7 @@ bool run_immersive() {
     bool quit = false;
     while (!quit && steady_clock::now() < deadline) {
         SDL_Event event;
-        while (SDL_PollEvent(&event)) quit |= event.type == SDL_QUIT || event.type == SDL_APP_WILLENTERBACKGROUND;
+        while (SDL_PollEvent(&event)) quit |= event.type == SDL_QUIT;
         if (quit) break;
         if (gx2vk::present(frame, width, height) && !presented) {
             presented = true;
@@ -49,7 +49,12 @@ bool run_immersive() {
 
 int test_vr() {
     __android_log_write(ANDROID_LOG_INFO, kTag, "XR_START");
-    if (setenv("RBREW_XR", "1", 1) != 0 || SDL_Init(SDL_INIT_VIDEO) != 0) {
+    if (setenv("RBREW_XR", "1", 1) != 0) {
+        __android_log_write(ANDROID_LOG_ERROR, kTag, "XR_ENV_FAILED");
+        return 1;
+    }
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         __android_log_print(ANDROID_LOG_ERROR, kTag, "XR_INIT_FAILED %s", SDL_GetError());
         return 1;
     }

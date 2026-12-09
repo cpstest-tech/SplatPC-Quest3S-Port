@@ -24,12 +24,27 @@ fi
 # VR=1 builds splatoon-vr.apk: same package, VR manifest, OpenXR loader.
 # ONLINE_SERVER, ONLINE_NNCS1, ONLINE_NNCS2 and ONLINE_REGISTER set the default online server (empty: public).
 vr=${VR:-0}
+split=${QUEST_SPLIT_BENCHMARK:-0}
+if [[ $split != 0 && ( $split != 1 || $vr != 1 ) ]]; then
+    echo "The split benchmark requires QUEST_SPLIT_BENCHMARK=1 and VR=1." >&2
+    exit 1
+fi
 if [[ ! -f $out/runtime/CMakeCache.txt || ! -d $out/deps/openxr ]]; then
     "$repo/scripts/build-android-runtime.sh" "$out"
 fi
 out=$(cd -- "$out" && pwd)
 jobs=${JOBS:-$(nproc)}
 gen_dir=$out/generated-game
+manifest=$(python3 "$repo/recompiler/tools/plt_resolver.py" select --rpx "$rpx" --manifest-dir "$repo/Manifest")
+revision=$(awk '$1 == "app_version" && $2 == "=" {print $3; exit}' "$manifest")
+if [[ ! $revision =~ ^[0-9]+$ ]]; then
+    echo "Missing or invalid app_version in $manifest." >&2
+    exit 1
+fi
+if [[ $split == 1 && $manifest != "$repo/Manifest/Gambit_v288.manifest" ]]; then
+    echo "The Quest split benchmark requires the EUR v288 manifest." >&2
+    exit 1
+fi
 # Regenerate the game's C++ whenever the recompiler, its manifests or the RPX
 # change; reusing an older generation would silently drop recompiler fixes.
 "$cmake" -S "$repo/recompiler" -B "$out/host-recompiler" -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -39,19 +54,19 @@ stamp=$( (sha256sum "$out/host-recompiler/bin/rebrewu" "$rpx"
     find "$repo/Manifest" -type f -print0 2>/dev/null | sort -z | xargs -0r sha256sum) | sha256sum | cut -d' ' -f1)
 if [[ ! -f $gen_dir/Gambit_data.cpp || ! -f $stamp_file || $(<"$stamp_file") != "$stamp" ]]; then
     rm -rf -- "$gen_dir"
-    "$out/host-recompiler/bin/rebrewu" recompile --rpx "$rpx" --output "$gen_dir"
+    "$out/host-recompiler/bin/rebrewu" recompile --rpx "$rpx" --manifest "$manifest" --output "$gen_dir"
     printf '%s\n' "$stamp" > "$stamp_file"
 fi
 
-# Title revision (16 or 288) from the dump's meta.xml, as SplatPC Builder does: the runtime's revision-specific
-# hooks and addresses must match the manifest the game code was generated from.
-revision=$(sed -n 's:.*<title_version[^>]*>0*\([0-9][0-9]*\)</title_version>.*:\1:p' \
-    "$(dirname -- "$rpx")/../meta/meta.xml" 2>/dev/null | head -1)
-revision=${revision:-16}
-
 toolchain=$ndk/build/cmake/android.toolchain.cmake
 deps=$out/deps
-"$cmake" -S "$repo/recompiler/port" -B "$out/game-runtime" -G Ninja \
+runtime_build=$out/game-runtime
+split_option=OFF
+if [[ $split == 1 ]]; then
+    runtime_build=$out/game-runtime-split
+    split_option=ON
+fi
+"$cmake" -S "$repo/recompiler/port" -B "$runtime_build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     "-DCMAKE_TOOLCHAIN_FILE=$toolchain" \
     -DANDROID_ABI=arm64-v8a \
@@ -64,17 +79,18 @@ deps=$out/deps
     -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON \
     -DRBREW_BUILD_GAME=ON \
     -DRBREW_BUILD_TESTS=OFF \
+    "-DRBREW_QUEST_SPLIT_BENCHMARK=$split_option" \
     "-DRBREW_DIAGNOSTIC_RUNTIME=${DIAGNOSTIC:-OFF}" \
     "-DGAMBIT_GENERATED_DIR=$gen_dir" \
     "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include" \
-    "-DRBREW_RPX=$rpx" \
+    "-DRBREW_MANIFEST=$manifest" \
     "-DRBREW_GAME_REVISION=$revision" \
     "-DRBREW_DEFAULT_ONLINE_SERVER=${ONLINE_SERVER:-}" \
     "-DRBREW_DEFAULT_ONLINE_NNCS1=${ONLINE_NNCS1:-}" \
     "-DRBREW_DEFAULT_ONLINE_NNCS2=${ONLINE_NNCS2:-}" \
     "-DRBREW_DEFAULT_ONLINE_REGISTER=${ONLINE_REGISTER:-}"
 
-"$cmake" --build "$out/game-runtime" --parallel "$jobs" --target Gambit
+"$cmake" --build "$runtime_build" --parallel "$jobs" --target Gambit
 
 work=$(mktemp -d "$out/.game-apk.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -90,12 +106,18 @@ if [[ $vr == 1 ]]; then
     manifest=$android_source/AndroidManifest.vr.xml
     apk_name=splatoon-vr.apk
 fi
+if [[ $split == 1 ]]; then
+    apk_name=splatoon-vr-split.apk
+fi
 "$tools/aapt2" link -I "$android_jar" --manifest "$manifest" \
     --min-sdk-version 29 --target-sdk-version 34 --version-code 1 --version-name 1.0 -o "$work/unsigned.apk"
 
 cp "$work/dex/classes.dex" "$work/package/"
 lib_dir=$work/package/lib/arm64-v8a
-cp "$out/game-runtime/libSplatoon.so" "$lib_dir/"
+cp "$runtime_build/libSplatoon.so" "$lib_dir/"
+if [[ $split == 1 ]]; then
+    cp "$runtime_build/libsplatpc_bench_runtime.so" "$lib_dir/"
+fi
 cp "$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$lib_dir/"
 [[ $vr == 1 ]] && cp "$deps/openxr/lib/libopenxr_loader.so" "$lib_dir/"
 "$native_tools/bin/llvm-strip" --strip-unneeded "$lib_dir"/*.so

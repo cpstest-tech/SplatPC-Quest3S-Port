@@ -776,11 +776,21 @@ int main(int argc, char** argv) {
 
 extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
     const char* intl = SDL_AndroidGetInternalStoragePath();
-    const char* base = (intl && *intl) ? intl : SDL_AndroidGetExternalStoragePath();
+    const char* external = std::getenv("RBREW_ANDROID_EXTERNAL_ROOT");
+    const bool external_requested = external && strcmp(external, "1") == 0;
+    const char* base = (!external_requested && intl && *intl) ? intl : SDL_AndroidGetExternalStoragePath();
+    if (external_requested && (!base || !*base)) {
+        __android_log_write(ANDROID_LOG_ERROR, "SplatPC", "Requested external game root is unavailable");
+        return 1;
+    }
     if (base && *base) {
         std::error_code ec;
         std::filesystem::create_directories(base, ec);
         std::filesystem::current_path(base, ec);
+        if (external_requested && ec) {
+            __android_log_print(ANDROID_LOG_ERROR, "SplatPC", "Cannot enter external game root: %s", base);
+            return 1;
+        }
         std::filesystem::create_directories("mlc01", ec);
         std::filesystem::create_directories("vulkan_cache", ec);
         const std::filesystem::path root(base);

@@ -325,7 +325,24 @@ list(REMOVE_ITEM GAMBIT_RUNTIME_SOURCES
 )
 list(APPEND GAMBIT_RUNTIME_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/gambit_plt_stubs.cpp")
 
-add_library(gambit_runtime STATIC ${GAMBIT_RUNTIME_SOURCES})
+option(RBREW_QUEST_SPLIT_BENCHMARK "Place the Android runtime and generated game in separate libraries" OFF)
+if(RBREW_QUEST_SPLIT_BENCHMARK)
+    if(NOT ANDROID OR RBREW_BUILD_TESTS)
+        message(FATAL_ERROR "The split benchmark requires an Android game build with tests disabled")
+    endif()
+    add_library(gambit_runtime SHARED ${GAMBIT_RUNTIME_SOURCES})
+    set_target_properties(gambit_runtime PROPERTIES OUTPUT_NAME splatpc_bench_runtime)
+    target_link_libraries(gambit_runtime PRIVATE log)
+    target_link_options(gambit_runtime PRIVATE "LINKER:-Bsymbolic-functions")
+    set(runtime_link_scope PRIVATE)
+    target_include_directories(gambit_runtime PUBLIC
+        "$<TARGET_PROPERTY:SDL2::SDL2-static,INTERFACE_INCLUDE_DIRECTORIES>"
+        "$<TARGET_PROPERTY:volk::volk,INTERFACE_INCLUDE_DIRECTORIES>")
+    target_link_libraries(gambit_runtime PUBLIC Vulkan::Headers)
+else()
+    add_library(gambit_runtime STATIC ${GAMBIT_RUNTIME_SOURCES})
+    set(runtime_link_scope PUBLIC)
+endif()
 if(ANDROID)
     target_sources(gambit_runtime PRIVATE android/android_performance_hint.cpp)
     # VR presentation (os/gx2/vk/gx2_xr.h): OpenXR headers from the Khronos
@@ -380,7 +397,7 @@ if(RBREW_GX2_DEBUG_INFO AND MSVC)
     list(REMOVE_ITEM RBREW_GX2_DEBUG_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/os/gx2/gx2_render_headless.cpp")
     set_source_files_properties(${RBREW_GX2_DEBUG_SOURCES} PROPERTIES COMPILE_OPTIONS "/Zi")
 endif()
-target_link_libraries(gambit_runtime PUBLIC
+target_link_libraries(gambit_runtime ${runtime_link_scope}
     Vulkan::Headers volk::volk glslang::glslang
     glslang::glslang-default-resource-limits glslang::SPIRV)
 
@@ -391,7 +408,7 @@ if(HAVE_MINIAUDIO)
     )
 endif()
 
-target_link_libraries(gambit_runtime PUBLIC
+target_link_libraries(gambit_runtime ${runtime_link_scope}
     cemu_shader
     gambit_online
     ${SDL2_LIBRARIES}
@@ -440,6 +457,9 @@ if(EXISTS "${GAMBIT_GENERATED_DIR}/Gambit_data.cpp")
     set(RBREW_GAME_DEFAULT ON)
 endif()
 option(RBREW_BUILD_GAME "Build a private, locally generated game" ${RBREW_GAME_DEFAULT})
+if(RBREW_QUEST_SPLIT_BENCHMARK AND NOT RBREW_BUILD_GAME)
+    message(FATAL_ERROR "The split benchmark requires RBREW_BUILD_GAME")
+endif()
 if(RBREW_BUILD_GAME)
 file(GLOB GAMBIT_PARTS "${GAMBIT_GENERATED_DIR}/Gambit_part*.cpp")
 
@@ -518,7 +538,7 @@ if(ANDROID)
     target_link_libraries(Gambit PRIVATE log)
     target_link_options(Gambit PRIVATE "LINKER:-Bsymbolic-functions")
 endif()
-if(TARGET gambit_online)
+if(TARGET gambit_online AND NOT RBREW_QUEST_SPLIT_BENCHMARK)
     target_link_libraries(Gambit PRIVATE gambit_online)
 endif()
 set_target_properties(Gambit PROPERTIES OUTPUT_NAME Splatoon)

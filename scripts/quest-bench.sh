@@ -15,7 +15,7 @@ set -euo pipefail
 
 name=${1:?usage: $0 <name> [env]}
 extra_env=${2:-}
-serial=${QUEST_SERIAL:-340YC10G8B09ZC}
+serial=${QUEST_SERIAL:-${ANDROID_SERIAL:-}}
 runs=${RUNS:-2}
 warmup=${WARMUP:-20}
 measure=${MEASURE:-40}
@@ -23,8 +23,16 @@ plaza_scene=${SCENE:-2}
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 out=${OUT_DIR:-$repo/build/quest/bench}/$name
 package=org.rebrewu.splatoon
-files=/data/data/$package/files
-adb=(adb -s "$serial")
+game_root=${GAME_ROOT:-internal}
+case "$game_root" in
+    internal) files=/data/data/$package/files; external_root=0 ;;
+    external) files=/sdcard/Android/data/$package/files; external_root=1 ;;
+    *) echo "GAME_ROOT must be internal or external." >&2; exit 1 ;;
+esac
+adb=(adb)
+if [[ -n $serial ]]; then
+    adb+=(-s "$serial")
+fi
 mkdir -p "$out"
 
 script=$out/title-to-plaza.txt
@@ -37,25 +45,33 @@ script=$out/title-to-plaza.txt
         echo "$((f + 53)) 0 0 0 0 0 0 0 0"
     done
 } > "$script"
-"${adb[@]}" push "$script" /data/local/tmp/title-to-plaza.txt > /dev/null
-"${adb[@]}" shell "run-as $package cp /data/local/tmp/title-to-plaza.txt files/"
+copy_to_root() {
+    "${adb[@]}" shell -T "run-as $package sh -c 'cat > $files/$2'" < "$1"
+}
+copy_to_root "$script" title-to-plaza.txt
 "${adb[@]}" shell setprop log.tag.SplatPCPerf DEBUG
 
 # Some RBREW_* overrides are saved back to settings.ini / vr.ini by the game:
 # restore the player's files after every run so runs cannot affect each other.
+"${adb[@]}" shell am force-stop "$package"
 for ini in settings.ini vr.ini; do
-    "${adb[@]}" exec-out run-as "$package" cat "files/$ini" > "$out/$ini.saved"
+    "${adb[@]}" exec-out run-as "$package" cat "$files/$ini" > "$out/$ini.saved"
 done
 restore_ini() {
     for ini in settings.ini vr.ini; do
-        "${adb[@]}" push "$out/$ini.saved" "/data/local/tmp/$ini" > /dev/null
-        "${adb[@]}" shell "run-as $package cp /data/local/tmp/$ini files/$ini"
+        copy_to_root "$out/$ini.saved" "$ini" || return
     done
 }
 
-csv_rows() { "${adb[@]}" exec-out run-as "$package" cat files/bench.csv 2> /dev/null | wc -l; }
+cleanup() {
+    "${adb[@]}" shell am force-stop "$package"
+    restore_ini
+}
+trap cleanup EXIT
+
+csv_rows() { "${adb[@]}" exec-out run-as "$package" cat "$files/bench.csv" 2> /dev/null | wc -l; }
 plaza_frames() {
-    "${adb[@]}" exec-out run-as "$package" cat files/bench.csv 2> /dev/null |
+    "${adb[@]}" exec-out run-as "$package" cat "$files/bench.csv" 2> /dev/null |
         awk -F, -v s="$plaza_scene" 'NR > 1 && $2 == s && $9 > 4500 { n++ } END { print n + 0 }'
 }
 
@@ -63,23 +79,23 @@ for ((run = 1; run <= runs; run++)); do
     tag=$out/run$run
     "${adb[@]}" shell am broadcast -a com.oculus.vrpowermanager.prox_close > /dev/null
     "${adb[@]}" shell am force-stop "$package"
-    "${adb[@]}" shell "run-as $package rm -f files/bench.csv"
+    "${adb[@]}" shell run-as "$package" rm -f "$files/bench.csv"
     sleep 2
     "${adb[@]}" logcat -c
-    env="RBREW_BENCHMARK_CSV=$files/bench.csv;RBREW_INPUT_SCRIPT=$files/title-to-plaza.txt${extra_env:+;$extra_env}"
+    env="RBREW_BENCHMARK_CSV=$files/bench.csv;RBREW_INPUT_SCRIPT=$files/title-to-plaza.txt${extra_env:+;$extra_env};RBREW_ANDROID_EXTERNAL_ROOT=$external_root"
+    start=$(date +%s)
     "${adb[@]}" shell am start -a android.intent.action.MAIN -c com.oculus.intent.category.VR \
         -n "$package/.SplatoonActivity" --es rbrew_env "'$env'" > /dev/null
-    start=$(date +%s)
-    sleep 15
+    sleep 2
     # Horizon OS refuses launches while a system dialog (Guardian, "put on the headset") is open.
     if ! "${adb[@]}" shell pidof "$package" > /dev/null ||
-        "${adb[@]}" logcat -d | grep -q "Launch is blocked"; then
+        "${adb[@]}" logcat -d | grep "Launch is blocked" > /dev/null; then
         echo "$name run $run: the app did not start (system dialog open in the headset?)" >&2
         exit 1
     fi
     until (($(plaza_frames) > 0)); do
         (($(date +%s) - start > 120)) && { echo "$name run $run: never reached the plaza" >&2; exit 1; }
-        sleep 5
+        sleep 1
     done
     boot=$(($(date +%s) - start))
     sleep "$warmup"
@@ -87,10 +103,10 @@ for ((run = 1; run <= runs; run++)); do
     "${adb[@]}" logcat -c
     sleep "$measure"
     "${adb[@]}" logcat -d -s VrApi:I SplatPCPerf:D > "$tag.log"
-    "${adb[@]}" exec-out run-as "$package" cat files/bench.csv > "$tag.csv"
+    "${adb[@]}" exec-out run-as "$package" cat "$files/bench.csv" > "$tag.csv"
     "${adb[@]}" shell dumpsys thermalservice | grep -E "Thermal Status|mType=[0-3]," > "$tag.thermal" || true
-    "${adb[@]}" shell am force-stop "$package"
-    restore_ini
+    cleanup
     python3 "$repo/scripts/quest-bench-summary.py" "$tag.csv" "$tag.log" --from-row "$from" \
         --scene "$plaza_scene" --boot "$boot" --name "$name run $run" | tee "$tag.txt"
 done
+trap - EXIT

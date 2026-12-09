@@ -82,6 +82,8 @@ Canali `stable`/`beta` facoltativi (asset diversi).
 ## Fasi
 
 ### Fase 0: prove di fattibilità sul visore (prima di tutto)
+L’APK e il protocollo di prova sono descritti in [Android runtime](android-runtime.md#quest-distribution-feasibility).
+
 Piccole build di prova via CI, provate dall'utente sul Quest 3S:
 0. Hub 2D (attività di avvio a pannello) che avvia l'attività VR immersiva dello stesso package.
 1. `dlopen` di una `.so` copiata in `files/` (targetSdk 34, file in sola lettura) su Horizon OS attuale.

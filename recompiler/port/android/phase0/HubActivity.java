@@ -43,6 +43,7 @@ public final class HubActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         panel.addView(status);
         setContentView(scroll);
+        getExternalFilesDir(null); // Provision the directory before the tester pushes the marker.
         Log.i(TAG, "HUB_READY");
     }
 
