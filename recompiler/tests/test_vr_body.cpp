@@ -1,6 +1,7 @@
 // First-person VR body logic (hooks/vr_body.h): squid form, jumps, swings, bomb throws, wrist map, turning.
 #include "hooks/vr_body.h"
 #include "hooks/vr_game_probe.h"
+#include "hooks/vr_latency.h"
 #include "hooks/vr_options.h"
 #include "hooks/vr_presentation.h"
 #include <cmath>
@@ -451,6 +452,53 @@ static void options() {
 #endif
 }
 
+static void latency() {
+    constexpr float kDeg = 3.14159265f / 180.0f;
+    // A steady yaw turn integrated ahead matches the turn applied directly.
+    const Quat start = yaw_rotation(0.2f);
+    const Quat ahead = integrate(start, {0, -1.5f, 0}, 0.08f); // yaw_rotation turns about +Y by -yaw
+    check(near(yaw_of(rotate(ahead, {0, 0, -1})), 0.2f + 1.5f * 0.08f), "integrate turns by speed x time");
+    check(near(angle_between(start, ahead), 0.12f), "angle between two orientations");
+    check(near(angle_between(start, integrate(start, {}, 1.0f)), 0), "no velocity, no turn");
+
+    LatencyEstimate estimate;
+    check(!estimate.ready(), "no estimate before samples");
+    for (int i = 0; i < 600; ++i) estimate.add(i % 2 ? 0.07 : 0.09);
+    estimate.add(3.0); // a stall is not a latency
+    check(estimate.ready() && std::abs(estimate.value() - 0.08) < 0.002, "estimate settles on the mean");
+    for (int i = 0; i < 20; ++i) estimate.add(0.08 + i * 0.01); // one image up for 20 display frames
+    check(estimate.value() < 0.09, "a stall moves the estimate a little");
+    for (int i = 0; i < 600; ++i) estimate.add(0.05);
+    check(std::abs(estimate.value() - 0.05) < 0.002, "a faster game lowers it");
+    for (int i = 0; i < 600; ++i) estimate.add(0.07);
+    check(std::abs(estimate.value() - 0.07) < 0.002, "a slower game raises it");
+
+    // A 95 degree layer seen by an eye with a narrower view: covered until the head turns past the margin.
+    const Fov eye{-45 * kDeg, 45 * kDeg, 45 * kDeg, -45 * kDeg};
+    const float half = 47.5f * kDeg;
+    check(uncovered_degrees({}, eye, {}, half, half) == 0, "a wider layer covers the view");
+    check(uncovered_degrees(yaw_rotation(2 * kDeg), eye, {}, half, half) == 0, "a small turn stays covered");
+    check(near(uncovered_degrees(yaw_rotation(10 * kDeg), eye, {}, half, half), 7.5f, 0.05f),
+          "past the margin the edge shows");
+    check(near(uncovered_degrees(yaw_rotation(-10 * kDeg), eye, {}, half, half), 7.5f, 0.05f), "either side");
+    check(uncovered_degrees(yaw_rotation(10 * kDeg), eye, yaw_rotation(10 * kDeg), half, half) == 0,
+          "a layer that turned with the head covers it");
+
+    // Overscan: the border makes the layer reach the asked degrees further out.
+    check(overscan_border(1440, 1440, 1.0f, 95.0f, 0)[0] == 0, "no overscan, no border");
+    const auto border = overscan_border(1440, 1440, 1.0f, 95.0f, 5.0f);
+    const float reach = std::atan(std::tan(47.5f * kDeg) * (1440 + 2 * border[1]) / 1440.0f) / kDeg;
+    check(border[0] == border[1] && near(reach, 52.5f, 0.05f), "the layer reaches 5 degrees further");
+    const auto wide = overscan_border(1600, 900, 16.0f / 9.0f, 60.0f, 5.0f);
+    check(wide[0] > wide[1] && wide[1] > 0, "a wide frame grows on both axes");
+
+    TestTurn steady{1.0f, 0};
+    check(near(steady.yaw(0.5), 0.5f) && near(steady.speed(3.0), 1.0f), "steady test turn");
+    TestTurn swing{3.0f, 0.5f};
+    check(near(swing.speed(0), 3.0f) && std::abs(swing.yaw(10.0)) <= 0.5f, "a swing stays within its amplitude");
+    check(near((swing.yaw(1.0005) - swing.yaw(0.9995)) / 0.001f, swing.speed(1.0), 2e-3f), "swing speed");
+}
+
 int main() {
     try {
         math();
@@ -465,6 +513,7 @@ int main() {
         body();
         gauge_probe();
         options();
+        latency();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "vr body: %s\n", e.what());
         return 1;

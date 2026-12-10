@@ -40,6 +40,7 @@ float render_aspect(float game_aspect);
 
 struct RenderedView {
     Pose head;
+    double time = 0; // display time the head was sampled for (Frame::time)
     Vec3 aim;
     float aspect = 0, fovy = 0;
     bool aim_valid = false;

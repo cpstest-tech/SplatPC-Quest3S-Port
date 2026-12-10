@@ -21,6 +21,8 @@
 #endif
 #if defined(_M_X64) || defined(__x86_64__)
 #include <emmintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 #include <algorithm>
 #include <array>
@@ -243,6 +245,12 @@ uint32_t recording_bytes(const std::vector<Command>& commands) {
     for (const Command& c : commands) bytes += c.words.size() * sizeof(uint32_t) + c.descriptor.size();
     return uint32_t(std::min<uint64_t>(bytes, UINT32_MAX));
 }
+uint32_t baked_bytes(const BakedList& baked) {
+    const uint64_t bytes = sizeof(BakedList) + 64 + baked.ops.size() * sizeof(BakedOp) +
+                           baked.call_pool.size() * sizeof(BakedCall) + baked.word_pool.size() * sizeof(uint32_t) +
+                           baked.desc_pool.size();
+    return uint32_t(std::min<uint64_t>(bytes, UINT32_MAX));
+}
 std::unordered_map<uint32_t, uint32_t> s_lists; // buffer address -> latest id
 uint32_t s_next_id = 0;
 uint64_t s_use_clock = 0;
@@ -445,8 +453,9 @@ std::shared_ptr<const BakedList> bake_commands(const std::vector<Command>& comma
 
 bool use_recording(uint32_t id, Commands& out, std::shared_ptr<const BakedList>& baked_out) {
     Recording* recording = s_recordings.find(id);
-    if (!recording || (recording->flags & kDead) || (!recording->commands && !recording->archived())) return false;
-    if (!recording->commands) {
+    if (!recording || (recording->flags & kDead)) return false;
+    if (!recording->commands && !recording->baked) { // evicted
+        if (!recording->archived()) return false;
         recording->commands = restore_commands(recording->archive_offset);
         recording->baked.reset();
         ++s_resident_recordings;
@@ -458,17 +467,15 @@ bool use_recording(uint32_t id, Commands& out, std::shared_ptr<const BakedList>&
     }
     recording->last_use = ++s_use_clock;
     recording->flags |= kUsed;
-    out = recording->commands;
+    // Callers replay the baked form when there is one: sharing the commands too only touches a cold reference
+    // count.
+    if (!recording->baked) out = recording->commands;
     baked_out = recording->baked;
     if (s_resident_recordings > kMaxRecordings || s_resident_bytes > kMaxResidentBytes) {
         maybe_sweep();
         evict_old_recordings();
     }
     return true;
-}
-bool use_recording(uint32_t id, Commands& out) {
-    std::shared_ptr<const BakedList> dummy;
-    return use_recording(id, out, dummy);
 }
 
 void evict_old_recordings(bool allow_sweep) {
@@ -639,6 +646,22 @@ void mark_tags(const uint8_t* begin, size_t bytes, uint32_t limit, uint64_t* liv
             check(i + unsigned(std::countr_zero(unsigned(mask))));
             mask &= mask - 1;
         }
+    }
+#elif defined(__aarch64__)
+    // A cache line per step; tags are rare, so a line without one costs a few vector compares.
+    static const bool scalar = [] {
+        const char* v = std::getenv("RBREW_SWEEP_SCALAR");
+        return v && v[0] == '1';
+    }();
+    const uint32x4_t wanted = vdupq_n_u32(nop);
+    for (; !scalar && i + 16 <= count; i += 16) {
+        const uint32x4_t a = vceqq_u32(vld1q_u32(words + i), wanted);
+        const uint32x4_t b = vceqq_u32(vld1q_u32(words + i + 4), wanted);
+        const uint32x4_t c = vceqq_u32(vld1q_u32(words + i + 8), wanted);
+        const uint32x4_t d = vceqq_u32(vld1q_u32(words + i + 12), wanted);
+        if (vmaxvq_u32(vorrq_u32(vorrq_u32(a, b), vorrq_u32(c, d))) == 0) continue;
+        for (size_t j = i; j < i + 16; ++j)
+            if (words[j] == nop) check(j);
     }
 #endif
     for (; i < count; ++i)
@@ -879,7 +902,7 @@ void sweep_recordings(uint32_t limit) {
                 kept.push_back(id);
                 continue;
             }
-            if (r->commands) {
+            if (r->commands || r->baked) {
                 retired.push_back({std::move(r->commands), std::move(r->baked)});
                 --s_resident_recordings;
                 s_resident_bytes -= r->bytes;
@@ -1368,7 +1391,6 @@ struct ListCall final : Gx2AsyncWork {
 };
 bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out,
                     std::shared_ptr<const BakedList>& baked_out);
-bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out);
 // GX2CallDisplayList / GX2DirectCallDisplayList, set at registration.
 Gx2CommandFn s_list_call_fns[2] = {};
 
@@ -1423,10 +1445,26 @@ bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out,
     if (auto it = s_lists.find(list); it != s_lists.end()) return use_recording(it->second, out, baked_out);
     return false;
 }
-bool find_recording(uint8_t* mem, uint32_t list, uint32_t size, Commands& out) {
-    std::shared_ptr<const BakedList> dummy;
-    return find_recording(mem, list, size, out, dummy);
+
+// Render thread: lists called by id, thousands per frame in the plaza. An entry keeps its list alive.
+struct CallMru {
+    uint32_t id = UINT32_MAX;
+    Commands commands;
+    std::shared_ptr<const BakedList> baked;
+};
+std::vector<CallMru>& call_mru() {
+    thread_local std::vector<CallMru> table = [] {
+        const char* value = std::getenv("RBREW_DL_MRU");
+        return std::vector<CallMru>(std::bit_ceil(size_t(value ? std::max(1, std::atoi(value)) : 1024)));
+    }();
+    return table;
 }
+// The call_mru() slots of the lists being replayed, outermost first.
+thread_local std::array<size_t, 32> t_call_slots{};
+struct DepthScope {
+    explicit DepthScope(size_t slot) { t_call_slots[std::min<size_t>(t_depth++, t_call_slots.size() - 1)] = slot; }
+    ~DepthScope() { --t_depth; }
+};
 
 void call_display_list(CPUState* cpu, const char* api) {
     Gx2PerfScope perf_scope(kPerfDisplayList);
@@ -1437,37 +1475,38 @@ void call_display_list(CPUState* cpu, const char* api) {
     if (size >= 12 && rbrew_memory_accessible(MEM, list, 12) && rbrew_read32(MEM, list) == kTagNop &&
         rbrew_read32(MEM, list + 4) == kTagMagic) {
         const uint32_t id = rbrew_read32(MEM, list + 8);
-        struct DlMru {
-            uint32_t id = UINT32_MAX;
-            Commands commands;
-            std::shared_ptr<const BakedList> baked;
-        };
-        thread_local DlMru t_call_mru[64]{};
-        const size_t slot = id & 63;
-        if (t_call_mru[slot].id == id && t_call_mru[slot].baked) {
-            baked = t_call_mru[slot].baked;
-            found = true;
-        } else if (t_call_mru[slot].id == id && t_call_mru[slot].commands) {
-            recorded = t_call_mru[slot].commands;
-            found = true;
-        } else {
-            RegistryLock lock;
-            if (use_recording(id, recorded, baked)) {
-                t_call_mru[slot] = {id, recorded, baked};
-                found = true;
+        auto& table = call_mru();
+        const size_t slot = id & (table.size() - 1);
+        CallMru& entry = table[slot];
+        if (entry.id != id || (!entry.baked && !entry.commands)) {
+            {
+                RegistryLock lock;
+                found = use_recording(id, recorded, baked);
             }
+            // The entry an outer list is replaying from stays put.
+            const auto active = t_call_slots.begin() + std::min<size_t>(t_depth, t_call_slots.size());
+            if (found && std::find(t_call_slots.begin(), active, slot) == active)
+                entry = {id, std::move(recorded), std::move(baked)};
+        }
+        if (entry.id == id && (entry.baked || entry.commands)) {
+            // Replayed from the entry, which keeps the list alive: no reference counting per call.
+            DepthScope depth(slot);
+            if (entry.baked)
+                replay_baked(cpu, *entry.baked, t_depth);
+            else
+                replay(cpu, *entry.commands, t_depth);
+            return;
         }
     } else {
         RegistryLock lock;
         if (auto it = s_lists.find(list); it != s_lists.end()) found = use_recording(it->second, recorded, baked);
     }
     if (found) {
-        ++t_depth;
+        DepthScope depth(SIZE_MAX);
         if (baked)
             replay_baked(cpu, *baked, t_depth);
         else if (recorded)
             replay(cpu, *recorded, t_depth);
-        --t_depth;
         return;
     }
     if (!list || !size || !rbrew_memory_accessible(MEM, list, size)) return;
@@ -1557,7 +1596,7 @@ void gx2_dl_test_sweep_now() {
 bool gx2_dl_test_recording_alive(uint32_t id) {
     std::lock_guard lock(s_mutex);
     const Recording* r = s_recordings.find(id);
-    return r && !(r->flags & kDead) && (r->commands || r->archived());
+    return r && !(r->flags & kDead) && (r->commands || r->baked || r->archived());
 }
 #endif
 
@@ -1664,6 +1703,9 @@ void gx2_dl_record_snapshot(Gx2DescriptorFn fn, const CPUState* cpu, std::span<c
     push_command(std::move(c), cpu->mem, cpu->lr);
 }
 
+// Commands a core's builder keeps room for between lists (5 MB): longer lists give it back.
+constexpr size_t kBuilderCapacity = 32768;
+
 // GX2BeginDisplayListEx(void* buffer, u32 bytes, BOOL profiling) - gx2.rpl 02003d6c
 static void GX2BeginDisplayListEx(CPUState* cpu) {
     const auto core = builder_slot();
@@ -1719,21 +1761,34 @@ static void GX2EndDisplayList(CPUState* cpu) {
     // carries up to half its capacity unused for as long as the recording
     // stays resident (up to kMaxRecordings of them). One allocation replaces
     // the growth reallocations; the builder keeps its capacity.
+    // A list too long to be hashed for reuse keeps only its baked form (what
+    // replays use), about a fifth of the commands' size and freed without
+    // visiting them: the plaza's long lists made up most of the ~800 MB of
+    // resident recordings and of the sweeps' work. RBREW_DL_KEEP_COMMANDS=1
+    // keeps the commands of every list.
+    static const bool keep_commands = [] {
+        const char* v = std::getenv("RBREW_DL_KEEP_COMMANDS");
+        return v && v[0] == '1';
+    }();
     std::shared_ptr<std::vector<Command>> commands;
     std::shared_ptr<const BakedList> prebaked;
     auto queries = reuse ? nullptr : scan_list_queries(list.commands);
-    if (!reuse) {
+    if (!reuse && (hashable || keep_commands)) {
         commands = std::make_shared<std::vector<Command>>();
         commands->reserve(list.commands.size());
         commands->insert(commands->end(), std::make_move_iterator(list.commands.begin()),
                          std::make_move_iterator(list.commands.end()));
         prebaked = bake_commands(*commands);
+    } else if (!reuse) {
+        prebaked = bake_commands(list.commands);
     }
     const uint32_t buffer = list.buffer, capacity = list.capacity;
     list.active = false;
     list.buffer = list.capacity = 0;
     list.commands.clear();
-    if (list.commands.capacity() > 4096) std::vector<Command>().swap(list.commands); // an unusually long list
+    // The plaza's largest lists hold thousands of commands every frame: dropping the capacity above 4096
+    // made the next one grow again from empty (1.4 ms of reallocation per frame on the game thread).
+    if (list.commands.capacity() > kBuilderCapacity) std::vector<Command>().swap(list.commands);
     const bool tagged = capacity >= 12 && rbrew_memory_accessible(MEM, buffer, 12);
     RegistryLock lock;
     s_guest_mem = MEM;
@@ -1750,9 +1805,12 @@ static void GX2EndDisplayList(CPUState* cpu) {
     } else {
         id = s_next_id++;
         Recording recording{commands ? Commands(std::move(commands)) : std::move(candidate), ++s_use_clock};
-        if (recording.commands) recording.baked = prebaked ? std::move(prebaked) : bake_commands(*recording.commands);
+        if (recording.commands)
+            recording.baked = prebaked ? std::move(prebaked) : bake_commands(*recording.commands);
+        else
+            recording.baked = std::move(prebaked);
         recording.buffer = buffer;
-        recording.bytes = recording_bytes(*recording.commands);
+        recording.bytes = recording.commands ? recording_bytes(*recording.commands) : baked_bytes(*recording.baked);
         recording.flags = tagged ? kTagged : 0;
         s_resident_bytes += recording.bytes;
         s_recordings.insert(id, std::move(recording));

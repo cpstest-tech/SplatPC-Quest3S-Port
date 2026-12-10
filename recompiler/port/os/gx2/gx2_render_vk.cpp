@@ -3317,7 +3317,10 @@ void gx2_render_interp_present_mid() {
         gx2vk::present(s_interp_mid, s_interp_mid_w, s_interp_mid_h);
 }
 
+uint64_t g_gx2_render_presents = 0; // render thread
+
 void gx2_render_present(void* sdl_window, bool gamepad_mode) {
+    ++g_gx2_render_presents;
     gx2interp::present_begin();
     TXDIAG(txdiag::present(gx2vk::recording_serial(), gx2vk::known_completed_serial()); txdiag::snapshot());
     Gx2PerfScope perf_scope(kPerfPresent);

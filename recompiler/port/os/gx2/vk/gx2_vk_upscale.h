@@ -5,11 +5,19 @@
 
 namespace gx2vk {
 
+// Where the frame goes in the output image: around it, the frame's edge pixels repeat to the image's edges.
+struct UpscaleArea {
+    VkExtent2D target{}; // the whole output image
+    VkOffset2D origin{};
+    VkExtent2D extent{}; // the frame, scaled
+};
+
 class SpatialUpscale {
 public:
     VkImageView prepare(Image& source, VkFormat output_format);
+    // Filtered when the frame is scaled, copied as it is otherwise.
     void record(VkCommandBuffer cb, VkImageView source, VkExtent2D source_extent, VkImageView output,
-                VkFormat output_format, VkExtent2D output_extent, bool antialias) const;
+                VkFormat output_format, const UpscaleArea& area, bool antialias) const;
     void shutdown();
 
 private:

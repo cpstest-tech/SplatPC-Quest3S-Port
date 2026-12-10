@@ -335,7 +335,7 @@ bool fetch_account_nex_token(const std::string& account_url, uint32_t game_serve
 }
 
 bool needs_startup_login() {
-    if (rbrew_online::is_session_offline()) return false;
+    if (rbrew_online::is_session_offline() || !rbrew_online::read_config().online) return false;
     if (rbrew_online::config().account) return false; // no social server: the NEX token is the login
     if (rbrew_online::configured_server().empty()) return false;
     std::lock_guard lock(s_mu);

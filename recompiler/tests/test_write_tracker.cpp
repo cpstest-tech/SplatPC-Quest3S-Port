@@ -241,6 +241,26 @@ void display_list_sweep_over_64mib() {
     gx2_dl_call(&cpu, buf_copy, bytes_keep);
     check(gx2_render_uniform_word(false, 4) == 0x12345678u, "copied-tag recording still replays");
 
+    // A list too long to hash keeps only its baked form: callable through a copied tag, freed once unreachable.
+    constexpr uint32_t buf_long = 0x05800000u, buf_long_copy = 0x06800000u;
+    call(ADDR_GX2BeginDisplayListEx, buf_long, 65536, 0);
+    for (uint32_t i = 0; i < 600; ++i) gx2_dl_record_uniform_words(false, 6, {0x1000u + i});
+    const uint32_t bytes_long = call(ADDR_GX2EndDisplayList, buf_long);
+    const uint32_t id_long = rbrew_read32(arena, buf_long + 8);
+    std::memcpy(arena + buf_long_copy, arena + buf_long, 12);
+    std::memset(arena + buf_long, 0, 12);
+    gx2_dl_test_sweep_now();
+    gx2_dl_test_sweep_now();
+    check(gx2_dl_test_recording_alive(id_long), "long recording survives sweeps through a copied tag");
+    gx2_dl_call(&cpu, buf_long_copy, bytes_long);
+    check(gx2_render_uniform_word(false, 6) == 0x1000u + 599, "long recording replays from its baked form");
+    std::memset(arena + buf_long_copy, 0, 12);
+    gx2_dl_test_sweep_now(); // still referenced: called since the last sweep
+    gx2_dl_test_sweep_now();
+    check(gx2_dl_test_recording_alive(id_long), "unreachable long recording survives its first missed sweep");
+    gx2_dl_test_sweep_now();
+    check(!gx2_dl_test_recording_alive(id_long), "unreachable long recording freed after two missed sweeps");
+
     gx2_dl_test_configure_sweeps(true, 0);
     gx2_dl_test_sweep_pacing(uint64_t(16) << 20, true, false, 1024);
     munmap(p, kArenaSize);

@@ -21,17 +21,19 @@ struct Options {
     bool square_view = true; // use the render budget for the field of view covered by the headset
     bool upscale = true;
     bool antialias = true;
-    bool hud_layer = true;     // the HUD on its own head-locked layer, drawn by the compositor at the display rate
-    int anisotropy = 1;        // minimum texture anisotropy: 1 (as the game asks), 2, 4, 8 or 16
-    float user_eye = 1.6f;     // the player's standing eye height (metres): sets the world scale
-    float eye_units = 0.0f;    // the character's eye height in game units, 0 = from the game camera's focus
-    float squid_ratio = 0.35f; // squid eye height, as a share of the character's
+    bool hud_layer = true;        // the HUD on its own head-locked layer, drawn by the compositor at the display rate
+    int anisotropy = 1;           // minimum texture anisotropy: 1 (as the game asks), 2, 4, 8 or 16
+    float user_eye = 1.6f;        // the player's standing eye height (metres): sets the world scale
+    float eye_units = 0.0f;       // the character's eye height in game units, 0 = from the game camera's focus
+    float squid_ratio = 0.35f;    // squid eye height, as a share of the character's
     float squid_clearance = 0.4f; // squid eye kept this far off the surface it swims on (metres), towards the open side
-    float lean_radius = 0.4f;  // head motion away from the play centre before it stops (metres)
-    float eye_forward = 0.35f; // view this far ahead of the head (metres), out of the character's own model
-    float aim_gain = 0.85f;    // share of the aim error the game camera turns by per frame
-    int refresh = 120;         // display refresh rate asked for (Hz)
-    bool boost = true;         // highest CPU/GPU clocks; off = the level the headset holds without heating up
+    float lean_radius = 0.4f;     // head motion away from the play centre before it stops (metres)
+    float eye_forward = 0.35f;    // view this far ahead of the head (metres), out of the character's own model
+    float aim_gain = 0.85f;       // share of the aim error the game camera turns by per frame
+    float predict = 1.0f;         // the head is predicted this share of the measured render delay ahead (vr_latency.h)
+    float overscan = 10.0f;       // degrees past the rendered view on each side, filled with its repeated edge
+    int refresh = 120;            // display refresh rate asked for (Hz)
+    bool boost = true;            // highest CPU/GPU clocks; off = the level the headset holds without heating up
     float screen_width = 2.4f, screen_distance = 2.2f; // theater screen (metres)
 };
 
@@ -71,6 +73,8 @@ template <class Visit> void each_option(Options& o, Visit&& visit) {
     visit("lean", "RBREW_VR_LEAN", o.lean_radius);
     visit("eye_forward", "RBREW_VR_EYE_FORWARD", o.eye_forward);
     visit("aim_gain", "RBREW_VR_AIM_GAIN", o.aim_gain);
+    visit("predict", "RBREW_VR_PREDICT", o.predict);
+    visit("overscan", "RBREW_VR_OVERSCAN", o.overscan);
     visit("refresh", "RBREW_XR_REFRESH", o.refresh);
     visit("screen_width", "RBREW_XR_SCREEN_WIDTH", o.screen_width);
     visit("screen_distance", "RBREW_XR_SCREEN_DISTANCE", o.screen_distance);
@@ -109,6 +113,8 @@ inline void normalize(Options& o) {
     o.user_eye = std::max(o.user_eye, 0.8f);
     o.squid_clearance = std::clamp(o.squid_clearance, 0.0f, 1.5f);
     o.aim_gain = std::clamp(o.aim_gain, 0.1f, 1.0f);
+    o.predict = std::clamp(o.predict, 0.0f, 1.5f);
+    o.overscan = std::clamp(o.overscan, 0.0f, 20.0f);
     o.refresh = std::clamp(o.refresh, 60, 120);
     o.anisotropy = o.anisotropy >= 16 ? 16 : o.anisotropy >= 8 ? 8 : o.anisotropy >= 4 ? 4 : o.anisotropy >= 2 ? 2 : 1;
     o.screen_width = std::clamp(o.screen_width, 0.5f, 10.0f);

@@ -357,6 +357,16 @@ bool overlap_requested() {
     return gx2xr::active();
 }
 
+// RBREW_FRAME_OVERLAP_XFB=1 (experiment): keep the overlap when the game uses stream-out. In ~1 launch in 6
+// the TV view then showed the GamePad map blurred over the plaza (perf-log, night of 6-7 December).
+bool overlap_with_streamout() {
+    static const bool on = [] {
+        const char* v = std::getenv("RBREW_FRAME_OVERLAP_XFB");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
 void await_count(const std::atomic<uint64_t>& done, uint64_t target) {
     for (uint64_t now = done.load(std::memory_order_acquire); now < target; now = done.load(std::memory_order_acquire))
         done.wait(now, std::memory_order_acquire);
@@ -375,7 +385,7 @@ bool gx2_native_gpu_finish() {
         struct Finish final : Gx2AsyncWork {
             bool replayable() const override { return false; }
             void run() override {
-                if (g_gx2_has_pending_streamouts && !s_overlap_disabled.exchange(true))
+                if (g_gx2_has_pending_streamouts && !overlap_with_streamout() && !s_overlap_disabled.exchange(true))
                     RBREW_LOG_INFO("gx2", "frame overlap off: the game reads stream-out results\n");
                 if (gx2_render_vk_finish()) s_finishes.fetch_add(1, std::memory_order_relaxed);
                 s_overlap_done.fetch_add(1, std::memory_order_release);

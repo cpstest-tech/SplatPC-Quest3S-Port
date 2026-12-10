@@ -112,8 +112,10 @@ struct Pose {
     Vec3 position;
     Quat orientation;
     Vec3 linear_velocity;
+    Vec3 angular_velocity; // radians per second, in the reference space
     bool valid = false;
     bool velocity_valid = false;
+    bool angular_valid = false;
     Vec3 forward() const { return rotate(orientation, {0, 0, -1}); }
 };
 

@@ -12,7 +12,13 @@ void main() {
 
 constexpr char kFragment[] = R"(#version 450
 layout(set = 0, binding = 0) uniform sampler2D frame;
-layout(push_constant) uniform Scale { vec2 source_extent; vec2 inverse_output_extent; float antialias; } scale;
+layout(push_constant) uniform Scale {
+    vec2 source_extent;
+    vec2 inverse_output_extent;
+    vec2 origin;
+    float antialias;
+    float filtered;
+} scale;
 layout(location = 0) out vec4 color;
 
 vec3 sample_frame(vec2 p, vec2 texel) {
@@ -21,8 +27,13 @@ vec3 sample_frame(vec2 p, vec2 texel) {
 
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(frame, 0));
-    vec2 p = gl_FragCoord.xy * scale.inverse_output_extent * scale.source_extent;
+    // Outside the frame's rectangle the clamp repeats its edge pixels.
+    vec2 p = (gl_FragCoord.xy - scale.origin) * scale.inverse_output_extent * scale.source_extent;
     vec3 center = sample_frame(p, texel);
+    if (scale.filtered == 0.0) {
+        color = vec4(center, 1.0);
+        return;
+    }
     vec3 left = sample_frame(p + vec2(-1, 0), texel);
     vec3 right = sample_frame(p + vec2(1, 0), texel);
     vec3 top = sample_frame(p + vec2(0, -1), texel);
@@ -166,7 +177,7 @@ void begin_output(VkCommandBuffer cb, VkImageView output, VkExtent2D extent, VkA
 VkImageView SpatialUpscale::prepare(Image& source, VkFormat output_format) {
     if (!output_supported(output_format) || !sampled_as(source, output_format)) return VK_NULL_HANDLE;
     if (!m_set) {
-        if (!make_layout(1, 5 * sizeof(float), m_set, m_layout)) {
+        if (!make_layout(1, 8 * sizeof(float), m_set, m_layout)) {
             shutdown();
             return VK_NULL_HANDLE;
         }
@@ -185,11 +196,15 @@ VkImageView SpatialUpscale::prepare(Image& source, VkFormat output_format) {
 }
 
 void SpatialUpscale::record(VkCommandBuffer cb, VkImageView source, VkExtent2D source_extent, VkImageView output,
-                            VkFormat output_format, VkExtent2D output_extent, bool antialias) const {
-    begin_output(cb, output, output_extent, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+                            VkFormat output_format, const UpscaleArea& area, bool antialias) const {
+    begin_output(cb, output, area.target, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelines.at(output_format));
-    const float scale[] = {float(source_extent.width), float(source_extent.height), 1.0f / float(output_extent.width),
-                           1.0f / float(output_extent.height), antialias ? 1.0f : 0.0f};
+    // A frame shown at its own size is copied as it is.
+    const bool filtered = area.extent.width != source_extent.width || area.extent.height != source_extent.height;
+    const float scale[] = {
+        float(source_extent.width),       float(source_extent.height), 1.0f / float(area.extent.width),
+        1.0f / float(area.extent.height), float(area.origin.x),        float(area.origin.y),
+        antialias ? 1.0f : 0.0f,          filtered ? 1.0f : 0.0f};
     vkCmdPushConstants(cb, m_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(scale), scale);
     const VkDescriptorImageInfo image{m_sampler, source, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};

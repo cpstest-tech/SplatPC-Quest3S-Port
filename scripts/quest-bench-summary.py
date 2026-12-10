@@ -36,6 +36,11 @@ def main():
 
     vr = {"GPU%": [], "CPU%": [], "Stale": [], "FPS": [], "App": [], "Temp": []}
     perf = {"barriers": [], "faults": []}
+    turn = {"age": [], "offset": [], "max": [], "uncovered": [], "worst": [], "share": []}
+    turn_re = re.compile(
+        r"vr turn: .*age ([\d.]+) ms .*offset ([\d.]+) max ([\d.]+) deg \| uncovered ([\d.]+) max ([\d.]+) deg, "
+        r"frames ([\d.]+)%"
+    )
     for line in open(args.log, errors="replace"):
         if "VrApi" in line and "GPU%=" in line:
             vr["GPU%"].append(float(re.search(r"GPU%=([\d.]+)", line)[1]))
@@ -44,6 +49,11 @@ def main():
             vr["FPS"].append(int(re.search(r"FPS=(\d+)", line)[1]))
             vr["App"].append(float(re.search(r"App=([\d.]+)ms", line)[1]))
             vr["Temp"].append(float(re.search(r"Temp=([\d.]+)C", line)[1]))
+        elif "vr turn:" in line:
+            m = turn_re.search(line)
+            if m:
+                for key, value in zip(turn, m.groups()):
+                    turn[key].append(float(value))
         elif "SplatPCPerf" in line:
             for key in perf:
                 m = re.search(key + r" ([\d.]+)", line)
@@ -63,6 +73,12 @@ def main():
         f"CPU {avg(vr['CPU%'])} xr-app {avg(vr['App'])} ms temp {avg(vr['Temp'], '{:.0f}')}C | "
         f"barriers {avg(perf['barriers'], '{:.1f}')} | boot {args.boot}s"
     )
+    if turn["age"]:
+        print(
+            f"{args.name} turn: image age {avg(turn['age'], '{:.1f}')} ms | layer offset {avg(turn['offset'])} deg "
+            f"(max {max(turn['max']):.2f}) | uncovered {avg(turn['uncovered'])} deg (max {max(turn['worst']):.2f}), "
+            f"{avg(turn['share'], '{:.1f}')}% of display frames"
+        )
 
 
 if __name__ == "__main__":

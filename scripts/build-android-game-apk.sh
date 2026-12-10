@@ -58,6 +58,19 @@ if [[ ! -f $gen_dir/Gambit_data.cpp || ! -f $stamp_file || $(<"$stamp_file") != 
     printf '%s\n' "$stamp" > "$stamp_file"
 fi
 
+# Profile-guided optimization: the committed Quest profile by default (PGO=off: none, PGO=generate: instrumented
+# build for scripts/quest-pgo-train.sh, PGO=<.profdata>: another profile).
+pgo=${PGO:-}
+pgo_archive=$repo/recompiler/port/pgo/splatoon-quest.profdata.xz
+if [[ -z $pgo && -f $pgo_archive ]]; then
+    pgo=$out/pgo/splatoon-quest.profdata
+    if [[ ! -f $pgo || $pgo_archive -nt $pgo ]]; then
+        mkdir -p "$out/pgo"
+        xz -dc "$pgo_archive" > "$pgo"
+    fi
+fi
+[[ $pgo == off ]] && pgo=
+
 toolchain=$ndk/build/cmake/android.toolchain.cmake
 deps=$out/deps
 runtime_build=$out/game-runtime
@@ -81,6 +94,8 @@ fi
     -DRBREW_BUILD_TESTS=OFF \
     "-DRBREW_QUEST_SPLIT_BENCHMARK=$split_option" \
     "-DRBREW_DIAGNOSTIC_RUNTIME=${DIAGNOSTIC:-OFF}" \
+    "-DRBREW_GUEST_MEM_NONNULL=${GUEST_MEM_NONNULL:-ON}" \
+    "-DRBREW_PGO=$pgo" \
     "-DGAMBIT_GENERATED_DIR=$gen_dir" \
     "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include" \
     "-DRBREW_MANIFEST=$manifest" \
