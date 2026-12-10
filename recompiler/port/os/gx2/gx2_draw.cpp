@@ -546,7 +546,10 @@ static void GX2QueryGetOcclusionResult(CPUState* cpu) {
                     if ((mode == QueryAsync::All || (mode == QueryAsync::Immediate && immediate)) &&
                         !gx2_native_queue_idle())
                         not_ready = true;
-                } else if (!g.ended || g.serial > gx2_render_completed_serial()) {
+                } else if (!g.ended || (g.serial > gx2_render_completed_serial() &&
+                                        !(g.published == g.executed && gx2_native_queue_idle()))) {
+                    // A published result is in guest memory, and the completed serial can lag behind it
+                    // when the queue went idle during this read: with the queue idle, read it (no wait).
                     not_ready = true;
                 }
                 // RBREW_SYNC_TRACE=<file>: state of each read that drains the queue.

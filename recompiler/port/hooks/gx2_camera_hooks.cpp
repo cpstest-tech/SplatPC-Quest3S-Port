@@ -242,7 +242,7 @@ std::atomic<float> s_cam_distance{1.0f}, s_cam_height{0.0f};
 std::mutex s_view_mutex;
 MainView s_view{}; // the main camera's final view (camera hook)
 MainCameraIdentity s_main_cameras;
-std::atomic<float> s_wiggle{0.0f};     // camera wiggle strength (radians scale), 0 = off
+std::atomic<float> s_wiggle{0.0f}; // camera wiggle strength (radians scale), 0 = off
 std::atomic<double> s_wiggle_time{0.0};
 struct Fly {
     float pos[3] = {0, 0, 0}, yaw = 0, pitch = 0;

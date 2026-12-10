@@ -1195,7 +1195,7 @@ namespace {
 bool s_hud_hidden = false;
 uint64_t s_vr_hud_frame = UINT64_MAX;
 std::array<float, 2> s_vr_hud_scale{1.0f, 1.0f};
-}
+} // namespace
 // The view block (VP, view, inverse view, near/far): bank 1 in the plaza,
 // another bank in other scenes (Octo Valley) - the first that decodes.
 bool find_camera(uint8_t* memory, Camera& camera, bool allow_hook, bool* from_hook) {

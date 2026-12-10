@@ -335,6 +335,16 @@ void instruction_costs() {
     }
 }
 
+// IEEE 754 leaves the sign and payload of a NaN result unspecified when both operands are NaN,
+// and the compiler may swap the operands of a commutative add or multiply. Any NaN matches any NaN.
+bool same_registers(const double* fast, const double* reference) {
+    for (unsigned i = 0; i < 32; ++i) {
+        const bool both_nan = std::isnan(fast[i]) && std::isnan(reference[i]);
+        if (!both_nan && std::memcmp(&fast[i], &reference[i], sizeof(double))) return false;
+    }
+    return true;
+}
+
 template <uint32_t word> void compare_paired() {
     uint32_t seed = word | 1u;
     auto random = [&] {
@@ -381,8 +391,7 @@ template <uint32_t word> void compare_paired() {
         reference.mem = expected.data();
         rbrew_ps(&reference, word);
         rbrew_ps_constant<word>(&fast);
-        const bool same = !std::memcmp(fast.f, reference.f, sizeof fast.f) &&
-                          !std::memcmp(fast.ps1, reference.ps1, sizeof fast.ps1) &&
+        const bool same = same_registers(fast.f, reference.f) && same_registers(fast.ps1, reference.ps1) &&
                           !std::memcmp(fast.r, reference.r, sizeof fast.r) &&
                           !std::memcmp(fast.cr, reference.cr, sizeof fast.cr) && fast.fpscr == reference.fpscr &&
                           memory == expected;
@@ -397,8 +406,6 @@ template <unsigned xo> void compare_paired_math() {
     compare_paired<base | (5u << 21) | (3u << 16) | (4u << 11) | (5u << 6)>();
 }
 void psq_equivalence() {
-    // The psq forms only: the math cases above share a pre-existing mismatch
-    // on some hosts (xo=13 rounding of NaN payloads) unrelated to psq.
     compare_paired<0xE0050000u>();
     compare_paired<0xE1048008u>();
     compare_paired<0xE4640000u>();
@@ -434,8 +441,8 @@ void paired_equivalence() {
     compare_paired<0xE4600000u>();
     compare_paired<0xF1408000u>();
     compare_paired<0xE0608000u>();
-    std::puts("paired constant/interpreter: 11008 bit-exact cases, register aliases, quantization fallback and update "
-              "addressing");
+    std::puts("paired constant/interpreter: 11008 bit-exact cases (any NaN matches any NaN), register aliases, "
+              "quantization fallback and update addressing");
 }
 
 } // namespace
