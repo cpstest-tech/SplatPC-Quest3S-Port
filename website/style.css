@@ -86,3 +86,10 @@ footer p { max-width: 37rem; font-size: .9rem; }
   .languages { order: 0; }
   .bar nav:first-of-type { order: 1; width: 100%; }
 }
+.downloads { padding-block: 3.5rem 1rem; }
+.downloads p { margin-block: .75rem 1.5rem; }
+.packages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1.25rem; }
+.package { display: grid; align-content: start; gap: .5rem; padding: 1.35rem; background: var(--orange); border: 3px solid var(--ink); border-radius: .8rem; box-shadow: 4px 5px var(--ink); text-decoration: none; }
+.package strong { font: 2rem/1 Lilita, system-ui, sans-serif; }
+.package b { text-decoration: underline; text-underline-offset: .2em; }
+.package:hover { background: #ffab58; transform: translateY(-2px); }
