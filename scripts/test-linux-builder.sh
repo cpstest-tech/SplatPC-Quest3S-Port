@@ -16,7 +16,19 @@ unset WAYLAND_DISPLAY WAYLAND_SOCKET FYNE_PLATFORM
 
 setsid "$repo/SplatPC-Builder-x86_64.AppImage" > "$work/builder.log" 2>&1 &
 builder=$!
-trap 'kill -- "-$builder" 2>/dev/null || true; wait "$builder" 2>/dev/null || true' EXIT
+# Stop the whole process group and wait for every member: the AppImage runtime's children
+# still clean up their extraction inside $work after the leader exits.
+stop_builder() {
+    kill -- "-$builder" 2> /dev/null || true
+    wait "$builder" 2> /dev/null || true
+    for ((i = 0; i < 100; i++)); do
+        kill -0 -- "-$builder" 2> /dev/null || return 0
+        sleep 0.1
+    done
+    kill -KILL -- "-$builder" 2> /dev/null || true
+    sleep 0.5
+}
+trap stop_builder EXIT
 if ! timeout 45s xdotool search --sync --onlyvisible --name '^SplatPC - Quest Installer$' > /dev/null; then
     cat "$work/builder.log" >&2
     exit 1
