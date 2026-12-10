@@ -110,9 +110,14 @@ jobs:
           key="$RUNNER_TEMP/quest-test-ed25519.pem"
           openssl genpkey -algorithm ED25519 -out "$key"
           export QUEST_UPDATE_KEY_DER=$(openssl pkey -in "$key" -pubout -outform DER | base64 -w0)
+          export QUEST_UPDATE_URL=https://example.invalid/quest/latest/update.json
+          export QUEST_UPDATE_FALLBACK_URL=https://example.invalid/quest/0.0.1/update.json
           openssl pkey -in "$key" -pubout -outform DER -out build/quest/test-release-key.der
           scripts/build-quest-launcher.sh build/quest
           dist=build/quest/distribution
+          unzip -p "$dist/SplatPC-Quest-Launcher.apk" assets/launcher.json |
+            jq -e --arg url "$QUEST_UPDATE_URL" --arg fallback "$QUEST_UPDATE_FALLBACK_URL" \
+              '.update_url == $url and .update_fallback_url == $fallback'
           python3 scripts/quest-release.py "$dist" --version 0.0.1 --base-url https://example.invalid/quest --sign-key "$key"
           jq -r '["SplatPC-Quest-release-v1",.channel,.version,.version_code,.min_launcher_version_code,.runtime.abi,.runtime.sha256,(.runtime.codegen_ids|join(",")),.launcher.sha256,.sdk.sha256] | .[]' "$dist/update.json" > "$RUNNER_TEMP/quest-record.txt"
           ed25519=$(bash scripts/quest-ed25519-jar.sh build/quest/downloads)

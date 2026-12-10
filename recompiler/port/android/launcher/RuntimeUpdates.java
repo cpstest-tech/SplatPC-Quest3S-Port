@@ -160,6 +160,8 @@ final class RuntimeUpdates {
             JSONObject active = state.optJSONObject("candidate");
             if (active == null || key.isEmpty()) return packagedRuntime(game);
             Release release = new Release(active, key);
+            Choice bundled = packagedRuntime(game);
+            if (bundled != null && release.versionCode <= launcher) return bundled;
             Choice candidate = verified(release, game, launcher);
             int failed = state.optInt("attempts");
             if (candidate != null && candidate.health.isFile()) return candidate;

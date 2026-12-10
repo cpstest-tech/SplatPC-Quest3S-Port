@@ -36,11 +36,6 @@ jobs:
           go-version: '1.23'
           cache-dependency-path: Builder/go.sum
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
       - name: Build and verify the Linux AppImage
         run: |
           BUILDER_RELEASE_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true) bash scripts/build-linux-builder.sh
