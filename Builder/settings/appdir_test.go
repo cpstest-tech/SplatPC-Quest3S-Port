@@ -248,11 +248,11 @@ func TestOutputDirForUnpackedAppImage(t *testing.T) {
 	t.Setenv("APPIMAGE", "")
 	t.Setenv("APPDIR", root)
 	t.Setenv("RECOMPLAUNCHER_DATA", filepath.Join(root, "recompdata"))
-	want := besideProgram("/tmp/splatpc")
+	want := besideProgram("/tmp/splatquest")
 	if runtime.GOOS == "linux" {
 		want = filepath.Join(root, "Game")
 	}
-	if got := OutputDirFor("/tmp/splatpc", true); got != want {
+	if got := OutputDirFor("/tmp/splatquest", true); got != want {
 		t.Errorf("OutputDirFor = %s, expected %s", got, want)
 	}
 }

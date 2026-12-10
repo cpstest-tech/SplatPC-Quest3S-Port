@@ -32,7 +32,7 @@ func CheckBuilderUpdate(ctx context.Context) *url.URL {
 	if current < 0 {
 		return nil
 	}
-	const endpoint = "https://api.github.com/repos/cpstest-tech/SplatPC-Quest3S-Port/releases/latest"
+	const endpoint = "https://api.github.com/repos/cpstest-tech/SplatQuest/releases/latest"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil

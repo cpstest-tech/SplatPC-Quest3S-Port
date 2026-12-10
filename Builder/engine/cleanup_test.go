@@ -9,7 +9,7 @@ import (
 func TestMeasureCleanupAndCleanupAfterBuild(t *testing.T) {
 	repoRoot := t.TempDir()
 	toolsDir := t.TempDir()
-	t.Setenv("SPLATPC_TOOLS_DIR", toolsDir)
+	t.Setenv("SPLATQUEST_TOOLS_DIR", toolsDir)
 
 	outputDir := filepath.Join(repoRoot, "Game")
 	writeDummy(t, filepath.Join(toolsDir, "cmake", "bin", "cmake"))
@@ -93,7 +93,7 @@ func TestMeasureCleanupAndCleanupAfterBuild(t *testing.T) {
 
 func TestCleanupProtectsOutputDirInsideBuild(t *testing.T) {
 	repoRoot := t.TempDir()
-	t.Setenv("SPLATPC_TOOLS_DIR", t.TempDir())
+	t.Setenv("SPLATQUEST_TOOLS_DIR", t.TempDir())
 
 	// Edge case: user outputs into build/game/Game.
 	outputDir := filepath.Join(repoRoot, "build", "game", "Game")

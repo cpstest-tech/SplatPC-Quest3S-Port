@@ -47,8 +47,8 @@ jobs:
       - name: Upload Linux Builder Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: splatpc-builder-linux-ci
-          path: SplatPC-Builder-x86_64.AppImage
+          name: splatquest-builder-linux-ci
+          path: SplatQuest-Builder-x86_64.AppImage
           retention-days: 7
           if-no-files-found: error
 
@@ -59,35 +59,35 @@ jobs:
 
       - name: Capture the installer welcome screen
         env:
-          SPLATPC_UI_CAPTURE_DIR: ${{ github.workspace }}/build/installer-preview
+          SPLATQUEST_UI_CAPTURE_DIR: ${{ github.workspace }}/build/installer-preview
         working-directory: Builder
         run: go test ./ui -run '^TestQuestWelcomePreview$' -v
 
       - name: Upload the installer preview
         uses: actions/upload-artifact@v4
         with:
-          name: splatpc-installer-preview
-          path: build/installer-preview/splatpc-builder.png
+          name: splatquest-installer-preview
+          path: build/installer-preview/splatquest-builder.png
           if-no-files-found: error
 
       - name: Build the Builder CLI for dependency tests
         working-directory: Builder
-        run: go build -tags x11 -trimpath -o splatpc-builder .
+        run: go build -tags x11 -trimpath -o splatquest-builder .
 
       - name: Test Userspace Dependency Download, Build & Cleanup (Linux)
         env:
-          SPLATPC_TOOLS_DIR: ${{ runner.temp }}/splatpc-userspace-tools
-          SPLATPC_USERSPACE_ONLY: "1"
+          SPLATQUEST_TOOLS_DIR: ${{ runner.temp }}/splatquest-userspace-tools
+          SPLATQUEST_USERSPACE_ONLY: "1"
         run: |
-          rm -rf "$SPLATPC_TOOLS_DIR"
-          ./Builder/splatpc-builder --install-deps
-          ./Builder/splatpc-builder -check
-          ./Builder/splatpc-builder --build-recompiler
+          rm -rf "$SPLATQUEST_TOOLS_DIR"
+          ./Builder/splatquest-builder --install-deps
+          ./Builder/splatquest-builder -check
+          ./Builder/splatquest-builder --build-recompiler
 
           ./build/rebrewu/bin/rebrewu manifest verify --manifest Manifest/Gambit_v288.manifest
 
-          ./Builder/splatpc-builder --cleanup-deps
-          test ! -d "$SPLATPC_TOOLS_DIR"
+          ./Builder/splatquest-builder --cleanup-deps
+          test ! -d "$SPLATQUEST_TOOLS_DIR"
           test ! -d build/downloads
           test ! -d build/deps
           test ! -d build/rebrewu
@@ -138,7 +138,7 @@ jobs:
           cd Builder
           go test -v ./...
 
-      - name: Build SplatPC-Builder.exe
+      - name: Build SplatQuest-Builder.exe
         shell: pwsh
         run: |
           cd Builder
@@ -148,36 +148,36 @@ jobs:
           $cliLdflags = "-s -w"
           $tag = "${{ steps.win_version.outputs.tag }}"
           if ($tag) {
-            $ldflags += " -X splatpc-builder/engine.ReleaseTag=$tag"
-            $cliLdflags += " -X splatpc-builder/engine.ReleaseTag=$tag"
+            $ldflags += " -X splatquest-builder/engine.ReleaseTag=$tag"
+            $cliLdflags += " -X splatquest-builder/engine.ReleaseTag=$tag"
           }
-          go build -trimpath -ldflags="$ldflags" -o ../SplatPC-Builder.exe .
-          go build -trimpath -ldflags="$cliLdflags" -o splatpc-builder-cli.exe .
+          go build -trimpath -ldflags="$ldflags" -o ../SplatQuest-Builder.exe .
+          go build -trimpath -ldflags="$cliLdflags" -o splatquest-builder-cli.exe .
           cd ..
-          if (-not (Test-Path SplatPC-Builder.exe)) {
-            throw "SplatPC-Builder.exe was not created"
+          if (-not (Test-Path SplatQuest-Builder.exe)) {
+            throw "SplatQuest-Builder.exe was not created"
           }
 
       - name: Test Userspace Dependency Download, Build & Cleanup (Windows)
         shell: pwsh
         env:
-          SPLATPC_TOOLS_DIR: ${{ runner.temp }}\splatpc-userspace-tools
-          SPLATPC_USERSPACE_ONLY: "1"
+          SPLATQUEST_TOOLS_DIR: ${{ runner.temp }}\splatquest-userspace-tools
+          SPLATQUEST_USERSPACE_ONLY: "1"
         run: |
-          if (Test-Path $env:SPLATPC_TOOLS_DIR) { Remove-Item -Recurse -Force $env:SPLATPC_TOOLS_DIR }
-          .\Builder\splatpc-builder-cli.exe --install-deps
+          if (Test-Path $env:SPLATQUEST_TOOLS_DIR) { Remove-Item -Recurse -Force $env:SPLATQUEST_TOOLS_DIR }
+          .\Builder\splatquest-builder-cli.exe --install-deps
           if ($LASTEXITCODE -ne 0) { throw "--install-deps failed" }
-          .\Builder\splatpc-builder-cli.exe -check
+          .\Builder\splatquest-builder-cli.exe -check
           if ($LASTEXITCODE -ne 0) { throw "-check failed" }
-          .\Builder\splatpc-builder-cli.exe --build-recompiler
+          .\Builder\splatquest-builder-cli.exe --build-recompiler
           if ($LASTEXITCODE -ne 0) { throw "--build-recompiler failed" }
 
           .\build\rebrewu\bin\rebrewu.exe manifest verify --manifest Manifest/Gambit_v288.manifest
           if ($LASTEXITCODE -ne 0) { throw "Manifest verify failed" }
 
-          .\Builder\splatpc-builder-cli.exe --cleanup-deps
+          .\Builder\splatquest-builder-cli.exe --cleanup-deps
           if ($LASTEXITCODE -ne 0) { throw "--cleanup-deps failed" }
-          if (Test-Path $env:SPLATPC_TOOLS_DIR) { throw "SPLATPC_TOOLS_DIR was not deleted" }
+          if (Test-Path $env:SPLATQUEST_TOOLS_DIR) { throw "SPLATQUEST_TOOLS_DIR was not deleted" }
           if (Test-Path build/downloads) { throw "build/downloads was not deleted" }
           if (Test-Path build/deps) { throw "build/deps was not deleted" }
           if (Test-Path build/rebrewu) { throw "build/rebrewu was not deleted" }
@@ -185,8 +185,8 @@ jobs:
       - name: Upload Windows Builder Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: splatpc-builder-windows-ci
-          path: SplatPC-Builder.exe
+          name: splatquest-builder-windows-ci
+          path: SplatQuest-Builder.exe
           retention-days: 1
 
   build-and-test-macos:
@@ -208,6 +208,6 @@ jobs:
           scripts/build-macos-builder.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: splatpc-builder-macos
-          path: SplatPC-Builder-macOS.dmg
+          name: splatquest-builder-macos
+          path: SplatQuest-Builder-macOS.dmg
           if-no-files-found: error

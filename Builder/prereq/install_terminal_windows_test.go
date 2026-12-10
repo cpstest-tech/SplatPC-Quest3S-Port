@@ -13,7 +13,7 @@ func TestWindowsInstallScriptReportsFailedSteps(t *testing.T) {
 		{Name: "Needs restart (VS)", Command: "cmd /c exit 3010"},
 		{Name: "Breaks", Command: "cmd /c exit 5"},
 	}
-	script, err := writeScript("splatpc-install-test-*.cmd", windowsInstallScript(steps))
+	script, err := writeScript("splatquest-install-test-*.cmd", windowsInstallScript(steps))
 	if err != nil {
 		t.Fatal(err)
 	}

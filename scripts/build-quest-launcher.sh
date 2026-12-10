@@ -54,7 +54,7 @@ if [[ -f "$build/CMakeCache.txt" ]]; then
     fi
 fi
 libcxx=$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
-runtime_imports=$("$native_tools/bin/llvm-nm" -D --undefined-only --format=posix "$build/libsplatpc_runtime.so")
+runtime_imports=$("$native_tools/bin/llvm-nm" -D --undefined-only --format=posix "$build/libsplatquest_runtime.so")
 libcxx_exports=$("$native_tools/bin/llvm-nm" -D --defined-only --format=posix "$libcxx")
 if awk '$1 == "__cxa_init_primary_exception" { found = 1 } END { exit !found }' <<< "$runtime_imports" &&
    ! awk '$1 == "__cxa_init_primary_exception" { found = 1 } END { exit !found }' <<< "$libcxx_exports"; then
@@ -75,8 +75,9 @@ jq --arg version "$version" --argjson versionCode "$version_code" --arg key "${Q
 cp -R "$src/res" "$work/res"
 mkdir -p "$work/res/font" "$work/apk/assets/licenses"
 cp "$repo/Builder/ui/assets/"{lilita_one.ttf,nunito.ttf} "$work/res/font/"
-cp "$repo/LICENSES/"{LilitaOne-OFL.txt,Nunito-OFL.txt} "$work/apk/assets/licenses/"
-cp "$repo/LICENSES/bouncycastle.txt" "$work/apk/assets/licenses/"
+# Every bundled library's licence; the Go modules are only in the Builder.
+cp "$repo/LICENSE.txt" "$work/apk/assets/licenses/SplatQuest-MPL-2.0.txt"
+find "$repo/LICENSES" -maxdepth 1 -name '*.txt' ! -name 'builder-go-modules.txt' -exec cp {} "$work/apk/assets/licenses/" \;
 ed25519=$(bash "$repo/scripts/quest-ed25519-jar.sh" "$out/downloads")
 "$tools/aapt2" compile --dir "$work/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$android_jar" --manifest "$src/AndroidManifest.xml" --java "$work/java" \
@@ -84,12 +85,12 @@ ed25519=$(bash "$repo/scripts/quest-ed25519-jar.sh" "$out/downloads")
     -o "$work/unsigned.apk" "$work/resources.zip"
 sdl_java=$out/source/SDL2-2.32.10/android-project/app/src/main/java/org/libsdl/app
 "${jdk}javac" -source 8 -target 8 -bootclasspath "$android_jar:$tools/core-lambda-stubs.jar" -cp "$ed25519" -d "$work/classes" \
-    "$sdl_java"/*.java "$src"/*.java "$work/java/org/rebrewu/splatoon/R.java"
+    "$sdl_java"/*.java "$src"/*.java "$work/java/com/cpstest/splatquest/R.java"
 "${jdk}jar" cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 29 --lib "$android_jar" --output "$work/dex" "$work/classes.jar" "$ed25519"
 
 libs=$work/apk/lib/arm64-v8a
-cp "$build/libsplatpc_runtime.so" "$deps/openxr/lib/libopenxr_loader.so" \
+cp "$build/libsplatquest_runtime.so" "$deps/openxr/lib/libopenxr_loader.so" \
     "$libcxx" "$libs/"
 "$native_tools/bin/llvm-strip" --strip-unneeded "$libs"/*.so
 cp "$work/dex/"classes*.dex "$work/apk/"
@@ -103,7 +104,7 @@ if [[ -z $key && ${QUEST_CI_TEST_KEY:-0} == 1 ]]; then
     alias=quest-test
     export QUEST_APK_KEYSTORE_PASSWORD=android QUEST_APK_KEY_PASSWORD=android
     "${jdk}keytool" -genkeypair -keystore "$key" -storepass android -keypass android \
-        -alias "$alias" -keyalg RSA -keysize 2048 -validity 365 -dname 'CN=SplatPC Quest CI Test'
+        -alias "$alias" -keyalg RSA -keysize 2048 -validity 365 -dname 'CN=SplatQuest CI Test'
 fi
 if [[ ! -f $key || -z $alias || -z ${QUEST_APK_KEYSTORE_PASSWORD:-} || -z ${QUEST_APK_KEY_PASSWORD:-} ]]; then
     echo "Configure the Quest APK signing key." >&2
@@ -111,16 +112,16 @@ if [[ ! -f $key || -z $alias || -z ${QUEST_APK_KEYSTORE_PASSWORD:-} || -z ${QUES
 fi
 "$tools/apksigner" sign --ks "$key" --ks-key-alias "$alias" \
     --ks-pass env:QUEST_APK_KEYSTORE_PASSWORD --key-pass env:QUEST_APK_KEY_PASSWORD \
-    --out "$work/SplatPC-Quest-Launcher.apk" "$work/aligned.apk"
-"$tools/apksigner" verify "$work/SplatPC-Quest-Launcher.apk"
-mv "$work/SplatPC-Quest-Launcher.apk" "$dist/"
+    --out "$work/SplatQuest-Launcher.apk" "$work/aligned.apk"
+"$tools/apksigner" verify "$work/SplatQuest-Launcher.apk"
+mv "$work/SplatQuest-Launcher.apk" "$dist/"
 
 port=$repo/recompiler/port
 cp "$port/runtime/"{game_revision.h,memory_layout.h,rbrew_diagnostics.h,rebrewu_coverage.h,rebrewu_runtime.h} "$work/sdk/runtime/"
 cp "$port/include/splat_cpu_state.h" "$work/sdk/include/"
 cp "$repo/recompiler/include/rebrewu/logger.hpp" "$work/sdk/include/rebrewu/"
-cp "$src/"{quest_contract.h,game_info.cpp} "$build/quest-compat.json" "$libs/libsplatpc_runtime.so" "$work/sdk/"
+cp "$src/"{quest_contract.h,game_info.cpp} "$build/quest-compat.json" "$libs/libsplatquest_runtime.so" "$work/sdk/"
 (cd "$work/sdk" && zip -q -r "$work/runtime-sdk.zip" .)
-mv "$work/runtime-sdk.zip" "$dist/splatpc-runtime-android-$version.zip"
-cp "$libs/libsplatpc_runtime.so" "$dist/splatpc-runtime-android-$version.so"
+mv "$work/runtime-sdk.zip" "$dist/splatquest-runtime-android-$version.zip"
+cp "$libs/libsplatquest_runtime.so" "$dist/splatquest-runtime-android-$version.so"
 cp "$build/quest-compat.json" "$dist/"

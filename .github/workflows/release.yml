@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: splatpc-quest-verification-key
+          name: splatquest-verification-key
           path: quest-release-key
 
       - name: Build and verify the Linux AppImage
@@ -56,8 +56,8 @@ jobs:
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: splatpc-builder-linux
-          path: SplatPC-Builder-x86_64.AppImage
+          name: splatquest-builder-linux
+          path: SplatQuest-Builder-x86_64.AppImage
           retention-days: 1
 
   build-windows:
@@ -94,7 +94,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: splatpc-quest-verification-key
+          name: splatquest-verification-key
           path: quest-release-key
 
       - name: Bundle Builder Assets
@@ -103,7 +103,7 @@ jobs:
           export QUEST_UPDATE_PUBLIC_KEY_FILE="$PWD/quest-release-key/quest-update-key.der"
           scripts/bundle-host-recompiler.sh
 
-      - name: Build SplatPC-Builder.exe
+      - name: Build SplatQuest-Builder.exe
         shell: pwsh
         run: |
           cd Builder
@@ -111,19 +111,19 @@ jobs:
           go generate ./winres.go
           $ldflags = "-H windowsgui -s -w"
           $tag = "${{ steps.win_version.outputs.tag }}"
-          if ($tag) { $ldflags += " -X splatpc-builder/engine.ReleaseTag=$tag" }
-          go build -trimpath -ldflags="$ldflags" -o ../SplatPC-Builder.exe .
+          if ($tag) { $ldflags += " -X splatquest-builder/engine.ReleaseTag=$tag" }
+          go build -trimpath -ldflags="$ldflags" -o ../SplatQuest-Builder.exe .
 
       - name: Package Windows release zip
         shell: pwsh
         run: |
-          Compress-Archive -Force -Path SplatPC-Builder.exe -DestinationPath SplatPC-Builder-Windows-x64.zip
+          Compress-Archive -Force -Path SplatQuest-Builder.exe, LICENSE.txt, LICENSES -DestinationPath SplatQuest-Builder-Windows-x64.zip
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: splatpc-builder-windows
-          path: SplatPC-Builder-Windows-x64.zip
+          name: splatquest-builder-windows
+          path: SplatQuest-Builder-Windows-x64.zip
           retention-days: 1
 
   build-macos:
@@ -143,7 +143,7 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
-          name: splatpc-quest-verification-key
+          name: splatquest-verification-key
           path: quest-release-key
       - name: Build and package the macOS app
         env:
@@ -155,8 +155,8 @@ jobs:
           scripts/build-macos-builder.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: splatpc-builder-macos
-          path: SplatPC-Builder-macOS.dmg
+          name: splatquest-builder-macos
+          path: SplatQuest-Builder-macOS.dmg
           if-no-files-found: error
 
   build-quest:
@@ -173,6 +173,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build unzip zip
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" 'ndk;28.2.13676358' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+      # The Android CI saves these downloads on main: a release then needs no new request to Maven Central.
+      - name: Restore Android dependency downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: build/quest/downloads
+          key: android-deps-${{ hashFiles('scripts/build-android-runtime.sh', 'scripts/quest-ed25519-jar.sh', 'recompiler/tools/build_vulkan_dependencies.py') }}
       - name: Build and sign the Quest launcher and runtime feed
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -207,16 +213,16 @@ jobs:
           openssl pkey -in "$keys/runtime.pem" -pubout -outform DER -out build/quest/distribution/quest-update-key.der
       - uses: actions/upload-artifact@v4
         with:
-          name: splatpc-quest-verification-key
+          name: splatquest-verification-key
           path: build/quest/distribution/quest-update-key.der
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: splatpc-quest-release
+          name: splatquest-release
           path: |
-            build/quest/distribution/SplatPC-Quest-Launcher.apk
-            build/quest/distribution/splatpc-runtime-android-*.zip
-            build/quest/distribution/splatpc-runtime-android-*.so
+            build/quest/distribution/SplatQuest-Launcher.apk
+            build/quest/distribution/splatquest-runtime-android-*.zip
+            build/quest/distribution/splatquest-runtime-android-*.so
             build/quest/distribution/update.json
           if-no-files-found: error
 
@@ -226,6 +232,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Warn that pre-releases are not offered as updates
+        if: github.event.release.prerelease
+        run: |
+          echo "::warning::This is a pre-release. The Builder and the Quest launcher look for updates at releases/latest, which skips pre-releases: players are not told about this version."
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -234,23 +245,23 @@ jobs:
       - name: Download Linux artifact
         uses: actions/download-artifact@v4
         with:
-          name: splatpc-builder-linux
+          name: splatquest-builder-linux
           path: release-assets
 
       - name: Download Windows artifact
         uses: actions/download-artifact@v4
         with:
-          name: splatpc-builder-windows
+          name: splatquest-builder-windows
           path: release-assets
 
       - uses: actions/download-artifact@v4
         with:
-          name: splatpc-builder-macos
+          name: splatquest-builder-macos
           path: release-assets
 
       - uses: actions/download-artifact@v4
         with:
-          name: splatpc-quest-release
+          name: splatquest-release
           path: release-assets
 
       - name: Generate Integrity Manifest
@@ -263,7 +274,7 @@ jobs:
       - name: Generate Checksums
         run: |
           cd release-assets
-          sha256sum SplatPC-Builder-x86_64.AppImage SplatPC-Builder-Windows-x64.zip SplatPC-Builder-macOS.dmg SplatPC-Quest-Launcher.apk splatpc-runtime-android-* update.json > SHA256SUMS.txt
+          sha256sum SplatQuest-Builder-x86_64.AppImage SplatQuest-Builder-Windows-x64.zip SplatQuest-Builder-macOS.dmg SplatQuest-Launcher.apk splatquest-runtime-android-* update.json > SHA256SUMS.txt
           cp SHA256SUMS.txt SHA256SUMS-BUILDER.txt
           cat SHA256SUMS.txt
 
@@ -271,29 +282,29 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.release.tag_name }}
-          name: SplatPC Quest ${{ github.event.release.tag_name }}
+          name: SplatQuest ${{ github.event.release.tag_name }}
           generate_release_notes: true
           prerelease: ${{ github.event.release.prerelease }}
           make_latest: ${{ github.event.release.prerelease && 'false' || 'true' }}
           body: |
-            ## SplatPC Builder
+            ## SplatQuest Builder
 
             | Platform | File | Instructions |
             |---|---|---|
-            | Windows 10/11 (x64) | `SplatPC-Builder-Windows-x64.zip` | Unzip and run `SplatPC-Builder.exe` |
-            | Linux (x64) | `SplatPC-Builder-x86_64.AppImage` | `chmod +x SplatPC-Builder-x86_64.AppImage && ./SplatPC-Builder-x86_64.AppImage` |
-            | macOS (Intel and Apple Silicon) | `SplatPC-Builder-macOS.dmg` | Open the disk image and move SplatPC Builder to Applications |
+            | Windows 10/11 (x64) | `SplatQuest-Builder-Windows-x64.zip` | Unzip and run `SplatQuest-Builder.exe` |
+            | Linux (x64) | `SplatQuest-Builder-x86_64.AppImage` | `chmod +x SplatQuest-Builder-x86_64.AppImage && ./SplatQuest-Builder-x86_64.AppImage` |
+            | macOS (Intel and Apple Silicon) | `SplatQuest-Builder-macOS.dmg` | Open the disk image and move SplatQuest Builder to Applications |
 
             The builder sets up its tools, checks your Splatoon dump (Europe, base game v16 + update 288) and prepares the game for the Meta Quest.
             No game files are included (you need your own dump of Splatoon).
             Checksums: `SHA256SUMS.txt`.
           files: |
-            release-assets/SplatPC-Builder-x86_64.AppImage
-            release-assets/SplatPC-Builder-Windows-x64.zip
-            release-assets/SplatPC-Builder-macOS.dmg
-            release-assets/SplatPC-Quest-Launcher.apk
-            release-assets/splatpc-runtime-android-*.zip
-            release-assets/splatpc-runtime-android-*.so
+            release-assets/SplatQuest-Builder-x86_64.AppImage
+            release-assets/SplatQuest-Builder-Windows-x64.zip
+            release-assets/SplatQuest-Builder-macOS.dmg
+            release-assets/SplatQuest-Launcher.apk
+            release-assets/splatquest-runtime-android-*.zip
+            release-assets/splatquest-runtime-android-*.so
             release-assets/update.json
             release-assets/SHA256SUMS.txt
             release-assets/SHA256SUMS-BUILDER.txt

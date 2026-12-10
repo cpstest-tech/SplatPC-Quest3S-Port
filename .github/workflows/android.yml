@@ -40,7 +40,7 @@ jobs:
             build/quest/deps
             build/quest/deps-build
             build/quest/source
-          key: android-deps-${{ hashFiles('scripts/build-android-runtime.sh', 'recompiler/tools/build_vulkan_dependencies.py') }}
+          key: android-deps-${{ hashFiles('scripts/build-android-runtime.sh', 'scripts/quest-ed25519-jar.sh', 'recompiler/tools/build_vulkan_dependencies.py') }}
 
       - name: VR body logic tests (host, header-only)
         run: |
@@ -57,13 +57,13 @@ jobs:
       - name: Build and verify the Quest distribution probe APK
         run: |
           JOBS=4 scripts/build-quest-phase0-apk.sh build/quest
-          scripts/test-quest-phase0-apk.sh build/quest/splatpc-quest-phase0.apk
+          scripts/test-quest-phase0-apk.sh build/quest/splatquest-phase0.apk
 
       - name: Upload the Quest distribution probe
         uses: actions/upload-artifact@v4
         with:
-          name: splatpc-quest-phase0
-          path: build/quest/splatpc-quest-phase0.apk
+          name: splatquest-phase0
+          path: build/quest/splatquest-phase0.apk
           if-no-files-found: error
 
       - name: Link the distributable runtime with an authored PowerPC fixture
@@ -92,8 +92,8 @@ jobs:
           readelf=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
           "$readelf" --dynamic build/quest/runtime-release/libGambit.so > build/quest/game.dynamic
           "$readelf" --dyn-syms build/quest/runtime-release/libGambit.so > build/quest/game.symbols
-          "$readelf" --dyn-syms build/quest/runtime-release/libsplatpc_runtime.so > build/quest/runtime.symbols
-          grep -F 'Shared library: [libsplatpc_runtime.so]' build/quest/game.dynamic
+          "$readelf" --dyn-syms build/quest/runtime-release/libsplatquest_runtime.so > build/quest/runtime.symbols
+          grep -F 'Shared library: [libsplatquest_runtime.so]' build/quest/game.dynamic
           grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +rbrew_game_info$' build/quest/game.symbols
           grep -E 'UND +rbrew_register_func$' build/quest/game.symbols
           grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ +rbrew_register_func$' build/quest/runtime.symbols
@@ -115,20 +115,31 @@ jobs:
           openssl pkey -in "$key" -pubout -outform DER -out build/quest/test-release-key.der
           scripts/build-quest-launcher.sh build/quest
           dist=build/quest/distribution
-          unzip -p "$dist/SplatPC-Quest-Launcher.apk" assets/launcher.json |
+          unzip -p "$dist/SplatQuest-Launcher.apk" assets/launcher.json |
             jq -e --arg url "$QUEST_UPDATE_URL" --arg fallback "$QUEST_UPDATE_FALLBACK_URL" \
               '.update_url == $url and .update_fallback_url == $fallback'
           python3 scripts/quest-release.py "$dist" --version 0.0.1 --base-url https://example.invalid/quest --sign-key "$key"
-          jq -r '["SplatPC-Quest-release-v1",.channel,.version,.version_code,.min_launcher_version_code,.runtime.abi,.runtime.sha256,(.runtime.codegen_ids|join(",")),.launcher.sha256,.sdk.sha256] | .[]' "$dist/update.json" > "$RUNNER_TEMP/quest-record.txt"
+          jq -r '["SplatQuest-release-v1",.channel,.version,.version_code,.min_launcher_version_code,.runtime.abi,.runtime.sha256,(.runtime.codegen_ids|join(",")),.launcher.sha256,.sdk.sha256] | .[]' "$dist/update.json" > "$RUNNER_TEMP/quest-record.txt"
           ed25519=$(bash scripts/quest-ed25519-jar.sh build/quest/downloads)
           javac -cp "$ed25519" -d "$RUNNER_TEMP/quest-java-tests" recompiler/port/android/launcher/RuntimeSignature.java recompiler/tests/RuntimeSignatureTest.java
-          java -cp "$RUNNER_TEMP/quest-java-tests:$ed25519" org.rebrewu.splatoon.RuntimeSignatureTest "$RUNNER_TEMP/quest-record.txt" "$QUEST_UPDATE_KEY_DER" "$(jq -er .runtime.sig "$dist/update.json")"
+          java -cp "$RUNNER_TEMP/quest-java-tests:$ed25519" com.cpstest.splatquest.RuntimeSignatureTest "$RUNNER_TEMP/quest-record.txt" "$QUEST_UPDATE_KEY_DER" "$(jq -er .runtime.sig "$dist/update.json")"
 
       - name: Upload the signed test distribution
         uses: actions/upload-artifact@v4
         with:
-          name: splatpc-quest-test-distribution
+          name: splatquest-test-distribution
           path: build/quest/distribution/
+          if-no-files-found: error
+
+      - name: Upload the SDK test fixture for the desktop link tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: splatquest-sdk-fixture
+          path: |
+            build/quest/distribution/
+            build/quest/split-fixture/
+            build/quest/test-release-key.der
+          retention-days: 1
           if-no-files-found: error
 
       - name: Set up Go for the distributed SDK test
@@ -140,5 +151,68 @@ jobs:
       - name: Rebuild the fixture with the SDK shipped to the Builder
         working-directory: Builder
         env:
-          SPLATPC_CI_QUEST_BUILD: ${{ github.workspace }}/build/quest
+          SPLATQUEST_CI_QUEST_BUILD: ${{ github.workspace }}/build/quest
         run: go test ./engine -run 'TestQuestSDKLinksAuthoredGame|TestPickQuestDevice' -v
+
+  # The step players run on their own computer: download the Android NDK, then compile and link the
+  # recompiled game against the runtime SDK with the recompiler the Builder ships for that system.
+  quest-sdk-desktop:
+    name: Link the Quest game on ${{ matrix.name }}
+    needs: build-arm64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-2022
+          - name: macOS
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache-dependency-path: Builder/go.sum
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Add MinGW64 to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Ninja
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      - name: Download the SDK test fixture
+        uses: actions/download-artifact@v4
+        with:
+          name: splatquest-sdk-fixture
+          path: build/quest
+
+      - name: Build the host recompiler shipped with the Builder
+        shell: bash
+        run: |
+          scripts/bundle-host-recompiler.sh
+          mkdir -p build/quest/host-recompiler/bin
+          cp build/host-recompiler/bin/rebrewu* build/quest/host-recompiler/bin/
+
+      - name: Download the Android NDK and link the game like a player
+        working-directory: Builder
+        shell: bash
+        env:
+          SPLATQUEST_CI_QUEST_BUILD: ${{ github.workspace }}/build/quest
+          # Ignore the runner's preinstalled NDK: the Builder must download its own.
+          ANDROID_NDK_ROOT: ''
+          ANDROID_SDK_ROOT: ''
+        run: go test ./engine -run '^TestQuestSDKLinksAuthoredGame$' -v -timeout 40m

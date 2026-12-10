@@ -19,12 +19,12 @@ import (
 	"strings"
 	"time"
 
-	"splatpc-builder/prereq"
-	"splatpc-builder/proc"
-	"splatpc-builder/settings"
+	"splatquest-builder/prereq"
+	"splatquest-builder/proc"
+	"splatquest-builder/settings"
 )
 
-const questPackage = "org.rebrewu.splatoon"
+const questPackage = "com.cpstest.splatquest"
 const questRoot = "/sdcard/Android/data/" + questPackage + "/files"
 const questStaging = questRoot + "/.install"
 const questTransfer = questStaging + "/next"
@@ -121,7 +121,7 @@ func (d QuestDevice) push(ctx context.Context, source, destination string) error
 	if err := d.shell(ctx, "mkdir -p "+shellQuote(path.Dir(destination))); err != nil {
 		return err
 	}
-	stage := destination + ".splatpc-part"
+	stage := destination + ".splatquest-part"
 	data, err := d.run(ctx, "push", source, stage)
 	if err != nil {
 		return fmt.Errorf("copying %s to the Quest: %s", filepath.Base(source), strings.TrimSpace(string(data)))
@@ -194,9 +194,9 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 		return err
 	}
 	if installed > version {
-		return fmt.Errorf("the installed Quest launcher is newer. Download the matching SplatPC Builder")
+		return fmt.Errorf("the installed Quest launcher is newer. Download the matching SplatQuest Builder")
 	}
-	updateAPK := installed != version || os.Getenv("SPLATPC_QUEST_DIST_DIR") != ""
+	updateAPK := installed != version || os.Getenv("SPLATQUEST_DIST_DIR") != ""
 	if updateAPK && (installed == 0 || cfg.AllowDevMigration) {
 		if err := installQuestAPK(ctx, device, apk, backupDir, cfg.AllowDevMigration, log); err != nil {
 			return err
@@ -204,7 +204,7 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 		updateAPK = false
 	}
 	if device.shell(ctx, "test -d "+questRoot) != nil {
-		progress("Opening SplatPC on the Quest", "Waiting for the launcher to prepare storage", nil)
+		progress("Opening SplatQuest on the Quest", "Waiting for the launcher to prepare storage", nil)
 		if err := device.shell(ctx, "am start -n "+questPackage+"/.HubActivity"); err != nil {
 			return err
 		}
@@ -376,7 +376,7 @@ func waitQuestImport(ctx context.Context, device QuestDevice, hash string) error
 		}
 		select {
 		case <-deadline.Done():
-			return fmt.Errorf("copied the game, but the launcher did not confirm the import. Open SplatPC on the Quest and check its status: %w", deadline.Err())
+			return fmt.Errorf("copied the game, but the launcher did not confirm the import. Open SplatQuest on the Quest and check its status: %w", deadline.Err())
 		case <-ticker.C:
 		}
 	}
@@ -393,7 +393,7 @@ func waitQuestStorage(ctx context.Context, device QuestDevice) error {
 		}
 		select {
 		case <-deadline.Done():
-			return fmt.Errorf("the Quest launcher did not create its files folder. Open SplatPC on the headset and retry: %w", deadline.Err())
+			return fmt.Errorf("the Quest launcher did not create its files folder. Open SplatQuest on the headset and retry: %w", deadline.Err())
 		case <-ticker.C:
 		}
 	}
@@ -412,6 +412,7 @@ func backupQuest(ctx context.Context, device QuestDevice, folder string, log log
 		return "", err
 	}
 	log("Quest backup: %s", dir)
+	pruneQuestBackups(base, dir, log)
 	for _, name := range questSaveNames {
 		remote := questRoot + "/" + name
 		check := "if test -e " + shellQuote(remote) + "; then "
@@ -434,6 +435,38 @@ func backupQuest(ctx context.Context, device QuestDevice, folder string, log log
 		}
 	}
 	return dir, nil
+}
+
+// questBackupsKept is how many backups stay in quest-backups; older ones are deleted.
+const questBackupsKept = 10
+
+var questBackupName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}-\d{6}-\d+$`)
+
+// pruneQuestBackups deletes the oldest backups the Builder made beyond questBackupsKept. Their names start with
+// the time they were made, so name order is age order. Other folders are left alone, and so is current.
+func pruneQuestBackups(base, current string, log logFunc) {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	var backups []string
+	for _, entry := range entries {
+		if entry.IsDir() && questBackupName.MatchString(entry.Name()) {
+			backups = append(backups, entry.Name())
+		}
+	}
+	slices.Sort(backups)
+	for _, name := range backups[:max(0, len(backups)-questBackupsKept)] {
+		old := filepath.Join(base, name)
+		if old == current {
+			continue
+		}
+		if err := os.RemoveAll(old); err != nil {
+			log("Could not delete the old Quest backup %s: %v", old, err)
+		} else {
+			log("Deleted the old Quest backup %s", old)
+		}
+	}
 }
 
 func BackupQuestSaves(ctx context.Context, folder string) (string, error) {
@@ -684,10 +717,6 @@ func stageQuestContent(ctx context.Context, device QuestDevice, folder string, p
 		return nil, err
 	}
 	transfer := &questContentTransfer{snapshot: make(map[string]string)}
-	type transferFile struct {
-		path string
-		size int64
-	}
 	var pending []transferFile
 	var status WorkProgress
 	for _, name := range trees {
@@ -739,16 +768,79 @@ func stageQuestContent(ctx context.Context, device QuestDevice, folder string, p
 		status.Total = len(pending)
 		report := reportWork(progress, "Copying game files", "Transferring files to your Quest over USB")
 		report(status)
-		for _, file := range pending {
-			if err := device.push(ctx, filepath.Join(folder, filepath.FromSlash(file.path)), path.Join(questTransfer, file.path)); err != nil {
-				return nil, err
-			}
+		// A staged file cut short by an interruption fails its hash check on the next run and is sent again,
+		// so staged files need no temporary name.
+		err := device.pushTree(ctx, folder, questTransfer, pending, func(file transferFile) {
 			status.Done++
 			status.BytesDone += file.size
 			report(status)
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	return transfer, nil
+}
+
+type transferFile struct {
+	path string // relative, with slashes
+	size int64
+}
+
+// One adb push carries several files: enough to hide the cost of each command (about 45 ms on a Quest 3S),
+// few enough for a smooth progress bar and a short command line.
+const (
+	questPushFiles = 32
+	questPushBytes = 128 << 20
+)
+
+// pushTree copies files from local to the same relative paths under remote. The folders are created with one
+// command, then each folder's files are sent in batches.
+func (d QuestDevice) pushTree(ctx context.Context, local, remote string, files []transferFile, done func(transferFile)) error {
+	var dirs []string
+	byDir := make(map[string][]transferFile)
+	for _, file := range files {
+		dir := path.Dir(file.path)
+		if _, ok := byDir[dir]; !ok {
+			dirs = append(dirs, dir)
+		}
+		byDir[dir] = append(byDir[dir], file)
+	}
+	for start := 0; start < len(dirs); start += 64 {
+		quoted := make([]string, 0, 64)
+		for _, dir := range dirs[start:min(start+64, len(dirs))] {
+			quoted = append(quoted, shellQuote(path.Join(remote, dir)))
+		}
+		if err := d.shell(ctx, "mkdir -p "+strings.Join(quoted, " ")); err != nil {
+			return err
+		}
+	}
+	for _, dir := range dirs {
+		group := byDir[dir]
+		for start := 0; start < len(group); {
+			end, size := start, int64(0)
+			for end < len(group) && end-start < questPushFiles && (end == start || size+group[end].size <= questPushBytes) {
+				size += group[end].size
+				end++
+			}
+			args := []string{"push"}
+			for _, file := range group[start:end] {
+				args = append(args, filepath.Join(local, filepath.FromSlash(file.path)))
+			}
+			args = append(args, path.Join(remote, dir)+"/")
+			if out, err := d.run(ctx, args...); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("copying %s to the Quest: %s", path.Join(dir, path.Base(group[start].path)), strings.TrimSpace(string(out)))
+			}
+			for _, file := range group[start:end] {
+				done(file)
+			}
+			start = end
+		}
+	}
+	return nil
 }
 
 func applyQuestSettings(ctx context.Context, device QuestDevice, cfg settings.Configuration, backup string, progress phaseProgress) error {

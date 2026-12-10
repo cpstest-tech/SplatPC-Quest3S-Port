@@ -11,7 +11,7 @@ import (
 )
 
 func TestHelperChildTree(t *testing.T) {
-	role := os.Getenv("SPLATPC_PROC_TEST_ROLE")
+	role := os.Getenv("SPLATQUEST_PROC_TEST_ROLE")
 	switch role {
 	case "":
 		return
@@ -20,7 +20,7 @@ func TestHelperChildTree(t *testing.T) {
 		os.Exit(0)
 	case "parent":
 		child := exec.Command(os.Args[0], "-test.run=^TestHelperChildTree$")
-		child.Env = append(os.Environ(), "SPLATPC_PROC_TEST_ROLE=child")
+		child.Env = append(os.Environ(), "SPLATQUEST_PROC_TEST_ROLE=child")
 		child.Stdout = os.Stdout
 		child.Stderr = os.Stderr
 		if err := child.Start(); err != nil {
@@ -38,7 +38,7 @@ func TestCommandContextCancelStopsChildTree(t *testing.T) {
 	defer cancel()
 
 	cmd := CommandContext(ctx, os.Args[0], "-test.run=^TestHelperChildTree$")
-	cmd.Env = append(os.Environ(), "SPLATPC_PROC_TEST_ROLE=parent")
+	cmd.Env = append(os.Environ(), "SPLATQUEST_PROC_TEST_ROLE=parent")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("StdoutPipe: %v", err)

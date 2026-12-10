@@ -689,7 +689,7 @@ void send(const char* file, const std::string& pseudo) {
 void build_page() {
     const auto online_cfg = rbrew_online::config();
     if (!online_cfg.online || dir().empty()) {
-        ImGui::TextWrapped("Online mode is off. Log in to an online account or enable Online in SplatPC Builder.");
+        ImGui::TextWrapped("Online mode is off. Log in to an online account or enable Online in SplatQuest Builder.");
         if (ImGui::Button("Online Login / Account")) s_menu_page = MenuPage::OnlineLogin;
         ImGui::SameLine();
         if (ImGui::Button("Back")) s_menu_page = MenuPage::Main;
@@ -796,7 +796,7 @@ void draw_form_body(bool startup_mode) {
     const auto st = rbrew_native::login_status();
 
     ImGui::TextWrapped(
-        "Sign in to the SplatPC community server. Your identity and session token are saved next to the game.");
+        "Sign in to the SplatQuest community server. Your identity and session token are saved next to the game.");
     ImGui::Separator();
 
     ImGui::BeginDisabled(st.connecting);
@@ -1223,7 +1223,7 @@ void build_vr_page() {
         return status;
     }();
     if (update_status == "pc_required")
-        ImGui::TextWrapped("Update available. Connect your Quest and open SplatPC Builder on your computer.");
+        ImGui::TextWrapped("Update available. Connect your Quest and open SplatQuest Builder on your computer.");
 #endif
 
     ImGui::SeparatorText("Turning and comfort");

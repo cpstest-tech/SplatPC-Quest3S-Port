@@ -14,7 +14,7 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 serial=${QUEST_SERIAL:-340YC10G8B09ZC}
 adb=(adb -s "$serial")
-package=org.rebrewu.splatoon
+package=com.cpstest.splatquest
 files=/data/data/$package/files
 out=$repo/build/quest/pgo
 profdata=${LLVM_PROFDATA:-$HOME/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-profdata}

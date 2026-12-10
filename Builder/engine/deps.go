@@ -10,7 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"splatpc-builder/proc"
+	"splatquest-builder/prereq"
+	"splatquest-builder/proc"
 )
 
 // sourceDependency is a library the Builder downloads, builds with CMake and
@@ -18,6 +19,7 @@ import (
 type sourceDependency struct {
 	name    string
 	url     string
+	sha256  string
 	archive string
 	options []string
 	// installed are file names, one of which is in the prefix once installed.
@@ -35,7 +37,7 @@ type dependencyBuilder struct {
 
 // installStamp marks a prefix the Builder installed with buildConfig, so a
 // library left over from a Debug build is built again instead of reused.
-const installStamp = ".splatpc-build-config"
+const installStamp = ".splatquest-build-config"
 
 func (b dependencyBuilder) context() context.Context {
 	if b.ctx != nil {
@@ -75,11 +77,8 @@ func (b dependencyBuilder) install(dep sourceDependency) (string, error) {
 		return dir, nil
 	}
 	archive := filepath.Join(b.downloads, dep.archive)
-	if _, err := os.Stat(archive); err != nil {
-		b.log("Downloading %s...", dep.name)
-		if err := downloadFile(b.context(), dep.url, archive); err != nil {
-			return "", fmt.Errorf("downloading %s: %w", dep.name, err)
-		}
+	if err := ensureVerifiedDownload(b.context(), archive, dep.url, dep.sha256, dep.name, b.log); err != nil {
+		return "", err
 	}
 	source := filepath.Join(b.buildDir, dep.name+"-source")
 	if _, err := os.Stat(filepath.Join(source, "CMakeLists.txt")); err != nil {
@@ -124,6 +123,7 @@ var (
 	zlibDependency = sourceDependency{
 		name:      "zlib",
 		url:       "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+		sha256:    "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
 		archive:   "zlib-1.3.1.tar.gz",
 		options:   []string{"-DZLIB_BUILD_EXAMPLES=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"},
 		installed: []string{"zlib.h"},
@@ -164,7 +164,10 @@ func zlibDefines(include, library string) []string {
 }
 
 const (
-	imguiDockingURL = "https://github.com/ocornut/imgui/archive/refs/heads/docking.tar.gz"
+	// The docking branch at the commit the Quest runtime is built with.
+	imguiCommit     = "5635ee045a44345c42ab906d341018a3123568a6"
+	imguiURL        = "https://github.com/ocornut/imgui/archive/" + imguiCommit + ".tar.gz"
+	imguiSHA256     = "9864066ec9f07d75e779a6f75ce4237ce27d4f4df195b553b3731bd07d36c1db"
 	miniaudioURL    = "https://raw.githubusercontent.com/mackron/miniaudio/0.11.25/miniaudio.h"
 	miniaudioSHA256 = "ac7af4de748b7e26b777f37e01cee313a308a7296a3eb080e2906b320cc55c89"
 	nlohmannURL     = "https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp"
@@ -202,21 +205,22 @@ func prepareHeaderDependencies(b dependencyBuilder, recompilerDir string, libs *
 	}
 
 	// 3. Dear ImGui (docking)
-	imguiArchive := filepath.Join(b.downloads, "imgui-docking.tar.gz")
-	if _, err := os.Stat(imguiArchive); err != nil {
-		b.log("Downloading Dear ImGui (docking)...")
-		if err := downloadFile(b.context(), imguiDockingURL, imguiArchive); err != nil {
-			return fmt.Errorf("downloading imgui: %w", err)
-		}
+	imguiArchive := filepath.Join(b.downloads, "imgui-"+imguiCommit[:7]+".tar.gz")
+	if err := ensureVerifiedDownload(b.context(), imguiArchive, imguiURL, imguiSHA256, "Dear ImGui", b.log); err != nil {
+		return err
 	}
 	imguiSource := filepath.Join(b.buildDir, "imgui-source")
-	if _, err := os.Stat(filepath.Join(imguiSource, "imgui.cpp")); err != nil {
+	stamp := filepath.Join(imguiSource, ".commit")
+	if current, err := os.ReadFile(stamp); err != nil || strings.TrimSpace(string(current)) != imguiCommit {
 		_ = os.RemoveAll(imguiSource)
 		if err := os.MkdirAll(imguiSource, 0755); err != nil {
 			return err
 		}
 		if err := extractTarGzStrip1(imguiArchive, imguiSource); err != nil {
 			return fmt.Errorf("extracting imgui: %w", err)
+		}
+		if err := os.WriteFile(stamp, []byte(imguiCommit+"\n"), 0644); err != nil {
+			return err
 		}
 	}
 	libs.gameDefines = append(libs.gameDefines, "-DFETCHCONTENT_SOURCE_DIR_IMGUI="+imguiSource)
@@ -237,15 +241,8 @@ func ensureVerifiedDownload(ctx context.Context, dest, url, expectedHash, label 
 		_ = os.Remove(dest)
 	}
 	log("Downloading %s...", label)
-	if err := downloadFile(ctx, url, dest); err != nil {
+	if err := prereq.Download(ctx, url, dest, expectedHash, nil); err != nil {
 		return fmt.Errorf("downloading %s: %w", label, err)
-	}
-	if expectedHash != "" {
-		h, err := fileHash(dest)
-		if err != nil || !strings.EqualFold(h, expectedHash) {
-			_ = os.Remove(dest)
-			return fmt.Errorf("integrity check failed for %s", label)
-		}
 	}
 	return nil
 }

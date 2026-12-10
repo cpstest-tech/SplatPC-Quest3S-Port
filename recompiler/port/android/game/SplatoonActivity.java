@@ -1,4 +1,4 @@
-package org.rebrewu.splatoon;
+package com.cpstest.splatquest;
 
 import java.io.File;
 import org.libsdl.app.SDLActivity;

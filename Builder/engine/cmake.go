@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"splatpc-builder/prereq"
+	"splatquest-builder/prereq"
 )
 
 // buildConfig is the one configuration every CMake project of the build uses.

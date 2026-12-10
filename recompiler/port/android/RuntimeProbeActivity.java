@@ -1,4 +1,4 @@
-package org.rebrewu.runtimeprobe;
+package com.cpstest.splatquest.probe;
 
 import org.libsdl.app.SDLActivity;
 

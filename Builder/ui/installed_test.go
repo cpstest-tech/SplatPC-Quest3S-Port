@@ -9,7 +9,7 @@ import (
 
 	"fyne.io/fyne/v2/test"
 
-	"splatpc-builder/engine"
+	"splatquest-builder/engine"
 )
 
 func writeGame(t *testing.T, dir string) {

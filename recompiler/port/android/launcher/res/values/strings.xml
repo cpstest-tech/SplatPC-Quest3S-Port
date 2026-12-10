@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">SplatPC</string>
+    <string name="app_name">SplatQuest</string>
     <string name="play">Play</string>
     <string name="preparing">Preparing the game…</string>
-    <string name="install_required">Install your game files from SplatPC Builder on your computer.</string>
-    <string name="import_failed">Could not import the game. Connect your headset and install again from SplatPC Builder.</string>
+    <string name="install_required">Install your game files from SplatQuest Builder on your computer.</string>
+    <string name="import_failed">Could not import the game. Connect your headset and install again from SplatQuest Builder.</string>
     <string name="ready">Ready to play</string>
-    <string name="update_pc">Update available. Connect your headset and open SplatPC Builder on your computer.</string>
+    <string name="update_pc">Update available. Connect your headset and open SplatQuest Builder on your computer.</string>
     <string name="update_ready">Update ready for the next launch.</string>
     <string name="rollback">Restored the previous runtime.</string>
     <string name="game_language">Game language (next launch)</string>
@@ -15,5 +15,5 @@
     <string name="auto_updates">Check for updates automatically</string>
     <string name="settings_failed">Could not save your settings.</string>
     <string name="version">Launcher %1$s</string>
-    <string name="install_interrupted">Finish or retry the installation in SplatPC Builder before playing.</string>
+    <string name="install_interrupted">Finish or retry the installation in SplatQuest Builder before playing.</string>
 </resources>

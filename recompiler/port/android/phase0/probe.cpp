@@ -9,7 +9,7 @@
 #include <string_view>
 
 namespace {
-constexpr char kTag[] = "SplatPCPhase0";
+constexpr char kTag[] = "SplatQuestPhase0";
 
 bool run_immersive() {
     using namespace std::chrono;

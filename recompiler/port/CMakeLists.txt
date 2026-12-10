@@ -55,14 +55,15 @@ if(RBREW_DEFAULT_ONLINE_SERVER)
         "RBREW_DEFAULT_ONLINE_REGISTER=\"${RBREW_DEFAULT_ONLINE_REGISTER}\"")
 endif()
 
-# Dear ImGui (docking branch), fetched at configure time.
+# Dear ImGui (docking branch at a fixed commit, the one the Builder and the Android scripts use),
+# fetched at configure time unless FETCHCONTENT_SOURCE_DIR_IMGUI points at a copy.
 include(FetchContent)
-set(RBREW_IMGUI_GIT_REPOSITORY "https://github.com/ocornut/imgui.git" CACHE STRING "ImGui git repository")
-set(RBREW_IMGUI_GIT_TAG "docking" CACHE STRING "ImGui git branch/tag (docking adds window docking)")
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW) # extracted files get the extraction time
+endif()
 FetchContent_Declare(imgui
-    GIT_REPOSITORY ${RBREW_IMGUI_GIT_REPOSITORY}
-    GIT_TAG ${RBREW_IMGUI_GIT_TAG}
-    GIT_SHALLOW TRUE)
+    URL https://github.com/ocornut/imgui/archive/5635ee045a44345c42ab906d341018a3123568a6.tar.gz
+    URL_HASH SHA256=9864066ec9f07d75e779a6f75ce4237ce27d4f4df195b553b3731bd07d36c1db)
 if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)
 endif()
@@ -356,12 +357,12 @@ if(RBREW_QUEST_SPLIT_BENCHMARK OR RBREW_QUEST_RUNTIME)
     endif()
     add_library(gambit_runtime SHARED ${GAMBIT_RUNTIME_SOURCES})
     if(RBREW_QUEST_RUNTIME)
-        set_target_properties(gambit_runtime PROPERTIES OUTPUT_NAME splatpc_runtime)
+        set_target_properties(gambit_runtime PROPERTIES OUTPUT_NAME splatquest_runtime)
         target_sources(gambit_runtime PRIVATE main.cpp)
         target_compile_definitions(gambit_runtime PRIVATE RBREW_DISTRIBUTABLE_RUNTIME RBREW_QUEST_RUNTIME
             RBREW_QUEST_ABI="${quest_abi}" RBREW_QUEST_CODEGEN="${quest_codegen}")
     else()
-        set_target_properties(gambit_runtime PROPERTIES OUTPUT_NAME splatpc_bench_runtime)
+        set_target_properties(gambit_runtime PROPERTIES OUTPUT_NAME splatquest_bench_runtime)
     endif()
     target_link_libraries(gambit_runtime PRIVATE log)
     target_link_options(gambit_runtime PRIVATE "LINKER:-Bsymbolic-functions")
@@ -615,13 +616,13 @@ if(RBREW_QUEST_PHASE0)
     if(NOT ANDROID OR NOT RBREW_OPENXR_INCLUDE_DIR)
         message(FATAL_ERROR "The Quest distribution probes require Android with OpenXR headers")
     endif()
-    add_library(splatpc_phase0 SHARED android/phase0/probe.cpp)
-    target_include_directories(splatpc_phase0 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(splatpc_phase0 PRIVATE gambit_runtime log)
+    add_library(splatquest_phase0 SHARED android/phase0/probe.cpp)
+    target_include_directories(splatquest_phase0 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(splatquest_phase0 PRIVATE gambit_runtime log)
 
-    add_library(splatpc_phase0_payload SHARED android/phase0/payload.cpp)
-    target_link_libraries(splatpc_phase0_payload PRIVATE ${CMAKE_DL_LIBS} log)
-    target_link_options(splatpc_phase0_payload PRIVATE "LINKER:-Bsymbolic-functions")
+    add_library(splatquest_phase0_payload SHARED android/phase0/payload.cpp)
+    target_link_libraries(splatquest_phase0_payload PRIVATE ${CMAKE_DL_LIBS} log)
+    target_link_options(splatquest_phase0_payload PRIVATE "LINKER:-Bsymbolic-functions")
 endif()
 if(MSVC)
     target_compile_options(cache_prepare PRIVATE /utf-8)

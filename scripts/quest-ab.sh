@@ -3,13 +3,13 @@
 #
 # For each configuration the app is restarted with its switches, you walk to
 # the same plaza spot (or level), press Enter, and the script samples the
-# SplatPCPerf log for SECONDS seconds. A summary per configuration follows.
+# SplatQuestPerf log for SECONDS seconds. A summary per configuration follows.
 #
 #   scripts/quest-ab.sh            # all configurations
 #   SECONDS_PER_RUN=90 scripts/quest-ab.sh baseline all-on
 set -euo pipefail
 
-package=org.rebrewu.splatoon
+package=com.cpstest.splatquest
 activity=$package/.SplatoonActivity
 seconds=${SECONDS_PER_RUN:-60}
 out=${OUT_DIR:-build/quest/ab-$(date +%Y%m%d-%H%M%S)}
@@ -26,7 +26,7 @@ declare -A configs=(
 order=(all-on baseline no-write-track no-deferred-clears no-thread-roles no-pool-reset)
 [[ $# -gt 0 ]] && order=("$@")
 
-adb shell setprop log.tag.SplatPCPerf DEBUG
+adb shell setprop log.tag.SplatQuestPerf DEBUG
 for name in "${order[@]}"; do
     [[ -v configs[$name] ]] || { echo "unknown configuration: $name" >&2; exit 1; }
     env=${configs[$name]}
@@ -36,7 +36,7 @@ for name in "${order[@]}"; do
     adb shell am start -n "$activity" --es rbrew_env "'$env'" > /dev/null
     read -r -p "   Go to the measuring spot, wait for shaders to settle, then press Enter... "
     adb logcat -c
-    timeout "$seconds" adb logcat -s SplatPCPerf:D > "$out/$name.log" || true
+    timeout "$seconds" adb logcat -s SplatQuestPerf:D > "$out/$name.log" || true
     python3 - "$out/$name.log" "$name" <<'PY'
 import re, statistics, sys
 path, name = sys.argv[1], sys.argv[2]
@@ -48,7 +48,7 @@ for line in open(path, errors="replace"):
     extra = dict(re.findall(r"(barriers|folded|flushed|faults) ([\d.]+)", line))
     rows.append((float(m[1]), float(m[2]), float(m[3]), extra))
 if not rows:
-    print(f"   {name}: no SplatPCPerf samples (is the log tag enabled and the game in front?)")
+    print(f"   {name}: no SplatQuestPerf samples (is the log tag enabled and the game in front?)")
     sys.exit(0)
 fps = statistics.mean(r[0] for r in rows)
 p95 = statistics.mean(r[1] for r in rows)

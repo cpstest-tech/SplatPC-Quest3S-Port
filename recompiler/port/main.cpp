@@ -327,7 +327,7 @@ static void free_arena(uint8_t* p, size_t sz) {
 #include <SDL.h>
 #include <android/log.h>
 #include <errno.h>
-#define ANDROID_ERR(fmt, ...) __android_log_print(ANDROID_LOG_ERROR, "SplatPC", fmt, ##__VA_ARGS__)
+#define ANDROID_ERR(fmt, ...) __android_log_print(ANDROID_LOG_ERROR, "SplatQuest", fmt, ##__VA_ARGS__)
 #else
 #define ANDROID_ERR(fmt, ...) ((void)0)
 #endif
@@ -775,7 +775,7 @@ namespace {
 bool load_quest_game(const std::filesystem::path& path) {
     void* library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!library) {
-        __android_log_print(ANDROID_LOG_ERROR, "SplatPC", "Cannot load game library: %s", dlerror());
+        __android_log_print(ANDROID_LOG_ERROR, "SplatQuest", "Cannot load game library: %s", dlerror());
         return false;
     }
 
@@ -786,7 +786,8 @@ bool load_quest_game(const std::filesystem::path& path) {
         info->region != kRbrewQuestRegion || std::string_view(info->abi, sizeof(info->abi) - 1) != RBREW_QUEST_ABI ||
         std::string_view(info->codegen_id, sizeof(info->codegen_id) - 1) != RBREW_QUEST_CODEGEN ||
         !info->register_game || !info->initialize_data || !info->entry) {
-        __android_log_write(ANDROID_LOG_ERROR, "SplatPC", "Game library incompatible. Rebuild with SplatPC Builder.");
+        __android_log_write(ANDROID_LOG_ERROR, "SplatQuest",
+                            "Game library incompatible. Rebuild with SplatQuest Builder.");
         dlclose(library);
         return false;
     }
@@ -813,7 +814,7 @@ extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
 #endif
     const char* base = (!external_requested && intl && *intl) ? intl : SDL_AndroidGetExternalStoragePath();
     if (external_requested && (!base || !*base)) {
-        __android_log_write(ANDROID_LOG_ERROR, "SplatPC", "Requested external game root is unavailable");
+        __android_log_write(ANDROID_LOG_ERROR, "SplatQuest", "Requested external game root is unavailable");
         return 1;
     }
     if (base && *base) {
@@ -821,7 +822,7 @@ extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
         std::filesystem::create_directories(base, ec);
         std::filesystem::current_path(base, ec);
         if (external_requested && ec) {
-            __android_log_print(ANDROID_LOG_ERROR, "SplatPC", "Cannot enter external game root: %s", base);
+            __android_log_print(ANDROID_LOG_ERROR, "SplatQuest", "Cannot enter external game root: %s", base);
             return 1;
         }
         std::filesystem::create_directories("mlc01", ec);
@@ -834,13 +835,13 @@ extern "C" [[gnu::visibility("default")]] int SDL_main(int argc, char** argv) {
         setenv("RBREW_VK_CACHE_DIR", (root / "vulkan_cache").c_str(), 0);
 #ifndef RBREW_DISABLE_LOGGING
         // Diagnostic builds: Android discards stderr, so the log goes to the game root.
-        std::freopen((root / "splatpc.log").c_str(), "w", stderr);
+        std::freopen((root / "splatquest.log").c_str(), "w", stderr);
         std::setvbuf(stderr, nullptr, _IOLBF, 0);
 #endif
-        __android_log_print(ANDROID_LOG_INFO, "SplatPC", "Using game root: %s", base);
+        __android_log_print(ANDROID_LOG_INFO, "SplatQuest", "Using game root: %s", base);
     }
     const int rc = rbrew_game_main(argc, argv);
-    __android_log_print(ANDROID_LOG_INFO, "SplatPC", "rbrew_game_main returned %d", rc);
+    __android_log_print(ANDROID_LOG_INFO, "SplatQuest", "rbrew_game_main returned %d", rc);
     return rc;
 }
 #endif

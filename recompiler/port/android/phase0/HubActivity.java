@@ -1,4 +1,4 @@
-package org.rebrewu.questphase0;
+package com.cpstest.splatquest.phase0;
 
 import android.app.Activity;
 import android.content.Intent;
@@ -16,8 +16,8 @@ import java.nio.file.Files;
 import java.util.Arrays;
 
 public final class HubActivity extends Activity {
-    static final String TAG = "SplatPCPhase0";
-    private static final byte[] STORAGE_MARKER = "splatpc-quest-phase0\n".getBytes(StandardCharsets.US_ASCII);
+    static final String TAG = "SplatQuestPhase0";
+    private static final byte[] STORAGE_MARKER = "splatquest-phase0\n".getBytes(StandardCharsets.US_ASCII);
     private TextView status;
 
     @Override

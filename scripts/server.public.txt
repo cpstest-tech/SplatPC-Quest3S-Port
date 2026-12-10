@@ -1,4 +1,4 @@
-# Splatoon VR server: the only online server of SplatPC Builder and the game.
+# Splatoon VR server: the only online server of SplatQuest Builder and the game.
 name=Splatoon VR server
 server=92.4.210.35:60000
 nncs1=92.4.210.35

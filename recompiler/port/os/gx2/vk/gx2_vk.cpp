@@ -536,10 +536,10 @@ void update_frame_rate_hint() {
 }
 
 void report_android_present_timing() {
-    constexpr char tag[] = "SplatPCPerf";
+    constexpr char tag[] = "SplatQuestPerf";
     static const bool enabled = [] {
         char level[PROP_VALUE_MAX]{};
-        __system_property_get("log.tag.SplatPCPerf", level);
+        __system_property_get("log.tag.SplatQuestPerf", level);
         return level[0] == 'D' || level[0] == 'V';
     }();
     if (!enabled) return;

@@ -8,7 +8,7 @@ import (
 
 	"fyne.io/fyne/v2/test"
 
-	"splatpc-builder/engine"
+	"splatquest-builder/engine"
 )
 
 func TestBuildLogKeepsUpWithAFastCompiler(t *testing.T) {

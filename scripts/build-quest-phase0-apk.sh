@@ -17,7 +17,7 @@ if [[ ! -f $out/runtime/CMakeCache.txt ]]; then
     "$repo/scripts/build-android-runtime.sh" "$out"
 fi
 "$cmake" -S "$repo/recompiler/port" -B "$out/runtime" -DRBREW_QUEST_PHASE0=ON
-"$cmake" --build "$out/runtime" --parallel "${JOBS:-$(nproc)}" --target splatpc_phase0 splatpc_phase0_payload
+"$cmake" --build "$out/runtime" --parallel "${JOBS:-$(nproc)}" --target splatquest_phase0 splatquest_phase0_payload
 
 out=$(cd -- "$out" && pwd)
 work=$(mktemp -d "$out/.phase0-apk.XXXXXX")
@@ -28,15 +28,15 @@ mkdir -p "$work/java" "$work/classes" "$work/dex" "$work/package/lib/arm64-v8a" 
     --java "$work/java" --min-sdk-version 29 --target-sdk-version 34 --version-code 1 \
     --version-name 0.1 -o "$work/unsigned.apk" "$work/resources.zip"
 "${jdk}javac" -source 8 -target 8 -bootclasspath "$android_jar:$tools/core-lambda-stubs.jar" -d "$work/classes" \
-    "$sdl_java"/*.java "$source_dir"/*.java "$work/java/org/rebrewu/questphase0/R.java"
+    "$sdl_java"/*.java "$source_dir"/*.java "$work/java/com/cpstest/splatquest/phase0/R.java"
 "${jdk}jar" cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 29 --lib "$android_jar" --output "$work/dex" "$work/classes.jar"
 
 cp "$work/dex/classes.dex" "$work/package/"
 libs=$work/package/lib/arm64-v8a
-cp "$out/runtime/libsplatpc_phase0.so" "$out/deps/openxr/lib/libopenxr_loader.so" \
+cp "$out/runtime/libsplatquest_phase0.so" "$out/deps/openxr/lib/libopenxr_loader.so" \
     "$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$libs/"
-cp "$out/runtime/libsplatpc_phase0_payload.so" "$work/package/assets/"
+cp "$out/runtime/libsplatquest_phase0_payload.so" "$work/package/assets/"
 "$native_tools/bin/llvm-strip" --strip-unneeded "$libs"/*.so "$work/package/assets/"*.so
 (cd "$work/package" && zip -q -0 "$work/unsigned.apk" classes.dex lib/arm64-v8a/*.so assets/*.so)
 "$tools/zipalign" -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
@@ -44,9 +44,9 @@ cp "$out/runtime/libsplatpc_phase0_payload.so" "$work/package/assets/"
 key=$out/quest-phase0.jks
 if [[ ! -f $key ]]; then
     "${jdk}keytool" -genkeypair -keystore "$key" -storepass android -keypass android \
-        -alias phase0 -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=SplatPC Quest Phase 0'
+        -alias phase0 -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=SplatQuest Phase 0'
 fi
 "$tools/apksigner" sign --ks "$key" --ks-key-alias phase0 --ks-pass pass:android \
-    --out "$work/splatpc-quest-phase0.apk" "$work/aligned.apk"
-"$tools/apksigner" verify "$work/splatpc-quest-phase0.apk"
-mv "$work/splatpc-quest-phase0.apk" "$out/"
+    --out "$work/splatquest-phase0.apk" "$work/aligned.apk"
+"$tools/apksigner" verify "$work/splatquest-phase0.apk"
+mv "$work/splatquest-phase0.apk" "$out/"

@@ -16,38 +16,44 @@ type troubleshootingTopic struct {
 	body  string // Markdown
 }
 
-// troubleshootingTopics are the problems players run into most, with their fixes
+// troubleshootingTopics are the problems players run into most, with their fixes.
 func troubleshootingTopics(logPath string, tr func(string) string) []troubleshootingTopic {
-	topics := []troubleshootingTopic{
-		{tr("The build failed"), tr("Everything the build printed is in this file:\n\n`") + logPath + "`\n\n" +
-			tr("**Copy Logs** on the build page copies the same output. Attach it when you open an issue on GitHib.")},
-		{tr("Tools are missing"), tr("The **Prerequisites** page lists what is missing.\n\n") +
-			tr("- Click **Download & Install Dependencies (100% Userspace)** to download CMake, Python, Ninja, and the C++ toolchain directly from official sources into your user cache — no root or administrator password needed.\n") +
-			tr("- After the build finishes, you can delete all downloaded dependencies and build files from the final page (or automatically via Step 3) to reclaim disk space.\n") +
-			tr("- Alternatively, you can still use **Run in Terminal (System)** or your distribution's package manager.")},
-		{tr("\"Visual Studio is not installed\" although it is"), tr("The Builder needs the **C++** part of Visual Studio. ") +
-			tr("Open the **Visual Studio Installer**, click **Modify** and tick **Desktop development with C++**. ") +
-			tr("**Install missing tools** does this for you when it finds a Visual Studio without C++.")},
-		{tr("CMake cannot build with Visual Studio 2026"), tr("Visual Studio 2026 needs CMake 4.2 or newer:\n\n") +
-			"`winget install --id Kitware.CMake -e`"},
-		{tr("Python is not found"), tr("Install Python 3.12 or newer, for example `winget install --id Python.Python.3.13 -e`.\n\n") +
-			tr("- Windows: if typing `python` opens the Microsoft Store, that is only a shortcut. The Builder also tries `py -3`. ") +
-			tr("Turning the shortcuts off under *Settings > Apps > Advanced app settings > App execution aliases* helps other programs too.\n") +
-			tr("- Linux: Debian 12 and Ubuntu 22.04 ship an older Python. Install a newer one or use a newer release.")},
+	return []troubleshootingTopic{
+		{tr("The installation failed"), tr("Everything the Builder printed is in this file:\n\n`") + logPath + "`\n\n" +
+			tr("**Copy Logs** on the installation page copies the same text. Attach it when you open an issue on GitHub, together with your headset model.")},
+		{tr("The Builder cannot find my Quest"), tr("- Turn on **developer mode** for the headset in the Meta Horizon app on your phone.\n") +
+			tr("- Use a USB cable that carries data (some charging cables do not) and plug it straight into the computer.\n") +
+			tr("- Put the headset on: a dialog asks to **Allow USB debugging**. Tick **Always allow from this computer** and accept.\n") +
+			tr("- Close other programs that use the headset over USB, such as SideQuest, Meta Quest Developer Hub or Android Studio.\n") +
+			questConnectionTip(tr)},
+		{tr("A download failed or is very slow"), tr("The Builder downloads the Android tools (about 1 GB, once) and the signed SplatQuest launcher. ") +
+			tr("It tries each download several times and continues an interrupted one where it stopped, also after a restart.\n\n") +
+			tr("If it still fails, check your internet connection, firewall or proxy and press **Install** again.")},
+		{tr("The installation stopped halfway"), tr("Reconnect the headset, keep it awake and press **Install** again. ") +
+			tr("Files that already arrived are checked and kept, damaged ones are sent again. Your saves are backed up before anything changes.")},
+		{tr("Not enough space"), tr("The computer needs about 35 GB free during the installation. Afterwards, **Free Disk Space (Build Cleanup)** on the last page deletes the tools and build files. ") +
+			tr("The headset needs about 3 GB free. Free some space (Quest: **Settings > Storage**) and try again.")},
 		{tr("\"Unsupported game version\""), tr("The Quest needs the **European** copy of the game with **update 288**. ") +
 			tr("Use a clean dump from your own console (folders `code`, `content`, `meta`). ") +
-			tr("Select the **base game (v16)** as the base ROM and add the v288 update with **Add update or mod...**, not the other way round.")},
-		{tr("The build fails with an odd path error"), tr("Brackets, accents or other special characters in a folder name ") +
-			tr("(for example `...-main(1)` after downloading the ZIP twice) can break the C++ tools. ") +
-			tr("Move the files to a short, plain folder such as `C:\\SplatPC` and build again.")},
-		{tr("My prepared files are not detected"), tr("The Builder looks in the folder of its last successful build and in its default `Game` folder. ") +
-			tr("Files prepared in another folder (or by an older setup) are found once the Builder has prepared them in that folder.")},
+			tr("Select the **base game (v16)** in the first field and the **update 288** folder in the second one, not the other way round.")},
+		{tr("\"The installed APK uses a different signing key\""), tr("The headset still has a developer build of the game. ") +
+			tr("On the headset page, open **Advanced** and tick **Back up and replace a development APK if needed**: the Builder backs up its saves and online account, replaces it with the signed launcher and puts the saves back.")},
+		{tr("I cannot find the game in the headset"), tr("Open **Apps**, choose **Unknown Sources** in the filter at the top right and start **SplatQuest**.")},
+		{tr("The build fails with an odd path error"), tr("Brackets, accents or other special characters in a folder name can confuse the compiler. ") +
+			tr("Move the game files to a short, plain folder such as `C:\\SplatQuest` and try again.")},
 	}
-	if runtime.GOOS != "windows" {
-		// The Visual Studio and winget topics only apply to Windows
-		topics = append(topics[:2], topics[4:]...)
+}
+
+// questConnectionTip is the step that depends on the computer's operating system.
+func questConnectionTip(tr func(string) string) string {
+	switch runtime.GOOS {
+	case "windows":
+		return tr("- Windows: install the [Oculus ADB Drivers](https://developers.meta.com/horizon/downloads/package/oculus-adb-drivers/) from Meta and replug the headset.")
+	case "linux":
+		return tr("- Linux: install the Android udev rules (package `android-udev-rules` or `android-tools`) and replug the headset.")
+	default:
+		return tr("- macOS: no driver is needed. Try another USB port or cable.")
 	}
-	return topics
 }
 
 // showTroubleshooting opens the troubleshooting guide in a window of the Builder
@@ -66,7 +72,7 @@ func (w *Wizard) showTroubleshooting() {
 	d.Show()
 }
 
-// troubleshootingButton opens the guidek it sits in the top bar on every page
+// troubleshootingButton opens the guide; it sits in the top bar on every page.
 func (w *Wizard) troubleshootingButton() *widget.Button {
 	return widget.NewButtonWithIcon(w.tr("Troubleshooting"), theme.HelpIcon(), w.showTroubleshooting)
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 
 	"fyne.io/fyne/v2"
@@ -9,8 +10,8 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"splatpc-builder/roms"
-	"splatpc-builder/settings"
+	"splatquest-builder/roms"
+	"splatquest-builder/settings"
 )
 
 type StepSettingsView struct {
@@ -23,18 +24,6 @@ type StepSettingsView struct {
 	langSelect       *widget.Select
 	onlineCheck      *widget.Check
 	onlineErrorLabel *widget.Label
-	resSelect        *widget.Select
-	fpsSelect        *widget.Select
-	plaza60Check     *widget.Check
-	shaderSelect     *widget.Select
-	fullscreenCheck  *widget.Check
-	gsyncCheck       *widget.Check
-	gyroCheck        *widget.Check
-	mouseDirectCheck *widget.Check
-	fovSlider        *widget.Slider
-	fovLabel         *widget.Label
-	volumeSlider     *widget.Slider
-	volumeLabel      *widget.Label
 
 	importBtn *widget.Button
 	prevBtn   *widget.Button
@@ -107,7 +96,7 @@ func (v *StepSettingsView) initUI() {
 
 	// 2. Online Multiplayer: the project server is the only one the build can authenticate with.
 	v.onlineErrorLabel = widget.NewLabelWithStyle(
-		v.wizard.tr("⚠️ Online requires the latest game version (v288). Add the v288 update in Step 1 (ROMs) to enable online play."),
+		v.wizard.tr("⚠️ Online play needs update 288. Add it on the Game files page."),
 		fyne.TextAlignLeading,
 		fyne.TextStyle{Bold: true},
 	)
@@ -127,7 +116,7 @@ func (v *StepSettingsView) initUI() {
 			v.onlineErrorLabel.Show()
 			if v.wizard.window != nil {
 				dialog.ShowError(
-					fmt.Errorf(v.wizard.tr("Online multiplayer requires the latest game version (v288).\n\nGo back to Step 1 (ROMs) and add the official v288 update (or select a merged v288 dump).")),
+					errors.New(v.wizard.tr("Online play needs update 288.\n\nGo back to the Game files page and add the European update 288.")),
 					v.wizard.window,
 				)
 			}
@@ -139,7 +128,7 @@ func (v *StepSettingsView) initUI() {
 		}
 	})
 
-	onlineHelp := widget.NewLabelWithStyle(v.wizard.tr("Requires Splatoon v288. Automatic authentication linked to your PC (online_identity.ini). In-game friends overlay: Press F4."), fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
+	onlineHelp := widget.NewLabelWithStyle(v.wizard.tr("Your online account is created on the headset the first time you play online, and stays there. The friends list is in the headset menu."), fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
 	onlineHelp.Wrapping = fyne.TextWrapWord
 
 	onlineCard := widget.NewCard(v.wizard.tr("🌐 Online Multiplayer"), "",
@@ -148,125 +137,6 @@ func (v *StepSettingsView) initUI() {
 			v.onlineErrorLabel,
 			widget.NewLabelWithStyle(v.wizard.tr("Server: ")+settings.ProjectServer.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			onlineHelp,
-		),
-	)
-
-	// 3. Display & Graphics
-	v.resSelect = widget.NewSelect([]string{"720p", "1080p", "1440p", "native"}, func(s string) {
-		cfg.Resolution = s
-	})
-	v.resSelect.SetSelected(cfg.Resolution)
-
-	v.fpsSelect = widget.NewSelect([]string{"30 FPS", "60 FPS", "120 FPS", "180 FPS"}, func(s string) {
-		switch s {
-		case "30 FPS":
-			cfg.FrameRate = 30
-		case "60 FPS":
-			cfg.FrameRate = 60
-		case "120 FPS":
-			cfg.FrameRate = 120
-		case "180 FPS":
-			cfg.FrameRate = 180
-		}
-	})
-	v.fpsSelect.SetSelected(fmt.Sprintf(v.wizard.tr("%d FPS"), cfg.FrameRate))
-
-	v.plaza60Check = widget.NewCheck(v.wizard.tr("Plaza 60 FPS (unlocks native 30 FPS plaza cap)"), func(b bool) {
-		cfg.Plaza60FPS = b
-	})
-	v.plaza60Check.SetChecked(cfg.Plaza60FPS)
-
-	v.fullscreenCheck = widget.NewCheck(v.wizard.tr("Fullscreen"), func(b bool) {
-		cfg.Fullscreen = b
-	})
-	v.fullscreenCheck.SetChecked(cfg.Fullscreen)
-
-	v.gsyncCheck = widget.NewCheck(v.wizard.tr("G-Sync / FreeSync (immediate flip presentation)"), func(b bool) {
-		cfg.GSync = b
-	})
-	v.gsyncCheck.SetChecked(cfg.GSync)
-
-	v.shaderSelect = widget.NewSelect([]string{
-		v.wizard.tr("Off (Original clean game at 60 FPS)"),
-		v.wizard.tr("Low (Lightweight enhanced shaders)"),
-		v.wizard.tr("Balanced (Enhanced shaders)"),
-		v.wizard.tr("High (Full volumetric clouds, sky and light shafts)"),
-	}, func(s string) {
-		switch s {
-		case v.wizard.tr("Off (Original clean game at 60 FPS)"):
-			cfg.ShaderQuality = 0
-		case v.wizard.tr("Low (Lightweight enhanced shaders)"):
-			cfg.ShaderQuality = 1
-		case v.wizard.tr("Balanced (Enhanced shaders)"):
-			cfg.ShaderQuality = 2
-		case v.wizard.tr("High (Full volumetric clouds, sky and light shafts)"):
-			cfg.ShaderQuality = 3
-		}
-	})
-	v.shaderSelect.SetSelectedIndex(cfg.ShaderQuality)
-
-	graphicsCard := widget.NewCard(v.wizard.tr("Graphics & Display Settings (README)"), "",
-		container.NewVBox(
-			container.NewGridWithColumns(2,
-				container.NewVBox(widget.NewLabelWithStyle(v.wizard.tr("Render Resolution:"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.resSelect),
-				container.NewVBox(widget.NewLabelWithStyle(v.wizard.tr("Frame Rate Cap:"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.fpsSelect),
-			),
-			widget.NewSeparator(),
-			widget.NewLabelWithStyle(v.wizard.tr("Shader Graphics Preset:"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-			v.shaderSelect,
-			widget.NewSeparator(),
-			container.NewGridWithColumns(3,
-				v.plaza60Check,
-				v.fullscreenCheck,
-				v.gsyncCheck,
-			),
-		),
-	)
-
-	// 3. Gameplay, Controls & Audio
-	v.gyroCheck = widget.NewCheck(v.wizard.tr("Gyroscope Motion Aiming (Controller)"), func(b bool) {
-		cfg.Gyro = b
-	})
-	v.gyroCheck.SetChecked(cfg.Gyro)
-
-	v.mouseDirectCheck = widget.NewCheck(v.wizard.tr("Direct Mouse Aiming (1:1 motion aiming, no stick emulation)"), func(b bool) {
-		cfg.MouseDirect = b
-	})
-	v.mouseDirectCheck.SetChecked(cfg.MouseDirect)
-
-	v.fovLabel = widget.NewLabel(fmt.Sprintf(v.wizard.tr("%d° (Default: 55°)"), cfg.CameraFOV))
-	v.fovSlider = widget.NewSlider(40, 90)
-	v.fovSlider.Value = float64(cfg.CameraFOV)
-	v.fovSlider.OnChanged = func(val float64) {
-		cfg.CameraFOV = int(val)
-		v.fovLabel.SetText(fmt.Sprintf("%d°", cfg.CameraFOV))
-	}
-
-	v.volumeLabel = widget.NewLabel(fmt.Sprintf("%d%%", cfg.Volume))
-	v.volumeSlider = widget.NewSlider(0, 100)
-	v.volumeSlider.Value = float64(cfg.Volume)
-	v.volumeSlider.OnChanged = func(val float64) {
-		cfg.Volume = int(val)
-		v.volumeLabel.SetText(fmt.Sprintf("%d%%", cfg.Volume))
-	}
-
-	controlsCard := widget.NewCard(v.wizard.tr("Controls, Camera & Audio"), "",
-		container.NewVBox(
-			container.NewGridWithColumns(2,
-				v.gyroCheck,
-				v.mouseDirectCheck,
-			),
-			widget.NewSeparator(),
-			container.NewGridWithColumns(2,
-				container.NewVBox(
-					container.NewHBox(widget.NewLabelWithStyle(v.wizard.tr("Camera Field of View (FOV):"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.fovLabel),
-					v.fovSlider,
-				),
-				container.NewVBox(
-					container.NewHBox(widget.NewLabelWithStyle(v.wizard.tr("Master Volume:"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), v.volumeLabel),
-					v.volumeSlider,
-				),
-			),
 		),
 	)
 
@@ -308,9 +178,6 @@ func (v *StepSettingsView) initUI() {
 				accountCard,
 				widget.NewSeparator(),
 				onlineCard,
-				widget.NewSeparator(),
-				widget.NewAccordion(widget.NewAccordionItem(v.wizard.tr("advanced"),
-					container.NewVBox(graphicsCard, controlsCard))),
 			),
 		),
 	)
@@ -343,19 +210,6 @@ func (v *StepSettingsView) SyncUIFromConfig() {
 		}
 	}
 
-	v.resSelect.SetSelected(cfg.Resolution)
-	v.fpsSelect.SetSelected(fmt.Sprintf(v.wizard.tr("%d FPS"), cfg.FrameRate))
-	v.plaza60Check.SetChecked(cfg.Plaza60FPS)
-	v.fullscreenCheck.SetChecked(cfg.Fullscreen)
-	v.gsyncCheck.SetChecked(cfg.GSync)
-	v.shaderSelect.SetSelectedIndex(cfg.ShaderQuality)
-
-	v.gyroCheck.SetChecked(cfg.Gyro)
-	v.mouseDirectCheck.SetChecked(cfg.MouseDirect)
-	v.fovSlider.SetValue(float64(cfg.CameraFOV))
-	v.fovLabel.SetText(fmt.Sprintf("%d°", cfg.CameraFOV))
-	v.volumeSlider.SetValue(float64(cfg.Volume))
-	v.volumeLabel.SetText(fmt.Sprintf("%d%%", cfg.Volume))
 }
 
 func (v *StepSettingsView) Container() fyne.CanvasObject {

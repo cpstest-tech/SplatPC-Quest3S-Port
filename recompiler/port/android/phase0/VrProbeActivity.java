@@ -1,11 +1,11 @@
-package org.rebrewu.questphase0;
+package com.cpstest.splatquest.phase0;
 
 import org.libsdl.app.SDLActivity;
 
 public final class VrProbeActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
-        return new String[] {"splatpc_phase0"};
+        return new String[] {"splatquest_phase0"};
     }
 
     @Override

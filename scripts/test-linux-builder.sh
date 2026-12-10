@@ -14,7 +14,7 @@ export XDG_CONFIG_HOME=$work/config XDG_DATA_HOME=$work/data XDG_CACHE_HOME=$wor
 export XDG_SESSION_TYPE=x11 LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 TMPDIR=$work
 unset WAYLAND_DISPLAY WAYLAND_SOCKET FYNE_PLATFORM
 
-setsid "$repo/SplatPC-Builder-x86_64.AppImage" > "$work/builder.log" 2>&1 &
+setsid "$repo/SplatQuest-Builder-x86_64.AppImage" > "$work/builder.log" 2>&1 &
 builder=$!
 # Stop the whole process group and wait for every member: the AppImage runtime's children
 # still clean up their extraction inside $work after the leader exits.
@@ -29,7 +29,7 @@ stop_builder() {
     sleep 0.5
 }
 trap stop_builder EXIT
-if ! timeout 45s xdotool search --sync --onlyvisible --name '^SplatPC - Quest Installer$' > /dev/null; then
+if ! timeout 45s xdotool search --sync --onlyvisible --name '^SplatQuest - Quest Installer$' > /dev/null; then
     cat "$work/builder.log" >&2
     exit 1
 fi

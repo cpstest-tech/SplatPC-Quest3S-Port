@@ -1,6 +1,6 @@
 #pragma once
 
-// Public C/C++ Modding SDK for SplatPC.
+// Public C/C++ Modding SDK for SplatQuest.
 // Place compiled mod shared libraries (*.dll on Windows, *.so on Linux) in the
 // `mods/` directory next to the Splatoon executable (or in $RBREW_MODS_DIR).
 

@@ -29,11 +29,11 @@ def create_feed(directory, version, base_url, minimum, private_key):
     if not 0 < minimum <= code or urlparse(base_url).scheme != "https":
         raise ValueError("invalid minimum launcher version or non-HTTPS asset URL")
     compat = json.loads((directory / "quest-compat.json").read_text())
-    launcher = artifact(directory, "SplatPC-Quest-Launcher.apk", base_url)
-    sdk = artifact(directory, f"splatpc-runtime-android-{version}.zip", base_url)
-    runtime = artifact(directory, f"splatpc-runtime-android-{version}.so", base_url)
+    launcher = artifact(directory, "SplatQuest-Launcher.apk", base_url)
+    sdk = artifact(directory, f"splatquest-runtime-android-{version}.zip", base_url)
+    runtime = artifact(directory, f"splatquest-runtime-android-{version}.so", base_url)
     runtime.update(abi=compat["abi"], codegen_ids=[compat["codegen_id"]])
-    record = "\n".join(("SplatPC-Quest-release-v1", "stable", version, str(code), str(minimum),
+    record = "\n".join(("SplatQuest-release-v1", "stable", version, str(code), str(minimum),
                         runtime["abi"], runtime["sha256"], ",".join(runtime["codegen_ids"]),
                         launcher["sha256"], sdk["sha256"], ""))
     with tempfile.TemporaryDirectory() as temporary:

@@ -33,12 +33,12 @@ func TestPickQuestDevice(t *testing.T) {
 }
 
 func TestQuestSDKLinksAuthoredGame(t *testing.T) {
-	build := os.Getenv("SPLATPC_CI_QUEST_BUILD")
+	build := os.Getenv("SPLATQUEST_CI_QUEST_BUILD")
 	if build == "" {
 		t.Skip("requires the Android CI fixture and runtime SDK")
 	}
 	cache := t.TempDir()
-	t.Setenv("SPLATPC_QUEST_DIST_DIR", filepath.Join(build, "distribution"))
+	t.Setenv("SPLATQUEST_DIST_DIR", filepath.Join(build, "distribution"))
 	dist, err := resolveQuestDistribution(context.Background(), cache, "", t.Logf)
 	if err != nil {
 		t.Fatal(err)

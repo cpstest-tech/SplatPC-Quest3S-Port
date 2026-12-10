@@ -13,7 +13,7 @@ func loadingView() fyne.CanvasObject {
 	logo.FillMode = canvas.ImageFillContain
 	logo.SetMinSize(fyne.NewSize(96, 96))
 
-	title := widget.NewLabelWithStyle("SplatPC Builder", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
+	title := widget.NewLabelWithStyle("SplatQuest Builder", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
 	status := widget.NewLabelWithStyle("Checking your system...", fyne.TextAlignCenter, fyne.TextStyle{})
 	bar := widget.NewProgressBarInfinite()
 	barBox := container.NewGridWrap(fyne.NewSize(320, bar.MinSize().Height), bar)

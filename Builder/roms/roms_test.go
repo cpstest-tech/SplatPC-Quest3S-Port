@@ -27,7 +27,7 @@ func TestCheckQuestMergedDump(t *testing.T) {
 }
 
 func TestValidateDumpStructure(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "splatpc_test_dump_*")
+	tempDir, err := os.MkdirTemp("", "splatquest_test_dump_*")
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
 	}

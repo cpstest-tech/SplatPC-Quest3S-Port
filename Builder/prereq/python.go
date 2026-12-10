@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"splatpc-builder/proc"
+	"splatquest-builder/proc"
 )
 
 // Python is the command line that starts Python 3, such as ["py", "-3"].

@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
+	"splatquest-builder/prereq"
 )
 
 var fontNames = []string{"CafeCn.ttf", "CafeKr.ttf", "CafeStd.ttf", "CafeTw.ttf"}
@@ -112,43 +112,12 @@ func PrepareWiiUResourcesContext(ctx context.Context, gameFolder, repoRoot, cach
 	return nil
 }
 
+// downloadFile saves url to dest, retrying and resuming as prereq.Download does.
 func downloadFile(ctx context.Context, url, dest string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP error %s", resp.Status)
-	}
-
-	tmpFile := dest + ".part"
-	out, err := os.Create(tmpFile)
-	if err != nil {
-		return err
-	}
-
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		out.Close()
-		_ = os.Remove(tmpFile)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmpFile)
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		_ = os.Remove(tmpFile)
-		return err
-	}
-	return os.Rename(tmpFile, dest)
+	return prereq.Download(ctx, url, dest, "", nil)
 }
 
 func fileHash(path string) (string, error) {

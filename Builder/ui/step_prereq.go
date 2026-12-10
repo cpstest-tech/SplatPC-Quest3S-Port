@@ -12,8 +12,8 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"splatpc-builder/engine"
-	"splatpc-builder/prereq"
+	"splatquest-builder/engine"
+	"splatquest-builder/prereq"
 )
 
 type StepPrereqView struct {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarise one quest-bench.sh run: guest frame CSV plus VrApi/SplatPCPerf log."""
+"""Summarise one quest-bench.sh run: guest frame CSV plus VrApi/SplatQuestPerf log."""
 import argparse
 import csv
 import re
@@ -54,7 +54,7 @@ def main():
             if m:
                 for key, value in zip(turn, m.groups()):
                     turn[key].append(float(value))
-        elif "SplatPCPerf" in line:
+        elif "SplatQuestPerf" in line:
             for key in perf:
                 m = re.search(key + r" ([\d.]+)", line)
                 if m:

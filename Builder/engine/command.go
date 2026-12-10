@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"splatpc-builder/prereq"
+	"splatquest-builder/prereq"
 )
 
 type logFunc func(format string, args ...interface{})

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"splatpc-builder/proc"
+	"splatquest-builder/proc"
 )
 
 type CheckItem struct {

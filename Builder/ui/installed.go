@@ -7,7 +7,7 @@ import (
 
 	"fyne.io/fyne/v2"
 
-	"splatpc-builder/engine"
+	"splatquest-builder/engine"
 )
 
 // Preference keys of the last successful build, so a restarted Builder can

@@ -2,7 +2,7 @@
 <!-- VR build of the game APK (scripts/build-android-game-apk.sh with VR=1).
      Same package as the flat build, so saves and settings carry over. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.rebrewu.splatoon">
+    package="com.cpstest.splatquest">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
@@ -17,7 +17,7 @@
             <action android:name="org.khronos.openxr.OpenXRApiLayerService" />
         </intent>
     </queries>
-    <application android:label="Splatoon VR" android:allowBackup="false" android:extractNativeLibs="true"
+    <application android:label="SplatQuest Dev" android:allowBackup="false" android:extractNativeLibs="true"
         android:debuggable="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s" />

@@ -12,7 +12,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"splatpc-builder/engine"
+	"splatquest-builder/engine"
 )
 
 type StepBuildingView struct {

@@ -131,7 +131,7 @@ cp "$work/dex/classes.dex" "$work/package/"
 lib_dir=$work/package/lib/arm64-v8a
 cp "$runtime_build/libSplatoon.so" "$lib_dir/"
 if [[ $split == 1 ]]; then
-    cp "$runtime_build/libsplatpc_bench_runtime.so" "$lib_dir/"
+    cp "$runtime_build/libsplatquest_bench_runtime.so" "$lib_dir/"
 fi
 cp "$native_tools/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$lib_dir/"
 [[ $vr == 1 ]] && cp "$deps/openxr/lib/libopenxr_loader.so" "$lib_dir/"

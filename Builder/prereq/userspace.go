@@ -9,9 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"hash"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +17,8 @@ import (
 	"slices"
 	"strings"
 
-	"splatpc-builder/proc"
+	"splatquest-builder/datadir"
+	"splatquest-builder/proc"
 )
 
 // ToolSpec describes a dependency tool downloaded from an official upstream
@@ -39,35 +38,20 @@ type ToolSpec struct {
 // UserspaceOnly reports whether system tools and headers should be ignored
 // so the Builder operates strictly with tools in UserToolsDir().
 func UserspaceOnly() bool {
-	return os.Getenv("SPLATPC_USERSPACE_ONLY") == "1"
+	return os.Getenv("SPLATQUEST_USERSPACE_ONLY") == "1"
 }
 
 // UserToolsDir returns the 100% userspace directory where downloaded build
-// tools and toolchains live. Overridable via SPLATPC_TOOLS_DIR.
+// tools and toolchains live. Overridable via SPLATQUEST_TOOLS_DIR.
 func UserToolsDir() string {
-	if override := os.Getenv("SPLATPC_TOOLS_DIR"); override != "" {
+	if override := os.Getenv("SPLATQUEST_TOOLS_DIR"); override != "" {
 		return override
 	}
-	if runtime.GOOS == "windows" {
-		localAppData := os.Getenv("LOCALAPPDATA")
-		if localAppData == "" {
-			home := os.Getenv("USERPROFILE")
-			if home == "" {
-				home, _ = os.UserHomeDir()
-			}
-			localAppData = filepath.Join(home, "AppData", "Local")
-		}
-		return filepath.Join(localAppData, "SplatPC", "tools")
+	root, err := datadir.Root()
+	if err != nil {
+		root = filepath.Join(os.TempDir(), "splatquest")
 	}
-	cacheHome := os.Getenv("XDG_CACHE_HOME")
-	if cacheHome == "" {
-		home := os.Getenv("HOME")
-		if home == "" {
-			home, _ = os.UserHomeDir()
-		}
-		cacheHome = filepath.Join(home, ".cache")
-	}
-	return filepath.Join(cacheHome, "splatpc", "tools")
+	return filepath.Join(root, "tools")
 }
 
 // UserToolsBinDirs returns the executable directories of any userspace tools
@@ -474,46 +458,7 @@ func createZigWrappers(root, zigDir string) error {
 }
 
 func downloadVerified(ctx context.Context, url, dest, expectedSHA256 string) error {
-	return downloadWithDigest(ctx, url, dest, expectedSHA256, sha256.New)
-}
-
-func downloadWithDigest(ctx context.Context, url, dest, expected string, newDigest func() hash.Hash) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %s", resp.Status)
-	}
-
-	out, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
-	if err != nil {
-		return err
-	}
-	tmp := out.Name()
-	defer os.Remove(tmp)
-	hasher := newDigest()
-	if _, err := io.Copy(io.MultiWriter(out, hasher), resp.Body); err != nil {
-		out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if expected != "" {
-		actual := hex.EncodeToString(hasher.Sum(nil))
-		if !strings.EqualFold(actual, expected) {
-			return fmt.Errorf("SHA-%d checksum mismatch for %s: got %s, expected %s", hasher.Size()*8, filepath.Base(dest), actual, expected)
-		}
-	}
-	return os.Rename(tmp, dest)
+	return Download(ctx, url, dest, expectedSHA256, sha256.New)
 }
 
 func FetchQuestAsset(ctx context.Context, url, dest, digest string) error {
@@ -532,7 +477,7 @@ func ExtractQuestArchive(archive, destination string) error {
 
 func downloadAndroidNDK(ctx context.Context, url, dest, checksum string) error {
 	// Google publishes SHA-1 for this pinned NDK in the Android SDK repository.
-	return downloadWithDigest(ctx, url, dest, checksum, sha1.New)
+	return Download(ctx, url, dest, checksum, sha1.New)
 }
 
 func stripArchiveTopComponent(name string, strip bool) (string, bool) {

@@ -406,7 +406,7 @@ void test_plugin_load_and_unload(const char* plugin_path, const SplatModHost* ho
     CHECK(rbrew_mod::has_mods());
 
     const auto mods = rbrew_mod::list_mods();
-    CHECK(mods.size() == 1 && mods[0].id == "splatpc.test_mod" && mods[0].initialized);
+    CHECK(mods.size() == 1 && mods[0].id == "splatquest.test_mod" && mods[0].initialized);
 
     const auto pages = rbrew_mod::list_menu_pages();
     CHECK(pages.size() == 1 && pages[0].title == "Test Mod Options");
@@ -432,7 +432,7 @@ void test_plugin_load_and_unload(const char* plugin_path, const SplatModHost* ho
     rbrew_mod::on_audio_frames(stereo, 16u);
 
     std::string title;
-    CHECK(rbrew_mod::copy_window_title_override(title) && title == "SplatPC Test Mod Title");
+    CHECK(rbrew_mod::copy_window_title_override(title) && title == "SplatQuest Test Mod Title");
     CHECK(rbrew_mod::relative_mouse_in_gamepad());
 
     // Shutdown & unload must cleanly remove all hooks and extensions.

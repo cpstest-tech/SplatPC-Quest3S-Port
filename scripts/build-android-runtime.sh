@@ -25,7 +25,16 @@ trap 'rm -rf -- "$scratch"' EXIT
 download() {
     local file=$1 url=$2 hash=$3
     if [[ ! -f $downloads/$file ]]; then
-        curl --fail --silent --show-error --location --retry 3 "$url" --output "$scratch/$file"
+        local urls=("$url")
+        # Maven Central rate-limits busy CI runners (HTTP 429): Google's mirror of it serves the same files.
+        if [[ $url == https://repo1.maven.org/maven2/* ]]; then
+            urls+=("https://maven-central.storage-download.googleapis.com/maven2/${url#https://repo1.maven.org/maven2/}")
+        fi
+        local source
+        for source in "${urls[@]}"; do
+            curl --fail --silent --show-error --location --retry 4 --retry-delay 10 "$source" --output "$scratch/$file" &&
+                break
+        done
         sha256sum --check --status <<< "$hash  $scratch/$file"
         mv -- "$scratch/$file" "$downloads/$file"
     elif ! sha256sum --check --status <<< "$hash  $downloads/$file"; then

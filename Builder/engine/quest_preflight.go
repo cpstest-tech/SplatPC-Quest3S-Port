@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"splatpc-builder/prereq"
-	"splatpc-builder/settings"
+	"splatquest-builder/prereq"
+	"splatquest-builder/settings"
 )
 
 const (

@@ -1,4 +1,4 @@
-// Standalone test plugin verifying the SplatPC Modding SDK ABI with no host linkage.
+// Standalone test plugin verifying the SplatQuest Modding SDK ABI with no host linkage.
 
 #include "splat_mod_api.h"
 
@@ -51,7 +51,7 @@ const char* mod_page_status(void* /*user*/) {
 }
 
 const SplatModInfo kInfo = {
-    SPLATMOD_ABI_VERSION, "splatpc.test_mod", "SplatPC Test Mod", "1.0.0", "SplatPC Tests",
+    SPLATMOD_ABI_VERSION, "splatquest.test_mod", "SplatQuest Test Mod", "1.0.0", "SplatQuest Tests",
 };
 
 } // namespace
@@ -76,7 +76,7 @@ SPLATMOD_EXPORT bool splatmod_init(const SplatModHost* host) {
     g_vpad_handle = host->add_vpad_hook(&on_vpad_tick, nullptr);
     g_kpad_handle = host->add_kpad_provider(&on_kpad_poll, nullptr);
     g_audio_handle = host->add_audio_tap(&on_audio_tap, nullptr);
-    host->set_window_title("SplatPC Test Mod Title");
+    host->set_window_title("SplatQuest Test Mod Title");
     host->set_relative_mouse_in_gamepad(true);
     return g_menu_handle != 0 && g_vpad_handle != 0 && g_kpad_handle != 0 && g_audio_handle != 0;
 }

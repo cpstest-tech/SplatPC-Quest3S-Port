@@ -26,26 +26,26 @@ func TestRegionMaskGivesTheGameANumber(t *testing.T) {
 }
 
 func TestDefaultConfiguration(t *testing.T) {
-	cfg := DefaultConfiguration("/tmp/splatpc")
+	cfg := DefaultConfiguration("/tmp/splatquest")
 	if cfg.PlayerName != "default" {
 		t.Errorf("Expected player name 'default', got %s", cfg.PlayerName)
 	}
 	if cfg.ParallelJobs < 1 {
 		t.Errorf("Expected at least 1 job, got %d", cfg.ParallelJobs)
 	}
-	expectedOutputDir := filepath.Join("/tmp/splatpc", "Game")
+	expectedOutputDir := filepath.Join("/tmp/splatquest", "Game")
 	if cfg.OutputDir != expectedOutputDir {
 		t.Errorf("Expected output dir %s, got %s", expectedOutputDir, cfg.OutputDir)
 	}
 }
 
 func TestOutputDirFor(t *testing.T) {
-	if got, want := OutputDirFor("/tmp/splatpc", false), filepath.Join("/tmp/splatpc", "Game"); got != want {
+	if got, want := OutputDirFor("/tmp/splatquest", false), filepath.Join("/tmp/splatquest", "Game"); got != want {
 		t.Errorf("Expected repository output dir %s, got %s", want, got)
 	}
 
-	t.Setenv("APPIMAGE", "/opt/splatpc/SplatPC-Builder-x86_64.AppImage")
-	if got, want := OutputDirFor("/tmp/splatpc", true), filepath.Join("/opt/splatpc", "Game"); got != want {
+	t.Setenv("APPIMAGE", "/opt/splatquest/SplatQuest-Builder-x86_64.AppImage")
+	if got, want := OutputDirFor("/tmp/splatquest", true), filepath.Join("/opt/splatquest", "Game"); got != want {
 		t.Errorf("Expected standalone AppImage output dir %s, got %s", want, got)
 	}
 }
@@ -239,7 +239,7 @@ func TestLoadThenWriteKeepsPlayerSettings(t *testing.T) {
 		t.Fatalf("Failed to write settings.ini: %v", err)
 	}
 
-	cfg := DefaultConfiguration("/tmp/splatpc")
+	cfg := DefaultConfiguration("/tmp/splatquest")
 	if err := LoadSettingsIni(iniPath, &cfg); err != nil {
 		t.Fatalf("LoadSettingsIni failed: %v", err)
 	}
@@ -256,5 +256,21 @@ func TestLoadThenWriteKeepsPlayerSettings(t *testing.T) {
 		if !strings.Contains(written, expected) {
 			t.Errorf("Expected settings.ini to keep %q, got:\n%s", expected, written)
 		}
+	}
+}
+
+func TestMacAppBundleKeepsGameFilesOutside(t *testing.T) {
+	for dir, want := range map[string]bool{
+		"/Applications/SplatQuest Builder.app/Contents/MacOS":                true,
+		"/Volumes/SplatQuest Builder/SplatQuest Builder.app/Contents/MacOS/": true,
+		"/Users/me/Downloads":                false,
+		"/Users/me/app.application/Contents": false,
+	} {
+		if got := inMacAppBundle(dir); got != want {
+			t.Errorf("%s: got %v", dir, got)
+		}
+	}
+	if got, want := macGameDir("/Users/me"), filepath.Join("/Users/me", "Library", "Application Support", "SplatQuest", "Game"); got != want {
+		t.Errorf("got %s, want %s", got, want)
 	}
 }

@@ -5,13 +5,13 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
 tag=${BUILDER_RELEASE_TAG:-}
 out=$repo/build/macos-builder
-app="$out/SplatPC Builder.app"
+app="$out/SplatQuest Builder.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 scripts/bundle-host-recompiler.sh
 flags="-s -w"
 if [[ -n $tag ]]; then
-    flags+=" -X splatpc-builder/engine.ReleaseTag=$tag"
+    flags+=" -X splatquest-builder/engine.ReleaseTag=$tag"
 fi
 (
     cd Builder
@@ -20,8 +20,8 @@ fi
             go build -trimpath -ldflags="$flags" -o "$out/builder-$arch" .
     done
 )
-lipo -create "$out/builder-amd64" "$out/builder-arm64" -output "$app/Contents/MacOS/SplatPC-Builder"
-lipo "$app/Contents/MacOS/SplatPC-Builder" -verify_arch x86_64 arm64
+lipo -create "$out/builder-amd64" "$out/builder-arm64" -output "$app/Contents/MacOS/SplatQuest-Builder"
+lipo "$app/Contents/MacOS/SplatQuest-Builder" -verify_arch x86_64 arm64
 version=${tag#v}
 version=${version:-0.0.1}
 python3 - "$app/Contents/Info.plist" "$version" <<'PY'
@@ -29,9 +29,9 @@ import plistlib
 from pathlib import Path
 import sys
 Path(sys.argv[1]).write_bytes(plistlib.dumps({
-    "CFBundleIdentifier": "com.splatpc.builder",
-    "CFBundleName": "SplatPC Builder",
-    "CFBundleExecutable": "SplatPC-Builder",
+    "CFBundleIdentifier": "com.cpstest.splatquest.builder",
+    "CFBundleName": "SplatQuest Builder",
+    "CFBundleExecutable": "SplatQuest-Builder",
     "CFBundlePackageType": "APPL",
     "CFBundleVersion": sys.argv[2],
     "CFBundleShortVersionString": sys.argv[2],
@@ -39,9 +39,10 @@ Path(sys.argv[1]).write_bytes(plistlib.dumps({
     "NSHighResolutionCapable": True,
 }))
 PY
+cp -R LICENSE.txt LICENSES "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 codesign --verify "$app"
 image="$out/image"
 mkdir -p "$image"
-ditto "$app" "$image/SplatPC Builder.app"
-hdiutil create -ov -format UDZO -volname "SplatPC Builder" -srcfolder "$image" "$repo/SplatPC-Builder-macOS.dmg"
+ditto "$app" "$image/SplatQuest Builder.app"
+hdiutil create -ov -format UDZO -volname "SplatQuest Builder" -srcfolder "$image" "$repo/SplatQuest-Builder-macOS.dmg"

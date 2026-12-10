@@ -13,7 +13,7 @@ import (
 // TestHelperProcess stands in for a failing CMake run when started by
 // TestRunCmdWithLogReportsTheFirstError.
 func TestHelperProcess(t *testing.T) {
-	if os.Getenv("SPLATPC_HELPER_PROCESS") != "1" {
+	if os.Getenv("SPLATQUEST_HELPER_PROCESS") != "1" {
 		return
 	}
 	for i := 0; i < 2000; i++ {
@@ -27,7 +27,7 @@ func TestHelperProcess(t *testing.T) {
 
 func TestRunCmdWithLogReportsTheFirstError(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess$")
-	cmd.Env = append(os.Environ(), "SPLATPC_HELPER_PROCESS=1")
+	cmd.Env = append(os.Environ(), "SPLATQUEST_HELPER_PROCESS=1")
 
 	var mu sync.Mutex
 	var lines []string
@@ -62,8 +62,8 @@ func TestRunCmdWithLogReportsTheFirstError(t *testing.T) {
 }
 
 func TestRunCmdWithLogNamesAMissingProgram(t *testing.T) {
-	err := runCmdWithLog(exec.Command("splatpc-no-such-program"), func(string, ...interface{}) {})
-	if err == nil || !strings.Contains(err.Error(), "splatpc-no-such-program") {
+	err := runCmdWithLog(exec.Command("splatquest-no-such-program"), func(string, ...interface{}) {})
+	if err == nil || !strings.Contains(err.Error(), "splatquest-no-such-program") {
 		t.Errorf("expected an error naming the program, got %v", err)
 	}
 }

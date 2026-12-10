@@ -5,7 +5,7 @@
 # an input script that presses ZL+ZR at the title (the manifest skips the news),
 # waits until the playable plaza draws (more than 4500 draws per frame: the
 # title's plaza fly-by draws about 3300), waits WARMUP seconds, then measures
-# MEASURE seconds from the guest frame CSV and the VrApi/SplatPCPerf logs.
+# MEASURE seconds from the guest frame CSV and the VrApi/SplatQuestPerf logs.
 # The first-person view follows the headset on the desk, so leave it still
 # between runs.
 #
@@ -30,7 +30,7 @@ plaza_scene=${SCENE:-2}
 min_draws=${MIN_DRAWS:-4500}
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 out=${OUT_DIR:-$repo/build/quest/bench}/$name
-package=org.rebrewu.splatoon
+package=com.cpstest.splatquest
 game_root=${GAME_ROOT:-internal}
 case "$game_root" in
     internal) files=/data/data/$package/files; external_root=0 ;;
@@ -62,7 +62,7 @@ copy_to_root() {
     "${adb[@]}" shell -T "run-as $package sh -c 'cat > $files/$2'" < "$1"
 }
 copy_to_root "$script" title-to-plaza.txt
-"${adb[@]}" shell setprop log.tag.SplatPCPerf DEBUG
+"${adb[@]}" shell setprop log.tag.SplatQuestPerf DEBUG
 
 # Some RBREW_* overrides are saved back to settings.ini / vr.ini by the game:
 # restore the player's files after every run so runs cannot affect each other.
@@ -120,7 +120,7 @@ for ((run = 1; run <= runs; run++)); do
     fi
     sleep "$measure"
     wait
-    "${adb[@]}" logcat -d -s VrApi:I SplatPCPerf:D > "$tag.log"
+    "${adb[@]}" logcat -d -s VrApi:I SplatQuestPerf:D > "$tag.log"
     "${adb[@]}" exec-out run-as "$package" cat "$files/bench.csv" > "$tag.csv"
     "${adb[@]}" shell dumpsys thermalservice | grep -E "Thermal Status|mType=[0-3]," > "$tag.thermal" || true
     cleanup

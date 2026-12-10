@@ -364,7 +364,7 @@ rbrew_vr::Pose game_head(XrTime time) {
 }
 
 // Display frames with a first-person layer: how far the layer is from the head that sees it, and how much of the
-// eyes' view it leaves black, logged every 2 s with `adb shell setprop log.tag.SplatPCPerf D`.
+// eyes' view it leaves black, logged every 2 s with `adb shell setprop log.tag.SplatQuestPerf D`.
 struct TurnStats {
     double start = 0;
     uint32_t frames = 0, uncovered_frames = 0, images = 0;
@@ -379,7 +379,7 @@ TurnStats s_turn_stats;
 bool perf_log_enabled() {
     static const bool enabled = [] {
         char level[PROP_VALUE_MAX]{};
-        __system_property_get("log.tag.SplatPCPerf", level);
+        __system_property_get("log.tag.SplatQuestPerf", level);
         return level[0] == 'D' || level[0] == 'V';
     }();
     return enabled;
@@ -393,7 +393,7 @@ void report_turn(TurnStats& t, double now) {
     if (t.start == 0) t.start = now;
     if (now - t.start < 2.0) return;
     if (t.frames)
-        __android_log_print(ANDROID_LOG_DEBUG, "SplatPCPerf",
+        __android_log_print(ANDROID_LOG_DEBUG, "SplatQuestPerf",
                             "vr turn: frames %u images %u age %.1f ms lead %.1f ms | offset %.2f max %.2f deg | "
                             "uncovered %.2f max %.2f deg, frames %.1f%% | eye fov %.1f %.1f %.1f %.1f / %.1f %.1f "
                             "%.1f %.1f | loop %u lock %.2f max %.2f ms end %.2f max %.2f ms",

@@ -1,4 +1,4 @@
-package org.rebrewu.questphase0;
+package com.cpstest.splatquest.phase0;
 
 import android.content.Context;
 import java.io.File;
@@ -11,7 +11,7 @@ import org.libsdl.app.SDLActivity;
 
 public final class SdlProbeActivity extends SDLActivity {
     static final String EXTRA_MODE = "mode";
-    private static final String PAYLOAD = "libsplatpc_phase0_payload.so";
+    private static final String PAYLOAD = "libsplatquest_phase0_payload.so";
 
     static void installPayload(Context context) throws IOException {
         File staged = File.createTempFile("phase0-", ".so", context.getFilesDir());
@@ -40,7 +40,7 @@ public final class SdlProbeActivity extends SDLActivity {
 
     @Override
     protected String[] getLibraries() {
-        return new String[] {"splatpc_phase0"};
+        return new String[] {"splatquest_phase0"};
     }
 
     @Override

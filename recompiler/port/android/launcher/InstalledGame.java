@@ -1,4 +1,4 @@
-package org.rebrewu.splatoon;
+package com.cpstest.splatquest;
 
 import android.content.Context;
 import android.util.Log;
@@ -10,7 +10,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 final class InstalledGame {
-    private static final String TAG = "SplatPCLauncher";
+    private static final String TAG = "SplatQuestLauncher";
     final String abi;
     final String codegen;
     final String sha256;

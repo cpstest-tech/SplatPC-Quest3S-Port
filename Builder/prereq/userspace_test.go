@@ -76,7 +76,7 @@ func TestDownloadableMissingToolsFiltersFoundItems(t *testing.T) {
 
 func TestInstallAndRemoveUserspaceArchiveExtraction(t *testing.T) {
 	toolsDir := t.TempDir()
-	t.Setenv("SPLATPC_TOOLS_DIR", toolsDir)
+	t.Setenv("SPLATQUEST_TOOLS_DIR", toolsDir)
 
 	var tarBuf bytes.Buffer
 	gzw := gzip.NewWriter(&tarBuf)
@@ -198,21 +198,21 @@ func TestCreateZigWrappers(t *testing.T) {
 }
 
 func TestUserspaceOnlyIgnoresSystemTools(t *testing.T) {
-	t.Setenv("SPLATPC_TOOLS_DIR", t.TempDir())
-	t.Setenv("SPLATPC_USERSPACE_ONLY", "1")
+	t.Setenv("SPLATQUEST_TOOLS_DIR", t.TempDir())
+	t.Setenv("SPLATQUEST_USERSPACE_ONLY", "1")
 
 	if !UserspaceOnly() {
 		t.Fatal("expected UserspaceOnly() == true")
 	}
 	if _, ok := LookPath("sh"); ok {
-		t.Errorf("expected LookPath to ignore system tools when SPLATPC_USERSPACE_ONLY=1")
+		t.Errorf("expected LookPath to ignore system tools when SPLATQUEST_USERSPACE_ONLY=1")
 	}
 	if HasSystemZlib() {
-		t.Errorf("expected HasSystem* to return false when SPLATPC_USERSPACE_ONLY=1")
+		t.Errorf("expected HasSystem* to return false when SPLATQUEST_USERSPACE_ONLY=1")
 	}
 	report := RunChecks()
 	if report.AllRequiredMet {
-		t.Errorf("expected AllRequiredMet == false in empty SPLATPC_TOOLS_DIR with SPLATPC_USERSPACE_ONLY=1")
+		t.Errorf("expected AllRequiredMet == false in empty SPLATQUEST_TOOLS_DIR with SPLATQUEST_USERSPACE_ONLY=1")
 	}
 }
 

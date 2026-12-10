@@ -12,10 +12,10 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 
-	"splatpc-builder/engine"
-	"splatpc-builder/prereq"
-	"splatpc-builder/roms"
-	"splatpc-builder/settings"
+	"splatquest-builder/engine"
+	"splatquest-builder/prereq"
+	"splatquest-builder/roms"
+	"splatquest-builder/settings"
 )
 
 type StepID int

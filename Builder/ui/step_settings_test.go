@@ -7,8 +7,8 @@ import (
 
 	"fyne.io/fyne/v2/test"
 
-	"splatpc-builder/roms"
-	"splatpc-builder/settings"
+	"splatquest-builder/roms"
+	"splatquest-builder/settings"
 )
 
 func TestStepSettingsOnlineRequiresV288(t *testing.T) {

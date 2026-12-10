@@ -69,7 +69,7 @@ def report_guest(output, start_ns, end_ns):
         deadline = time.monotonic() + 4
         while True:
             data = subprocess.check_output(
-                ["adb", "exec-out", "run-as", "org.rebrewu.splatoon", "cat", "files/quest-frames.csv"],
+                ["adb", "exec-out", "run-as", "com.cpstest.splatquest", "cat", "files/quest-frames.csv"],
                 text=True,
                 timeout=5,
             )
@@ -107,7 +107,7 @@ def main():
         (
             name
             for name in reversed(layers)
-            if name.startswith("SurfaceView[org.rebrewu.splatoon/") and "](BLAST)" in name
+            if name.startswith("SurfaceView[com.cpstest.splatquest/") and "](BLAST)" in name
         ),
         None,
     )

@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"splatpc-builder/prereq"
-	"splatpc-builder/proc"
-	"splatpc-builder/roms"
-	"splatpc-builder/settings"
+	"splatquest-builder/prereq"
+	"splatquest-builder/proc"
+	"splatquest-builder/roms"
+	"splatquest-builder/settings"
 )
 
-// ReleaseTag is injected at build time via -ldflags="-X splatpc-builder/engine.ReleaseTag=..."
+// ReleaseTag is injected at build time via -ldflags="-X splatquest-builder/engine.ReleaseTag=..."
 // from the Git release/CI tag so CMake embeds the client version without a VERSION file.
 var ReleaseTag string
 

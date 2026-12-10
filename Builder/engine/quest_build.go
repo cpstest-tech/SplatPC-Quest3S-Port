@@ -19,11 +19,11 @@ import (
 	"sync"
 	"time"
 
-	"splatpc-builder/prereq"
-	"splatpc-builder/proc"
+	"splatquest-builder/prereq"
+	"splatquest-builder/proc"
 )
 
-const questRepository = "https://github.com/cpstest-tech/SplatPC-Quest3S-Port"
+const questRepository = "https://github.com/cpstest-tech/SplatQuest"
 
 type questCompatibility struct {
 	ABI      string `json:"abi"`
@@ -71,22 +71,22 @@ func httpsURL(value string) bool {
 }
 
 func resolveQuestDistribution(ctx context.Context, cache, repoRoot string, log logFunc) (questDistribution, error) {
-	if dist := os.Getenv("SPLATPC_QUEST_DIST_DIR"); dist != "" {
-		files, err := filepath.Glob(filepath.Join(dist, "splatpc-runtime-android-*.zip"))
+	if dist := os.Getenv("SPLATQUEST_DIST_DIR"); dist != "" {
+		files, err := filepath.Glob(filepath.Join(dist, "splatquest-runtime-android-*.zip"))
 		if err != nil || len(files) != 1 {
-			return questDistribution{}, fmt.Errorf("SPLATPC_QUEST_DIST_DIR (%s) must contain exactly one splatpc-runtime-android-*.zip", dist)
+			return questDistribution{}, fmt.Errorf("SPLATQUEST_DIST_DIR (%s) must contain exactly one splatquest-runtime-android-*.zip", dist)
 		}
-		if info, err := os.Stat(filepath.Join(dist, "SplatPC-Quest-Launcher.apk")); err != nil || !info.Mode().IsRegular() {
-			return questDistribution{}, fmt.Errorf("SPLATPC_QUEST_DIST_DIR (%s) has no SplatPC-Quest-Launcher.apk", dist)
+		if info, err := os.Stat(filepath.Join(dist, "SplatQuest-Launcher.apk")); err != nil || !info.Mode().IsRegular() {
+			return questDistribution{}, fmt.Errorf("SPLATQUEST_DIST_DIR (%s) has no SplatQuest-Launcher.apk", dist)
 		}
 		hash, err := fileHash(files[0])
 		if err != nil {
 			return questDistribution{}, err
 		}
 		dir, err := unpackQuestSDK(files[0], cache, hash)
-		return questDistribution{apk: filepath.Join(dist, "SplatPC-Quest-Launcher.apk"), sdk: dir}, err
+		return questDistribution{apk: filepath.Join(dist, "SplatQuest-Launcher.apk"), sdk: dir}, err
 	}
-	feed := os.Getenv("SPLATPC_QUEST_UPDATE_URL")
+	feed := os.Getenv("SPLATQUEST_UPDATE_URL")
 	if feed == "" {
 		feed = questRepository + "/releases/latest/download/update.json"
 		if ReleaseTag != "" {
@@ -133,7 +133,7 @@ func fetchQuestReleaseFrom(ctx context.Context, feed string) (questRelease, erro
 		return release, err
 	}
 	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || (req.URL.Scheme != "http" && !httpsURL(req.URL.String())) {
+		if len(via) >= 5 || !httpsURL(req.URL.String()) {
 			return fmt.Errorf("invalid update feed redirect")
 		}
 		return nil
@@ -149,7 +149,7 @@ func fetchQuestReleaseFrom(ctx context.Context, feed string) (questRelease, erro
 	switch {
 	case response.StatusCode == http.StatusNotFound:
 		return release, fmt.Errorf("no Quest release is published for this version of the Builder (%s). "+
-			"Download the latest SplatPC Builder from %s/releases", feed, questRepository)
+			"Download the latest SplatQuest Builder from %s/releases", feed, questRepository)
 	case response.StatusCode != http.StatusOK:
 		return release, fmt.Errorf("the Quest release server answered %s. Try again in a few minutes", response.Status)
 	}
@@ -161,7 +161,7 @@ func fetchQuestReleaseFrom(ctx context.Context, feed string) (questRelease, erro
 
 func (release questRelease) signedRecord() string {
 	return strings.Join([]string{
-		"SplatPC-Quest-release-v1", release.Channel, release.Version, strconv.Itoa(release.VersionCode),
+		"SplatQuest-release-v1", release.Channel, release.Version, strconv.Itoa(release.VersionCode),
 		strconv.Itoa(release.MinLauncher), release.Runtime.ABI, release.Runtime.SHA256,
 		strings.Join(release.Runtime.CodegenIDs, ","), release.Launcher.SHA256, release.SDK.SHA256, "",
 	}, "\n")
@@ -188,7 +188,7 @@ func (release questRelease) verify(der []byte) error {
 		}
 	}
 	if !ed25519.Verify(public, []byte(release.signedRecord()), signature) {
-		return fmt.Errorf("the Quest release signature is invalid, so it was not trusted. Download the latest SplatPC Builder from %s/releases", questRepository)
+		return fmt.Errorf("the Quest release signature is invalid, so it was not trusted. Download the latest SplatQuest Builder from %s/releases", questRepository)
 	}
 	return nil
 }
@@ -206,7 +206,7 @@ func cacheQuestAsset(ctx context.Context, cache, name string, asset questArtifac
 			return target, ctx.Err()
 		}
 		return target, fmt.Errorf("could not download the Quest %s (%v). Check your internet connection and try again; "+
-			"if it keeps failing the download may be damaged, so get the latest SplatPC Builder", name, err)
+			"if it keeps failing the download may be damaged, so get the latest SplatQuest Builder", name, err)
 	}
 	return target, nil
 }
@@ -255,7 +255,7 @@ func buildQuestGame(ctx context.Context, recompiler, manifest, generated, sdk, o
 	text, err := fingerprint.CombinedOutput()
 	words := strings.Fields(string(text))
 	if err != nil || len(words) == 0 || words[len(words)-1] != compat.Codegen {
-		return fmt.Errorf("the Builder and Quest runtime come from different versions. Download the matching SplatPC Builder")
+		return fmt.Errorf("the Builder and Quest runtime come from different versions. Download the matching SplatQuest Builder")
 	}
 	clang, err := prereq.EnsureQuestCompiler(ctx, log)
 	if err != nil {
@@ -275,7 +275,7 @@ func buildQuestGame(ctx context.Context, recompiler, manifest, generated, sdk, o
 	}
 	sources = append(sources, filepath.Join(generated, "Gambit_data.cpp"),
 		filepath.Join(generated, "Gambit_register.cpp"), filepath.Join(sdk, "game_info.cpp"))
-	target := filepath.Join(sdk, "libsplatpc_runtime.so")
+	target := filepath.Join(sdk, "libsplatquest_runtime.so")
 	headerHashes, err := questHeaderDigest(generated)
 	if err != nil {
 		return err

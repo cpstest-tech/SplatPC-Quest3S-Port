@@ -91,7 +91,8 @@ func installQuestTool(ctx context.Context, name, archive, hash, binary string,
 		return "", err
 	}
 	defer os.RemoveAll(stage)
-	zipPath := filepath.Join(stage, archive)
+	// Outside the stage, so an interrupted download resumes on the next run.
+	zipPath := filepath.Join(root, ".downloads", archive)
 	log("Downloading %s from the Android SDK repository", name)
 	if err := download(ctx, "https://dl.google.com/android/repository/"+archive, zipPath, hash); err != nil {
 		return "", err
@@ -109,5 +110,6 @@ func installQuestTool(ctx context.Context, name, archive, hash, binary string,
 			return "", err
 		}
 	}
+	_ = os.Remove(zipPath)
 	return executable, nil
 }

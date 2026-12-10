@@ -20,7 +20,7 @@ func TestExtractEmbeddedAssets(t *testing.T) {
 	if !HasEmbeddedAssets() {
 		t.Skip("assets.zip not generated yet (run scripts/bundle_builder_assets.py)")
 	}
-	tmpDir, err := os.MkdirTemp("", "splatpc_test_extract_*")
+	tmpDir, err := os.MkdirTemp("", "splatquest_test_extract_*")
 	require.NoError(t, err)
 	defer os.RemoveAll(tmpDir)
 

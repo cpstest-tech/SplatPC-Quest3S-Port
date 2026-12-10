@@ -8,7 +8,7 @@ tags=${1:?usage: $0 "<tags>" [env]}
 extra_env=${2:-}
 serial=${QUEST_SERIAL:-340YC10G8B09ZC}
 from=${FROM:-1000} to=${TO:-1000} every=${EVERY:-200}
-package=org.rebrewu.splatoon
+package=com.cpstest.splatquest
 files=/data/data/$package/files
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 out=$repo/build/quest/bench/shots

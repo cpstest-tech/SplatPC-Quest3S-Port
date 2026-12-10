@@ -5119,7 +5119,7 @@ static StreamOutBatch s_streamout_storage[2];
 static StreamOutBatch* s_streamout_batch = &s_streamout_storage[0];
 static StreamOutBatch* s_streamout_previous = &s_streamout_storage[1];
 static uint8_t* s_last_mem = nullptr;
-// Statistics for the SplatPCPerf log (render thread, read racily).
+// Statistics for the SplatQuestPerf log (render thread, read racily).
 static Gx2StreamOutStats s_streamout_stats;
 static uint64_t s_first_export_draw = UINT64_MAX;
 

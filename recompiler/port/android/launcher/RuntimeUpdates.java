@@ -1,4 +1,4 @@
-package org.rebrewu.splatoon;
+package com.cpstest.splatquest;
 
 import android.content.Context;
 import android.util.Log;
@@ -18,8 +18,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 final class RuntimeUpdates {
-    private static final String TAG = "SplatPCLauncher";
-    static final String LIBRARY = "libsplatpc_runtime.so";
+    private static final String TAG = "SplatQuestLauncher";
+    static final String LIBRARY = "libsplatquest_runtime.so";
     private final Context context;
     private final File root;
     private final JSONObject packaged;
@@ -75,7 +75,7 @@ final class RuntimeUpdates {
             if (!LauncherFiles.hashId(launcherHash) || !LauncherFiles.hashId(sdkHash)) {
                 throw new JSONException("Invalid release artifact hash");
             }
-            String payload = String.join("\n", "SplatPC-Quest-release-v1", "stable", version,
+            String payload = String.join("\n", "SplatQuest-release-v1", "stable", version,
                     Integer.toString(versionCode), Integer.toString(minimumLauncher), abi, hash,
                     String.join(",", codegen), launcherHash, sdkHash) + "\n";
             if (!RuntimeSignature.verify(key, payload, runtime.getString("sig"))) {

@@ -8,9 +8,9 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 
-	"splatpc-builder/embedded"
-	"splatpc-builder/prereq"
-	"splatpc-builder/ui"
+	"splatquest-builder/embedded"
+	"splatquest-builder/prereq"
+	"splatquest-builder/ui"
 )
 
 //go:generate python3 ../scripts/bundle_builder_assets.py
@@ -33,12 +33,12 @@ func main() {
 		os.Exit(0)
 	}
 	if *userspaceOnly {
-		_ = os.Setenv("SPLATPC_USERSPACE_ONLY", "1")
+		_ = os.Setenv("SPLATQUEST_USERSPACE_ONLY", "1")
 	}
 
 	if *checkOnly {
 		report := prereq.RunChecks()
-		fmt.Printf("=== SplatPC Builder - Prerequisite Check ===\n")
+		fmt.Printf("=== SplatQuest Builder - Prerequisite Check ===\n")
 		for _, it := range report.Items {
 			status := "UNAVAILABLE"
 			if it.Found {
@@ -77,11 +77,11 @@ func main() {
 		os.Exit(runCleanupDeps(repoRoot, isStandalone))
 	}
 
-	a := app.NewWithID("com.splatpc.builder")
+	a := app.NewWithID("com.cpstest.splatquest.builder")
 	a.Settings().SetTheme(&ui.SplatTheme{})
 	a.SetIcon(ui.AppIcon)
 
-	w := a.NewWindow("SplatPC - Quest Installer")
+	w := a.NewWindow("SplatQuest - Quest Installer")
 	w.SetIcon(ui.AppIcon)
 	w.Resize(fyne.NewSize(960, 680))
 	w.CenterOnScreen()

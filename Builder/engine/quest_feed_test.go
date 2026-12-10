@@ -33,11 +33,16 @@ func TestFetchQuestReleaseErrorsSayWhatToDo(t *testing.T) {
 	if _, err := fetchQuestRelease(context.Background(), "http://example.org/update.json"); err == nil || !strings.Contains(err.Error(), "HTTPS") {
 		t.Errorf("plain http feed accepted: %v", err)
 	}
+	downgrade := httptest.NewServer(http.RedirectHandler("http://example.org/update.json", http.StatusFound))
+	defer downgrade.Close()
+	if _, err := fetchQuestReleaseFrom(context.Background(), downgrade.URL); err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Errorf("redirect to plain http followed: %v", err)
+	}
 }
 
 func TestLocalQuestDistributionChecksItsFiles(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("SPLATPC_QUEST_DIST_DIR", dir)
+	t.Setenv("SPLATQUEST_DIST_DIR", dir)
 	if _, err := resolveQuestDistribution(context.Background(), t.TempDir(), "", t.Logf); err == nil ||
 		!strings.Contains(err.Error(), "runtime-android") {
 		t.Fatalf("empty distribution folder: %v", err)

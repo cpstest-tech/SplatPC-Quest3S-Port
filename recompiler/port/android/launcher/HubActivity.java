@@ -1,4 +1,4 @@
-package org.rebrewu.splatoon;
+package com.cpstest.splatquest;
 
 import android.app.Activity;
 import android.content.Context;
@@ -25,7 +25,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class HubActivity extends Activity {
-    private static final String TAG = "SplatPCLauncher";
+    private static final String TAG = "SplatQuestLauncher";
     private static final int[] LANGUAGE_IDS = {1, 2, 3, 4, 5, 8, 9, 10};
     private static final String[] LANGUAGE_NAMES = {
         "English", "Français", "Deutsch", "Italiano", "Español", "Nederlands", "Português", "Русский"
@@ -129,7 +129,6 @@ public final class HubActivity extends Activity {
                 publish(false, R.string.install_interrupted, "");
                 return;
             }
-            LegacyData.migrate(this);
             game = InstalledGame.importFromPC(this);
         } catch (Exception e) {
             Log.e(TAG, "Importing game from Builder", e);

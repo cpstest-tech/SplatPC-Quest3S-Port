@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"splatpc-builder/proc"
+	"splatquest-builder/proc"
 )
 
 const DefaultVisualStudioGenerator = "Visual Studio 17 2022"

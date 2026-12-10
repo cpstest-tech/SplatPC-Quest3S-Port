@@ -1,4 +1,4 @@
-module splatpc-builder
+module splatquest-builder
 
 go 1.23
 

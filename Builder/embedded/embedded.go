@@ -10,8 +10,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
+
+	"splatquest-builder/datadir"
 )
 
 //go:embed *
@@ -31,7 +32,7 @@ func HasEmbeddedAssets() bool {
 	return len(GetAssetsZip()) > 1024
 }
 
-// IsRepoRoot returns true if the directory contains the essential SplatPC files.
+// IsRepoRoot returns true if the directory contains the essential SplatQuest files.
 func IsRepoRoot(path string) bool {
 	if path == "" {
 		return false
@@ -50,36 +51,11 @@ func fileExists(p string) bool {
 
 // GetBuildEnvDir returns the user-level persistent cache directory for building.
 func GetBuildEnvDir() (string, error) {
-	if runtime.GOOS == "windows" {
-		localAppData := os.Getenv("LOCALAPPDATA")
-		if localAppData == "" {
-			home := os.Getenv("USERPROFILE")
-			if home == "" {
-				var err error
-				home, err = os.UserHomeDir()
-				if err != nil {
-					return "", err
-				}
-			}
-			localAppData = filepath.Join(home, "AppData", "Local")
-		}
-		return filepath.Join(localAppData, "SplatPC", "build-env"), nil
+	root, err := datadir.Root()
+	if err != nil {
+		return "", err
 	}
-
-	// Linux / macOS / Unix: follow XDG specification
-	cacheHome := os.Getenv("XDG_CACHE_HOME")
-	if cacheHome == "" {
-		home := os.Getenv("HOME")
-		if home == "" {
-			var err error
-			home, err = os.UserHomeDir()
-			if err != nil {
-				return "", err
-			}
-		}
-		cacheHome = filepath.Join(home, ".cache")
-	}
-	return filepath.Join(cacheHome, "splatpc", "build-env"), nil
+	return filepath.Join(root, "build-env"), nil
 }
 
 // ExtractEmbeddedAssets unpacks embedded assets into targetDir if not already up to date.

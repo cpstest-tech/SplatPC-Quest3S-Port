@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"splatpc-builder/prereq"
+	"splatquest-builder/prereq"
 )
 
 // CleanupStats summarizes the disk space used by userspace tools, downloaded

@@ -11,8 +11,8 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"splatpc-builder/roms"
-	"splatpc-builder/settings"
+	"splatquest-builder/roms"
+	"splatquest-builder/settings"
 )
 
 type StepRomsView struct {

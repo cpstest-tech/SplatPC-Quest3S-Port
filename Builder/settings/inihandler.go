@@ -201,7 +201,7 @@ func WriteSettingsIni(cfg Configuration, outFolder string) error {
 
 	// No existing file: create standard default configuration
 	content := fmt.Sprintf(`# Splatoon PC port settings (ESC menu)
-# Configured via SplatPC Builder
+# Configured via SplatQuest Builder
 player_name=%s
 pseudo=%s
 online_server=%s

@@ -14,7 +14,7 @@
 set -euo pipefail
 
 src=${1:?usage: $0 <desktop vulkan_cache directory>}
-package=org.rebrewu.splatoon
+package=com.cpstest.splatquest
 remote=/data/local/tmp/rbrew-cache
 for dir in translated spirv; do
     [[ -d $src/$dir ]] || { echo "missing $src/$dir" >&2; exit 1; }

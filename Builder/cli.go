@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"splatpc-builder/engine"
-	"splatpc-builder/prereq"
-	"splatpc-builder/roms"
-	"splatpc-builder/settings"
+	"splatquest-builder/engine"
+	"splatquest-builder/prereq"
+	"splatquest-builder/roms"
+	"splatquest-builder/settings"
 )
 
 // Exit codes of the headless modes.

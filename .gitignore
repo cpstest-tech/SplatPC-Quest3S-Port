@@ -1,4 +1,4 @@
-# Build outputs, downloads and the installed game are created by SplatPC Builder
+# Build outputs, downloads and the installed game are created by SplatQuest Builder
 # and must never be committed (they contain or derive from your game files).
 /build/
 build_vscode/
@@ -7,10 +7,10 @@ build_vscode/
 /dist/
 
 # Builder binaries and packages
-/splatpc-builder
-/splatpc-builder.exe
-/Builder/splatpc-builder
-/Builder/splatpc-builder.exe
+/splatquest-builder
+/splatquest-builder.exe
+/Builder/splatquest-builder
+/Builder/splatquest-builder.exe
 /Builder/*.exe
 /Builder/embedded/assets.zip
 *.AppImage
@@ -90,7 +90,7 @@ server.json
 !/scripts/build-linux-builder.sh
 !/scripts/test-linux-builder.sh
 !/scripts/quest-ed25519-jar.sh
-/SplatPC-Builder-macOS.dmg
+/SplatQuest-Builder-macOS.dmg
 !/scripts/test-android-probe-apk.sh
 !/scripts/test-quest-phase0-apk.sh
 !/scripts/test-android-runtime.sh
@@ -110,6 +110,7 @@ server.json
 # Online config and integrity tool (integrity-manifest.txt is generated at release/build time)
 !/scripts/server.*.txt
 !/scripts/integrity.py
+!/scripts/collect_go_licenses.py
 
 *.lnk
 scripts/tests/**/__pycache__/

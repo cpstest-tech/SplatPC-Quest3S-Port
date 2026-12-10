@@ -1,4 +1,4 @@
-package org.rebrewu.splatoon;
+package com.cpstest.splatquest;
 
 import android.content.Context;
 import java.io.File;

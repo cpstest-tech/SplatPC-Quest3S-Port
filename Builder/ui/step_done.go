@@ -15,8 +15,8 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
-	"splatpc-builder/engine"
-	"splatpc-builder/settings"
+	"splatquest-builder/engine"
+	"splatquest-builder/settings"
 )
 
 type StepDoneView struct {

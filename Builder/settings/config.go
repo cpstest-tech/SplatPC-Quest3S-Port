@@ -138,6 +138,11 @@ func OutputDirFor(repoRoot string, standalone bool) string {
 func besideProgram(repoRoot string) string {
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
+		if runtime.GOOS == "darwin" {
+			if home, err := os.UserHomeDir(); err == nil && inMacAppBundle(exeDir) {
+				return macGameDir(home)
+			}
+		}
 		if !strings.HasPrefix(exeDir, os.TempDir()) {
 			return filepath.Join(exeDir, "Game")
 		}
@@ -145,6 +150,17 @@ func besideProgram(repoRoot string) string {
 		return filepath.Join(cwd, "Game")
 	}
 	return filepath.Join(repoRoot, "Game")
+}
+
+// inMacAppBundle reports whether dir is the executable folder of a macOS app. The game files must not go
+// there: the bundle can be read-only (a disk image, or App Translocation), writing into it breaks its
+// signature, and replacing the app with a new version would delete the build and the save backups.
+func inMacAppBundle(dir string) bool {
+	return strings.HasSuffix(filepath.ToSlash(filepath.Clean(dir)), ".app/Contents/MacOS")
+}
+
+func macGameDir(home string) string {
+	return filepath.Join(home, "Library", "Application Support", "SplatQuest", "Game")
 }
 
 func CalculateDefaultJobs() int {

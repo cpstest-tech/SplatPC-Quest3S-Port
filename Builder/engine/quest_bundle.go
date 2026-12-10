@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"splatpc-builder/roms"
+	"splatquest-builder/roms"
 )
 
 const questBundleDescriptor = "game.json"
@@ -142,7 +142,7 @@ func ExportQuestBundle(ctx context.Context, source, destination string) (string,
 		return "", err
 	}
 
-	output, err := os.CreateTemp(destination, "SplatPC-Quest-*.zip.part")
+	output, err := os.CreateTemp(destination, "SplatQuest-*.zip.part")
 	if err != nil {
 		return "", err
 	}
@@ -224,7 +224,7 @@ func importQuestBundle(ctx context.Context, filename, destination string, compat
 		return err
 	}
 	if game.questCompatibility != compat {
-		return fmt.Errorf("this ZIP uses a different Quest runtime. Use the same SplatPC Builder version as the person who exported it")
+		return fmt.Errorf("this ZIP uses a different Quest runtime. Use the same SplatQuest Builder version as the person who exported it")
 	}
 	if err := os.MkdirAll(destination, 0755); err != nil {
 		return err

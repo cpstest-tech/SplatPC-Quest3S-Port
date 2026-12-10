@@ -1,4 +1,4 @@
-package org.rebrewu.splatoon;
+package com.cpstest.splatquest;
 
 import android.util.AtomicFile;
 import java.io.ByteArrayOutputStream;

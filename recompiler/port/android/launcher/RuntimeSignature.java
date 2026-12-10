@@ -1,4 +1,4 @@
-package org.rebrewu.splatoon;
+package com.cpstest.splatquest;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
