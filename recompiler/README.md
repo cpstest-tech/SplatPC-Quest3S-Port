@@ -1,6 +1,6 @@
 # Recompiler and native runtime
 
-This folder holds all of the port's source code. Players don't need to touch it: use **SplatPC Builder** (`Builder/`) and it builds everything here automatically. See the main [README](../README.md).
+This folder holds all of the port's source code. Players don't need to touch it: use **SplatQuest Builder** (`Builder/`) and it builds everything here automatically. See the main [README](../README.md).
 
 | Folder | Contents |
 |---|---|

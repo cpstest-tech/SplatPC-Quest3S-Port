@@ -4,15 +4,16 @@ Community servers replace Nintendo's: sign-in, matchmaking, friends and the NAT 
 
 ## Playing
 
-- Build the game with **SplatPC Builder** with a `v288` dump and enable **Online** (on by default).
-- First launch: pick a pseudo in the in-game login screen (or configure it in the Builder). The game signs you up natively (an account number plus a key derived from your password; the password is never stored), checks your version against the server, claims your pseudo and connects.
-- You can switch back to offline mode via the in-game **Play offline** option, `RBREW_OFFLINE=1`, or by turning off Online in `settings.ini` / Builder. Your save (`Game/save`) is never touched.
-- Your identity is stored in `Game/online_identity.ini`. **Never share it**: it is your account.
-- The only server is the Splatoon VR one (`92.4.210.35:60000`), fixed in the Builder and written to `settings.ini`. Other servers are not supported: the build is not authenticated on them.
+- Install with **SplatQuest Builder** and leave **Online** on (the default). Online play needs update 288, which the Quest version always has.
+- In the headset, open the menu (hold the left menu button), choose **Online Account**, type a nickname with the on-screen keyboard and choose **Connect & Save Tokens**. The nickname from the Builder is filled in already. The game signs you up (an account number plus a key derived from your password; the password is never stored), checks your version against the server, claims your nickname and connects.
+- Nicknames are unique and have 2–10 characters: letters, digits, spaces, `_`, `-` or `.`.
+- To play offline, use the in-game **Play offline** option or turn **Online** off in the Builder. Your saves are never touched.
+- Your identity is stored on the headset in `online_identity.ini`, in the app's game folder. **Never share it**: it is your account. The Builder's save backups can contain it.
+- The only server is the Splatoon VR one (`92.4.210.35:60000`), set by the Builder in `settings.ini`. Other servers are not supported: the build is not authenticated on them.
 
 ## Friends
 
-Pseudos are unique. The game natively relays presence (who is online, for 30 seconds) and SpotPass rotations directly on both Windows and Linux so the in-game friends list (`F4`) and private matches work across PCs.
+The game relays presence (who is online, for 30 seconds) and SpotPass rotations through the server, so the friends list and private matches work. The **Friends** page of the headset menu shows them and has the same on-screen keyboard.
 
 ## Updates and version check
 
@@ -20,7 +21,7 @@ The game reads `/health` from the server: `integrity_mode`, the minimum client v
 
 ## Anti-cheat: what it is, and what it is not
 
-Cheating cannot be fully prevented in a peer-to-peer game that runs on your own PC. The project does three things, in order of strength:
+Cheating cannot be fully prevented in a peer-to-peer game that runs on your own device. The project does three things, in order of strength:
 
 1. **Version and code proof** (`scripts/integrity.py`). Each release generates `integrity-manifest.txt` listing its code files with hashes. The signed Quest runtime includes the digest of that release manifest and sends it at sign-in. The server compares the reported version and digest with its configured releases. Modes in `server.json`:
    - `off` – nothing checked;

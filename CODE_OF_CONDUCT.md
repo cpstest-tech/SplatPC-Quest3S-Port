@@ -1,4 +1,4 @@
-# Code of Conduct - SplatPC-Splatoon-Native
+# Code of Conduct - SplatQuest
 
 If you are reading this, it is likely because you are interested in this project. First of all, welcome! However, let’s establish a few important rules for the well-being of our community.
 

@@ -41,7 +41,7 @@ The community server lives in its own repository: [SplatPc-Server](https://githu
    ```
    `/social/*` serves the friends feature (unique pseudos, who is online): small JSON requests, nothing else to configure.
 5. **Start the server:** `./splatoon-nex --config server.json --log nexserver.log`, or install `deploy/splatoon-nex-go.service` from the server repository as a systemd service. The log should show `mode=public`, `NAT check on ...` and `accounts: ...`, with no `NAT check ... unavailable` warning.
-6. **Point the players to it:** in `scripts/server.public.txt` (or a local `scripts/server.txt`, which takes precedence) or in **SplatPC Builder**:
+6. **Point the players to it:** in `scripts/server.public.txt` (or a local `scripts/server.txt`, which takes precedence) or in **SplatQuest Builder**:
    ```
    server=203.0.113.10:60000
    nncs1=203.0.113.10

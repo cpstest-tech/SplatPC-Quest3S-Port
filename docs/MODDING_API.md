@@ -1,8 +1,10 @@
-# SplatPC C++ Modding API
+# SplatQuest C++ Modding API
 
-SplatPC includes a standalone native C/C++ plugin loader and exLaunch-style trampoline hooking API designed so modded gameplay features can live outside the vanilla Wii U base port.
+SplatQuest includes a standalone native C/C++ plugin loader and exLaunch-style trampoline hooking API designed so modded gameplay features can live outside the vanilla Wii U base port.
 
-When no mods are installed, SplatPC loads nothing, allocates no trampolines, and hides the **Mods** entry from the ESC menu.
+When no mods are installed, SplatQuest loads nothing, allocates no trampolines, and hides the **Mods** entry from the menu.
+
+> **Not available on the Quest yet.** The loader comes from the earlier PC builds and looks for `mods/` next to the program. On Android that is the system's `app_process` folder, so no mod is ever found, and Android would not load native code from the shared game folder anyway. Loading mods on the Quest needs a mods folder inside the app's private storage and a way to install mods there.
 
 ---
 

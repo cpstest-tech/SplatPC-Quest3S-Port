@@ -1,13 +1,12 @@
 ---
 name: Other
-about: For other things
+about: Questions, ideas and anything that is not a bug
 title: ''
 labels: ''
 assignees: ''
 
 ---
 
-[Your Content]
+[Your message]
 
-- [ ] I’ve looked everywhere, and **no similar issue exists**.
-- [ ] My solution is relevant and precise.
+- [ ] I searched the existing issues and the [documentation](https://github.com/cpstest-tech/SplatQuest/tree/main/docs).

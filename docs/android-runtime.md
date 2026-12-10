@@ -1,5 +1,7 @@
 # Android ARM64 runtime
 
+Technical reference for contributors. Players will find the controls and options in [Controls and settings](PLAYING.md) and the installation in the [installation guide](INSTALL.md).
+
 The Android target builds the existing native runtime and its synthetic test programs with NDK Clang. It uses a small authored PowerPC program and no title dump. The shell executables exercise the GX2 Vulkan backend offscreen. The diagnostic APK runs the recompiled program and presents a Vulkan test frame on an Android app surface.
 
 ## Build and run
@@ -33,16 +35,16 @@ The APK build runs the host RebrewU CLI on a generated RPX containing eight auth
 
 ## Quest distribution feasibility
 
-The Android CI artifact `splatpc-quest-phase0` contains a signed arm64 APK targeting API 34. It uses the separate package `org.rebrewu.questphase0` and runs without a game dump. Each CI runner creates a test signing key. If ADB reports a signature mismatch with a previous probe, uninstall `org.rebrewu.questphase0` before installing the new artifact.
+The Android CI artifact `splatquest-phase0` contains a signed arm64 APK targeting API 34. It uses the separate package `com.cpstest.splatquest.phase0` and runs without a game dump. Each CI runner creates a test signing key. If ADB reports a signature mismatch with a previous probe, uninstall `com.cpstest.splatquest.phase0` before installing the new artifact.
 
 ```bash
-gh run download RUN_ID -n splatpc-quest-phase0 -D build/quest/phase0
-adb install -r build/quest/phase0/splatpc-quest-phase0.apk
+gh run download RUN_ID -n splatquest-phase0 -D build/quest/phase0
+adb install -r build/quest/phase0/splatquest-phase0.apk
 adb shell getprop ro.build.display.id
-adb logcat -v threadtime -s SplatPCPhase0:V SDL:V AndroidRuntime:E
+adb logcat -v threadtime -s SplatQuestPhase0:V SDL:V AndroidRuntime:E
 ```
 
-In the headset library, open **SplatPC Quest tests** from Unknown Sources. The first launch prepares the external files directory. Keep logcat open while running the probes.
+In the headset library, open **SplatQuest tests** from Unknown Sources. The first launch prepares the external files directory. Keep logcat open while running the probes.
 
 | Test | What to check on the headset | Expected log |
 |---|---|---|
@@ -53,16 +55,16 @@ In the headset library, open **SplatPC Quest tests** from Unknown Sources. The f
 | 4 | Push the test file below, then select **Check file copied from PC** in the hub. | `EXTERNAL_PUSH_PASS` |
 
 ```bash
-printf 'splatpc-quest-phase0\n' > build/quest/phase0/phase0-marker.txt
+printf 'splatquest-phase0\n' > build/quest/phase0/phase0-marker.txt
 adb push build/quest/phase0/phase0-marker.txt \
-  /sdcard/Android/data/org.rebrewu.questphase0/files/phase0-marker.txt
+  /sdcard/Android/data/com.cpstest.splatquest.phase0/files/phase0-marker.txt
 ```
 
 If the immersive button fails, try launching the VR activity directly to help diagnose the transition. A successful direct launch leaves test 0 pending until the hub can open it.
 
 ```bash
 adb shell am start -a android.intent.action.MAIN -c com.oculus.intent.category.VR \
-  -n org.rebrewu.questphase0/.VrProbeActivity
+  -n com.cpstest.splatquest.phase0/.VrProbeActivity
 ```
 
 ### Game benchmarks for tests 3 and 4
@@ -74,9 +76,9 @@ VR=1 JOBS=4 scripts/build-android-game-apk.sh "$QUEST_RPX" build/quest
 VR=1 QUEST_SPLIT_BENCHMARK=1 JOBS=4 scripts/build-android-game-apk.sh "$QUEST_RPX" build/quest
 ```
 
-The outputs are `splatoon-vr.apk` and `splatoon-vr-split.apk`. Both variants have the development game package and share a signing key when built in the same directory. The split build keeps the generated code and SDL entry in `libSplatoon.so` and links it against `libsplatpc_bench_runtime.so`. This measures calls across the shared-library boundary with the existing game entry path.
+The outputs are `splatoon-vr.apk` and `splatoon-vr-split.apk`. Both variants have the development game package and share a signing key when built in the same directory. The split build keeps the generated code and SDL entry in `libSplatoon.so` and links it against `libsplatquest_bench_runtime.so`. This measures calls across the shared-library boundary with the existing game entry path.
 
-For test 3, install with `adb install -r` and alternate the single-library and split builds, using the same game root and warmed caches. For test 4, keep the same build and alternate `GAME_ROOT=internal` and `GAME_ROOT=external`. Prepare identical copies of `content/`, `meta/`, `mlc01/`, `settings.ini`, `vr.ini` and warmed caches in each root before measuring. The external root is `/sdcard/Android/data/org.rebrewu.splatoon/files/`. The benchmark reads and restores settings from the selected root.
+For test 3, install with `adb install -r` and alternate the single-library and split builds, using the same game root and warmed caches. For test 4, keep the same build and alternate `GAME_ROOT=internal` and `GAME_ROOT=external`. Prepare identical copies of `content/`, `meta/`, `mlc01/`, `settings.ini`, `vr.ini` and warmed caches in each root before measuring. The external root is `/sdcard/Android/data/com.cpstest.splatquest/files/`. The benchmark reads and restores settings from the selected root.
 
 ```bash
 RUNS=1 GAME_ROOT=internal scripts/quest-bench.sh mono-internal-r1
@@ -90,22 +92,22 @@ Use the matching APK for each command. Repeat in alternating order at comparable
 
 ### Distribution build and installation
 
-The signed launcher for `org.rebrewu.splatoon` opens a Java panel that starts the SDL/OpenXR activity in a separate process. The APK includes Java, the OpenXR loader, `libc++_shared`, and the bundled runtime with SDL's Android native code. The running process loads one runtime and the game library compiled by the Builder. The runtime validates the game library's EUR v288 revision, ABI, and codegen identity before calling its registration and data callbacks. CMake computes the ABI from the headers that define the boundary. The codegen identity combines the generator sources and the selected manifest, so the value matches across host platforms.
+The signed launcher for `com.cpstest.splatquest` opens a Java panel that starts the SDL/OpenXR activity in a separate process. The APK includes Java, the OpenXR loader, `libc++_shared`, and the bundled runtime with SDL's Android native code. The running process loads one runtime and the game library compiled by the Builder. The runtime validates the game library's EUR v288 revision, ABI, and codegen identity before calling its registration and data callbacks. CMake computes the ABI from the headers that define the boundary. The codegen identity combines the generator sources and the selected manifest, so the value matches across host platforms.
 
 The Builder hashes the existing game files on the headset, copies missing or changed files to staging, and switches them into place after the transfer. Reconnect and retry after a USB interruption. The Builder reuses staged files that still match and repairs unfinished installs. The launcher verifies the game library digest, copies it into private storage as a read-only file and acknowledges the import. The runtime reads `content/`, `meta/`, `mlc01/`, `settings.ini`, and `vr.ini` from the external game root. The Builder backs up saves under `quest-backups/` in its output folder. To replace a differently signed development APK, enable the migration option in the installer's advanced settings. The Builder reads and validates the private save archive before uninstalling.
 
 ```bash
 # Terminal equivalent for an already merged EUR v288 dump
-splatpc-builder --install-quest --game /path/to/merged-eur-v288
+splatquest-builder --install-quest --game /path/to/merged-eur-v288
 ```
 
-CI distributes the APK and a runtime SDK zip. The Builder checks that its bundled host recompiler's fingerprint matches the SDK. With a trusted CI test distribution and Builder from the same commit, set `SPLATPC_QUEST_DIST_DIR` to the extracted artifact folder before starting the Builder. The test APK is signed with an ephemeral key. Use the same test artifact for repeat installs on a test device. The dedicated Phase 0 probe package can coexist with the game and test launcher.
+CI distributes the APK and a runtime SDK zip. The Builder checks that its bundled host recompiler's fingerprint matches the SDK. With a trusted CI test distribution and Builder from the same commit, set `SPLATQUEST_DIST_DIR` to the extracted artifact folder before starting the Builder. The test APK is signed with an ephemeral key. Use the same test artifact for repeat installs on a test device. The dedicated Phase 0 probe package can coexist with the game and test launcher.
 
 ### Runtime updates and rollback
 
 The launcher reads `update.json` in the background. The feed's Ed25519 signature covers the runtime, launcher APK and SDK digests, version, launcher minimum, ABI and accepted codegen IDs. The Builder and launcher both verify the signature before downloading an artifact. The next launch tries the downloaded runtime only if it matches the installed game. Two launches without a rendered OpenXR frame trigger rollback to the previous compatible runtime or the bundled runtime. The runtime and hub show when a new game build or launcher needs the Builder.
 
-Use the automatic update switch in the hub or the VR settings to control the check. The packaged launcher checks the latest stable release and uses its own tag's signed feed if GitHub returns 404. A compatible HTTPS feed can be selected with `quest_update_url` in `settings.ini`. The Builder can select another HTTPS release feed through `SPLATPC_QUEST_UPDATE_URL`.
+Use the automatic update switch in the hub or the VR settings to control the check. The packaged launcher checks the latest stable release and uses its own tag's signed feed if GitHub returns 404. A compatible HTTPS feed can be selected with `quest_update_url` in `settings.ini`. The Builder can select another HTTPS release feed through `SPLATQUEST_UPDATE_URL`.
 
 ### Project signing
 
@@ -115,7 +117,7 @@ GitHub Releases is the primary distribution channel. Publishing a release starts
 
 ### Development build
 
-Run `scripts/build-android-game-apk.sh /path/to/Gambit.rpx` with the local game RPX and JDK 17. The output is `build/quest/splatoon.apk`, with app ID `org.rebrewu.splatoon`.
+Run `scripts/build-android-game-apk.sh /path/to/Gambit.rpx` with the local game RPX and JDK 17. The output is `build/quest/splatoon.apk`, with app ID `com.cpstest.splatquest`.
 
 New Android settings start at 960×540 with a 60 FPS target and adaptive plaza timing. Existing `settings.ini` choices apply on restart. The render resolution can be raised to 720p in Settings. The 120 FPS option uses the existing interpolation path and requests a matching Android surface refresh rate when available.
 
@@ -126,8 +128,8 @@ The Vulkan presenter tracks the SDL drawable size independently of the swapchain
 To capture game FPS, p95 and p99 frame times, Vulkan presentation cadence and swapchain rebuilds, enable the tag before starting the game and sample during gameplay.
 
 ```bash
-adb shell setprop log.tag.SplatPCPerf DEBUG
-adb logcat -s SplatPCPerf:D
+adb shell setprop log.tag.SplatQuestPerf DEBUG
+adb logcat -s SplatQuestPerf:D
 ```
 
 The `submit` figures measure Vulkan presentations accepted by Android. The `game` figures measure guest frame timing. Check 60 FPS first in the plaza and an active level after shaders have warmed up, then repeat at 120 FPS with interpolation enabled. The frame budgets are 16.67 ms and 8.33 ms respectively.
@@ -137,8 +139,8 @@ The `submit` figures measure Vulkan presentations accepted by Android. The `game
 Restart the APK in benchmark mode, enter the plaza or an active level, and give the shaders time to warm up. Keep the same position, view, graphics preset and render resolution for every run. The two CSVs cover the same interval on Android's monotonic clock.
 
 ```bash
-adb shell am force-stop org.rebrewu.splatoon
-adb shell am start -n org.rebrewu.splatoon/.SplatoonActivity --ez quest_benchmark true
+adb shell am force-stop com.cpstest.splatquest
+adb shell am start -n com.cpstest.splatquest/.SplatoonActivity --ez quest_benchmark true
 # After shaders warm up
 python3 recompiler/tools/measure_quest_surface.py build/quest/surface.csv --seconds 60 \
   --guest-output build/quest/game.csv
@@ -169,7 +171,7 @@ These defaults target the Quest's Adreno GPU and its few large CPU cores. Each h
 
 `scripts/quest-bench.sh <name> ["RBREW_X=…"]` measures without wearing the headset: it keeps the headset awake, drives the title into the playable plaza with an input script, and summarises the guest frame CSV and the VrApi log (see [perf-log.md](perf-log.md)). `scripts/quest-ab.sh` measures these switches on the headset. For each configuration it restarts the app with the switches passed as the `rbrew_env` intent extra (read only by debuggable builds; online, network and identity settings are ignored there, so another app cannot redirect the account), waits for Enter once you stand at the measuring spot, samples the log for 60 seconds and prints FPS, p95, p99 and the per-frame counters.
 
-With `log.tag.SplatPCPerf` at `DEBUG`, every two seconds the log also prints per presented frame the barriers, the clears folded into load ops or recorded separately, the write-tracking faults, and the total of pages that fell back to comparison. Under a native debugger the write-tracking faults appear as `SIGSEGV`: tell the debugger to pass them (`handle SIGSEGV nostop noprint pass` in GDB, `process handle -s false -p true SIGSEGV` in LLDB) or set `RBREW_WRITE_TRACK=0`.
+With `log.tag.SplatQuestPerf` at `DEBUG`, every two seconds the log also prints per presented frame the barriers, the clears folded into load ops or recorded separately, the write-tracking faults, and the total of pages that fell back to comparison. Under a native debugger the write-tracking faults appear as `SIGSEGV`: tell the debugger to pass them (`handle SIGSEGV nostop noprint pass` in GDB, `process handle -s false -p true SIGSEGV` in LLDB) or set `RBREW_WRITE_TRACK=0`.
 
 The Android CI workflow cross-compiles the runtime and native tests for `arm64-v8a` with the pinned NDK. It also builds the runtime with logging compiled out, as in the APK. `build-android-game-apk.sh` regenerates the game's C++ whenever the recompiler binary, the manifests or the RPX change.
 

@@ -25,11 +25,11 @@ base game.
 ## Quick start on Quest
 
 The Quest Builder accepts the European base v16 and update 288. Select both directories in **Game files**,
-connect your headset and choose **Install**. Start SplatPC from **Apps → Unknown Sources** on the headset.
-[Installation guide](../README.md#installation)
+connect your headset and choose **Install**. Start SplatQuest from **Apps → Unknown Sources** on the headset.
+[Installation guide](INSTALL.md)
 
 For terminal use, a merged European v288 folder can be passed to
-`splatpc-builder --install-quest --game /path/to/merged-eur-v288`. The merged folder is a normal Wii U dump
+`splatquest-builder --install-quest --game /path/to/merged-eur-v288`. The merged folder is a normal Wii U dump
 structure. Keep it private because it contains game data.
 
 ## Reporting a problem

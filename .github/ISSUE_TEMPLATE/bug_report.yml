@@ -1,76 +1,88 @@
-name: Bug Report
-description: File a bug report to help us improve
+name: Bug report
+description: Something does not work in the Builder, the launcher or the game
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report this bug.
+        Thanks for taking the time to report this.
 
-        > **Important:** Do not include screenshots with a game background (Images from the game is theoretically under copyright).
+        > **Never attach game files, dumps, saves, `online_identity.ini`, generated code, or screenshots and videos that show the game's content.** Text logs are fine.
+
+        [Troubleshooting](https://github.com/cpstest-tech/SplatQuest/blob/main/docs/TROUBLESHOOTING.md) has answers to common problems and explains how to collect logs.
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it happen?
+      options:
+        - "SplatQuest Builder (installing on the computer)"
+        - "The launcher on the headset"
+        - "In the game"
+        - "Online play"
+        - "I don't know"
+    validations:
+      required: true
 
   - type: textarea
     id: description
     attributes:
-      label: Describe the bug
-      description: A clear and concise description of what the bug is.
-      placeholder: Tell us what went wrong...
+      label: What happened?
+      description: What you saw, including the exact error text.
     validations:
       required: true
 
   - type: textarea
     id: reproduction
     attributes:
-      label: To Reproduce
-      description: Steps to reproduce the behavior.
+      label: How to reproduce it
       placeholder: |
-        1. Go to '...'
-        2. Click on '....'
-        3. Scroll down to '....'
-        4. See error
+        1. ...
+        2. ...
+        3. ...
     validations:
       required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: SplatQuest version
+      description: Shown in the launcher, and in the name of the Builder release you downloaded.
+      placeholder: "v0.2.0"
+    validations:
+      required: true
+
+  - type: input
+    id: headset
+    attributes:
+      label: Headset and Horizon OS version
+      placeholder: "Quest 3S, Horizon OS v77"
+    validations:
+      required: true
+
+  - type: input
+    id: computer
+    attributes:
+      label: Computer
+      description: Only for Builder problems.
+      placeholder: "Windows 11 / Ubuntu 24.04 / macOS 15 (Apple Silicon)"
 
   - type: textarea
-    id: expected
+    id: logs
     attributes:
-      label: Expected behavior
-      description: A clear and concise description of what you expected to happen.
-    validations:
-      required: true
-
-  - type: textarea
-    id: platform
-    attributes:
-      label: Platform
-      description: Enter your operating system, GPU, and version details. Add your distro details on linux.
-      placeholder: "[Linux / Windows] ; [GPU] ; [Version] ; [Game version + Region]"
-    validations:
-      required: true
-
-  - type: dropdown
-    id: timing
-    attributes:
-      label: When ?
-      description: When does the issue occur?
-      options:
-        - "Compile Time (before I can open the game)"
-        - "Runtime (In the produced game)"
-        - "I don't know"
-    validations:
-      required: true
+      label: Logs
+      description: The Builder's log (Copy Logs) or the headset log (see Troubleshooting → Collecting logs).
+      render: text
 
   - type: checkboxes
     id: checklist
     attributes:
       label: Checklist
       options:
-        - label: "I’ve looked everywhere, and the bug hasn’t been reported or identified yet."
+        - label: "I searched the existing issues and this is not reported yet."
           required: true
-        - label: "I have provided as much detail as possible."
+        - label: "I use the European game, base v16 with update 288, dumped from my own console."
           required: true
-        - label: "This issue IS related to this repo (not a mod or something else)"
+        - label: "This is about SplatQuest itself, not a modified build or another project."
           required: true
-        - label: "I am working on / intend to work on a PR to fix this bug (note: after 1 week of inactivity / without a PR, we will assume that you do not intend to submit one)."
-          required: false
