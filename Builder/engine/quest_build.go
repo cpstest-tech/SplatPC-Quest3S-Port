@@ -287,7 +287,7 @@ func buildQuestGame(ctx context.Context, recompiler, manifest, generated, sdk, o
 	targetFlags := []string{"--target=aarch64-linux-android29", "-march=armv8.2-a+rcpc+dotprod", "-mtune=cortex-a78"}
 	compileFlags := append(append([]string{}, targetFlags...), "-std=c++20", "-O3", "-fPIC",
 		"-fno-exceptions", "-fno-rtti", "-fno-stack-protector", "-fvisibility=hidden", "-Wno-parentheses-equality",
-		"-DRBREW_DISABLE_LOGGING", "-DRBREW_HYPER_OPTIMIZE=1", "-DRBREW_GAME_REVISION=288",
+		"-DRBREW_DISABLE_LOGGING", "-DRBREW_HYPER_OPTIMIZE=1", "-DRBREW_GUEST_MEM_NONNULL=1", "-DRBREW_GAME_REVISION=288",
 		"-DRBREW_QUEST_ABI=\""+compat.ABI+"\"", "-DRBREW_QUEST_CODEGEN=\""+compat.Codegen+"\"",
 		"-I"+generated, "-I"+filepath.Join(sdk, "include"), "-I"+filepath.Join(sdk, "runtime"))
 	objects := make([]string, len(sources))
