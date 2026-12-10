@@ -11,6 +11,7 @@ fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$2
 export XDG_CONFIG_HOME=$work/config XDG_DATA_HOME=$work/data XDG_CACHE_HOME=$work/cache
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 export XDG_SESSION_TYPE=x11 LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 TMPDIR=$work
 unset WAYLAND_DISPLAY WAYLAND_SOCKET FYNE_PLATFORM
 
@@ -29,7 +30,7 @@ stop_builder() {
     sleep 0.5
 }
 trap stop_builder EXIT
-if ! timeout 45s xdotool search --sync --onlyvisible --name '^SplatQuest - Quest Installer$' > /dev/null; then
+if ! timeout 45s xdotool search --sync --onlyvisible --name '^SplatQuest - Quest Installer( - .+)?$' > /dev/null; then
     cat "$work/builder.log" >&2
     exit 1
 fi
