@@ -16,14 +16,17 @@ public final class SplatoonActivity extends SDLActivity {
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             // Flat presentation.
         }
-        // A/B switches for measurements (scripts/quest-ab.sh):
+        // A/B switches for measurements (scripts/quest-ab.sh), debuggable builds only:
         // --es rbrew_env "RBREW_WRITE_TRACK=0;RBREW_DEFERRED_CLEARS=0"
         String env = getIntent().getStringExtra("rbrew_env");
-        if (env != null) {
+        boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (env != null && debuggable) {
             for (String entry : env.split(";")) {
                 int eq = entry.indexOf('=');
-                if (eq > 0 && entry.startsWith("RBREW_")) {
-                    nativeSetenv(entry.substring(0, eq).trim(), entry.substring(eq + 1).trim());
+                if (eq <= 0) continue;
+                String key = entry.substring(0, eq).trim();
+                if (key.startsWith("RBREW_") && !networkSetting(key)) {
+                    nativeSetenv(key, entry.substring(eq + 1).trim());
                 }
             }
         }
@@ -35,6 +38,16 @@ public final class SplatoonActivity extends SDLActivity {
             }
         }
         return super.getArguments();
+    }
+
+    // The activity is exported: another app must not point the online client (account, tokens) elsewhere.
+    private static boolean networkSetting(String key) {
+        for (String prefix : new String[] {"RBREW_ONLINE_", "RBREW_DNS_", "RBREW_SOCIAL_", "RBREW_NET_",
+                     "RBREW_PEERS", "RBREW_INTEGRITY_", "RBREW_PSEUDO", "RBREW_PLAYER_NAME", "RBREW_FRIENDS_",
+                     "RBREW_BOSS_", "RBREW_AC_"}) {
+            if (key.startsWith(prefix)) return true;
+        }
+        return false;
     }
 
     @Override
