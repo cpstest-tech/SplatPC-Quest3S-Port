@@ -9,11 +9,14 @@ import (
 	"fyne.io/fyne/v2/app"
 
 	"splatquest-builder/embedded"
+	"splatquest-builder/engine"
 	"splatquest-builder/prereq"
 	"splatquest-builder/ui"
 )
 
 //go:generate python3 ../scripts/bundle_builder_assets.py
+
+var buildID string
 
 func main() {
 	checkOnly := flag.Bool("check", false, "Check system prerequisites and exit")
@@ -81,7 +84,14 @@ func main() {
 	a.Settings().SetTheme(&ui.SplatTheme{})
 	a.SetIcon(ui.AppIcon)
 
-	w := a.NewWindow("SplatQuest - Quest Installer")
+	title := "SplatQuest - Quest Installer"
+	if buildID == "" {
+		buildID = engine.ReleaseTag
+	}
+	if buildID != "" {
+		title += " - " + buildID
+	}
+	w := a.NewWindow(title)
 	w.SetIcon(ui.AppIcon)
 	w.Resize(fyne.NewSize(960, 680))
 	w.CenterOnScreen()

@@ -2,14 +2,18 @@ package engine
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"splatquest-builder/settings"
 )
 
 func TestQuestContentTransferRepairsAndResumes(t *testing.T) {
@@ -291,5 +295,98 @@ func TestPruneQuestBackupsKeepsTheNewest(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(base, "my backup")); err != nil {
 		t.Errorf("a folder the Builder did not make was deleted: %v", err)
+	}
+}
+
+// fakeQuestADB is an adb stand-in that keeps the headset's files under root and logs every command.
+func fakeQuestADB(t *testing.T, root, calls string) string {
+	t.Helper()
+	adb := filepath.Join(t.TempDir(), "adb")
+	t.Setenv("TEST_QUEST_ROOT", root)
+	t.Setenv("TEST_QUEST_REMOTE", questRoot)
+	t.Setenv("TEST_CALLS", calls)
+	script := `#!/bin/bash
+set -eu
+shift 2
+local_path() { printf '%s' "${1//"$TEST_QUEST_REMOTE"/$TEST_QUEST_ROOT}"; }
+case "$1" in
+  shell)
+    command=$2
+    echo "shell $command" >> "$TEST_CALLS"
+    case "$command" in
+      "dumpsys package "*) echo "Packages:" ;;
+      "am start "*) mkdir -p "$TEST_QUEST_ROOT" ;;
+      "am force-stop "*|"settings "*|"svc "*|"input "*|"am broadcast "*) ;;
+      "df -k /sdcard") printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/t 30000000 0 30000000 0%% /sdcard\n' ;;
+      *) bash -c "$(local_path "$command")" ;;
+    esac ;;
+  install) echo "install $*" >> "$TEST_CALLS" ;;
+  push) shift; echo "push ${!#}" >> "$TEST_CALLS" ;;
+  pull) echo "pull $2" >> "$TEST_CALLS" ;;
+esac
+`
+	if err := os.WriteFile(adb, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return adb
+}
+
+func TestInstallQuestWaitsForTheOpenAppBeforeCopying(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake ADB uses Linux filesystem tools")
+	}
+	root, output := filepath.Join(t.TempDir(), "quest"), t.TempDir()
+	hash := strings.Repeat("a", 64)
+	game := fmt.Sprintf(`{"abi":%q,"codegen_id":%q,"region":"EUR","revision":288,"sha256":%q}`, hash, hash, hash)
+	if err := os.WriteFile(filepath.Join(output, "game.json"), []byte(game), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(output, "content"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(output, "content", "file.bin"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	apk := filepath.Join(t.TempDir(), "launcher.apk")
+	file, err := os.Create(apk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := zip.NewWriter(file)
+	entry, err := archive.Create("assets/launcher.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte(`{"version_code":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(archive.Close(), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(t.TempDir(), "calls.txt")
+	device := QuestDevice{ADB: fakeQuestADB(t, root, calls), Serial: "test", Model: "Quest 3S"}
+	stop := errors.New("player cancelled")
+	asked := 0
+	appOpen := func(ctx context.Context, model string) error {
+		asked++
+		log, _ := os.ReadFile(calls)
+		if !strings.Contains(string(log), "am start -n "+questPackage+"/.HubActivity") {
+			t.Errorf("asked before the launcher was started:\n%s", log)
+		}
+		if strings.Contains(string(log), "push ") {
+			t.Errorf("files were copied before the player confirmed:\n%s", log)
+		}
+		if model != "Quest 3S" {
+			t.Errorf("model %q", model)
+		}
+		return stop
+	}
+	cfg := settings.Configuration{OutputDir: output}
+	err = installQuest(context.Background(), device, apk, cfg, func(string, string, *WorkProgress) {}, appOpen, t.Logf)
+	if !errors.Is(err, stop) || asked != 1 {
+		t.Fatalf("err %v after %d questions", err, asked)
+	}
+	if log, _ := os.ReadFile(calls); strings.Contains(string(log), "push ") {
+		t.Fatalf("a cancelled install copied files:\n%s", log)
 	}
 }

@@ -168,7 +168,7 @@
   "It tries each download several times and continues an interrupted one where it stopped, also after a restart.\n\n": "Riprova ogni download più volte e riprende quelli interrotti da dove si erano fermati, anche dopo un riavvio.\n\n",
   "If it still fails, check your internet connection, firewall or proxy and press **Install** again.": "Se continua a non riuscire, controlla la connessione internet, il firewall o il proxy e premi di nuovo **Installa**.",
   "The installation stopped halfway": "L’installazione si è fermata a metà",
-  "Reconnect the headset, keep it awake and press **Install** again. ": "Ricollega il visore, tienilo acceso e premi di nuovo **Installa**. ",
+  "The headset probably went to sleep because nobody was wearing it. Reconnect it and press **Install** again; when the Builder asks, put the headset on with SplatQuest open and keep it on until the copy ends. ": "Probabilmente il visore è andato in standby perché nessuno lo indossava. Ricollegalo e premi di nuovo **Installa**; quando il Builder te lo chiede, indossa il visore con SplatQuest aperta e tienilo addosso finché la copia non finisce. ",
   "Files that already arrived are checked and kept, damaged ones are sent again. Your saves are backed up before anything changes.": "I file già arrivati vengono controllati e tenuti, quelli danneggiati vengono inviati di nuovo. I salvataggi vengono copiati prima di qualsiasi modifica.",
   "Not enough space": "Spazio insufficiente",
   "The computer needs about 35 GB free during the installation. Afterwards, **Free Disk Space (Build Cleanup)** on the last page deletes the tools and build files. ": "Durante l’installazione il computer ha bisogno di circa 35 GB liberi. Alla fine, **Libera spazio su disco** nell’ultima pagina elimina gli strumenti e i file di compilazione. ",
@@ -187,5 +187,8 @@
   "⚠️ Online play needs update 288. Add it on the Game files page.": "⚠️ Il gioco online richiede l’aggiornamento 288. Aggiungilo nella pagina File del gioco.",
   "Online play needs update 288.\n\nGo back to the Game files page and add the European update 288.": "Il gioco online richiede l’aggiornamento 288.\n\nTorna alla pagina File del gioco e aggiungi l’aggiornamento europeo 288.",
   "Your online account is created on the headset the first time you play online, and stays there. The friends list is in the headset menu.": "L’account online viene creato sul visore la prima volta che giochi online e resta lì. L’elenco amici è nel menu del visore.",
-  "Online nicknames must have 2–10 characters: A–Z, 0–9, spaces, _, - or .": "Il nome online deve avere da 2 a 10 caratteri: A–Z, 0–9, spazi, _, - o ."
+  "Online nicknames must have 2–10 characters: A–Z, 0–9, spaces, _, - or .": "Il nome online deve avere da 2 a 10 caratteri: A–Z, 0–9, spazi, _, - o .",
+  "quest_open_title": "Apri SplatQuest sul Quest",
+  "quest_open_help": "Il launcher è installato su %s. Indossa il visore e apri SplatQuest da App → Origini sconosciute (potrebbe essere già aperta). Tieni il visore addosso con l’app aperta mentre i file del gioco vengono copiati: un visore che nessuno indossa va in standby e interrompe la copia. Poi scegli Continua.",
+  "installed_shaders": "⚠️ La prima volta che giochi, il gioco compila i suoi shader: il tutorial iniziale e ogni zona nuova possono scattare o fermarsi per un attimo. Gli shader vengono salvati sul visore, quindi le volte successive il gioco è molto più fluido."
 }

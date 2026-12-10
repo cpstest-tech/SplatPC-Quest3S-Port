@@ -286,6 +286,7 @@ func (w *Wizard) StartBuild() {
 			OnLog: func(line string) {
 				w.buildingView.AppendLog(line)
 			},
+			OnQuestAppOpen: w.askQuestAppOpen,
 			OnDone: func(success bool, err error, elapsed time.Duration) {
 				fyne.Do(func() {
 					w.building = false
@@ -306,6 +307,32 @@ func (w *Wizard) StartBuild() {
 			},
 		})
 	}()
+}
+
+// askQuestAppOpen asks the player to put on the headset with SplatQuest open before the game files are copied,
+// since a headset nobody wears goes to sleep and drops the USB copy. It returns once they choose Continue,
+// or with an error if they cancel or the build stops.
+func (w *Wizard) askQuestAppOpen(ctx context.Context, model string) error {
+	answer := make(chan bool, 1)
+	fyne.Do(func() {
+		message := wrappedLabel(fmt.Sprintf(w.tr("quest_open_help"), model))
+		d := dialog.NewCustomConfirm(w.tr("quest_open_title"), w.tr("continue"), w.tr("Cancel"), message,
+			func(ok bool) { answer <- ok }, w.window)
+		d.Resize(fyne.NewSize(520, 0))
+		d.Show()
+	})
+	select {
+	case ok := <-answer:
+		if !ok {
+			if w.cancelFunc != nil {
+				w.cancelFunc()
+			}
+			return context.Canceled
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (w *Wizard) showBuildFailed(err error) {

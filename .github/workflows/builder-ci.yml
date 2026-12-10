@@ -191,7 +191,7 @@ jobs:
 
   build-and-test-macos:
     name: Build & Test macOS Builder
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

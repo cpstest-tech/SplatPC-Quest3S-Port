@@ -29,7 +29,7 @@ func troubleshootingTopics(logPath string, tr func(string) string) []troubleshoo
 		{tr("A download failed or is very slow"), tr("The Builder downloads the Android tools (about 1 GB, once) and the signed SplatQuest launcher. ") +
 			tr("It tries each download several times and continues an interrupted one where it stopped, also after a restart.\n\n") +
 			tr("If it still fails, check your internet connection, firewall or proxy and press **Install** again.")},
-		{tr("The installation stopped halfway"), tr("Reconnect the headset, keep it awake and press **Install** again. ") +
+		{tr("The installation stopped halfway"), tr("The headset probably went to sleep because nobody was wearing it. Reconnect it and press **Install** again; when the Builder asks, put the headset on with SplatQuest open and keep it on until the copy ends. ") +
 			tr("Files that already arrived are checked and kept, damaged ones are sent again. Your saves are backed up before anything changes.")},
 		{tr("Not enough space"), tr("The computer needs about 35 GB free during the installation. Afterwards, **Free Disk Space (Build Cleanup)** on the last page deletes the tools and build files. ") +
 			tr("The headset needs about 3 GB free. Free some space (Quest: **Settings > Storage**) and try again.")},

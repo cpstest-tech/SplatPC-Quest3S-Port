@@ -41,7 +41,7 @@ If it still fails, check your internet connection, firewall or proxy (the Builde
 
 ## The installation stopped halfway
 
-Reconnect the headset, keep it awake and choose **Install** again. Files that already arrived are checked and kept, and damaged ones are sent again. Your saves were backed up before anything changed. Until the installation finishes, the launcher refuses to start the half-installed game and asks you to finish it.
+Usually the headset went to sleep because nobody was wearing it. Reconnect it, choose **Install** again, and when the Builder asks, put the headset on with SplatQuest open and keep it on until the copy ends. Files that already arrived are checked and kept, and damaged ones are sent again. Your saves were backed up before anything changed. Until the installation finishes, the launcher refuses to start the half-installed game and asks you to finish it.
 
 ## Not enough space
 

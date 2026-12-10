@@ -94,6 +94,45 @@ func TestQuestBundleRejectsUnsafePaths(t *testing.T) {
 	}
 }
 
+func TestQuestBundleDirectoryRenameDenied(t *testing.T) {
+	for _, failLater := range []bool{false, true} {
+		t.Run(map[bool]string{false: "copy fallback", true: "rollback"}[failLater], func(t *testing.T) {
+			staging, destination := t.TempDir(), t.TempDir()
+			for _, name := range []string{"content/new.pack", "meta/meta.xml", questBundleLibrary, questBundleDescriptor} {
+				writeBundleFixture(t, staging, name, "new")
+			}
+			writeBundleFixture(t, destination, "content/old.pack", "old")
+			writeBundleFixture(t, destination, "save/save.dat", "save")
+			denied := 0
+			err := replaceQuestBundleFilesWithRename(staging, destination, func(src, dst string) error {
+				if filepath.Dir(src) == staging {
+					if info, err := os.Stat(src); err == nil && info.IsDir() {
+						denied++
+						return &os.PathError{Op: "rename", Path: src, Err: os.ErrPermission}
+					}
+					if failLater && filepath.Base(src) == questBundleLibrary {
+						return os.ErrPermission
+					}
+				}
+				return os.Rename(src, dst)
+			})
+			if (err != nil) != failLater || denied != 0 {
+				t.Fatalf("error=%v, denied directory renames=%d", err, denied)
+			}
+			wantFile := "content/new.pack"
+			if failLater {
+				wantFile = "content/old.pack"
+			}
+			if _, err := os.Stat(filepath.Join(destination, wantFile)); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(filepath.Join(destination, "save/save.dat")); err != nil || string(data) != "save" {
+				t.Fatalf("save changed: %q, %v", data, err)
+			}
+		})
+	}
+}
+
 func TestValidQuestInstallReceipt(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	game := `{"sha256":"` + digest + `"}`

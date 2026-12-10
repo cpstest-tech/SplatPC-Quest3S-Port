@@ -1,10 +1,41 @@
 package engine
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
+
+	"splatquest-builder/settings"
 )
+
+func TestQuestInstallPreflightSelectsSource(t *testing.T) {
+	for _, tc := range []struct{ name, bundle, want string }{
+		{"dump", "", "missing game files or Gambit.rpx"},
+		{"compiled ZIP", "SplatQuest.zip", "cannot create the build folder"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			// Stop at the first disk check, before accessing the network or a headset.
+			if err := os.WriteFile(filepath.Join(root, "build"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := settings.DefaultConfiguration(root)
+			cfg.InstallQuest = true
+			cfg.QuestBundlePath = tc.bundle
+			var got error
+			RunBuild(context.Background(), root, cfg, nil, BuildCallbacks{
+				OnDone: func(_ bool, err error, _ time.Duration) { got = err },
+			})
+			if got == nil || !strings.Contains(got.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestCheckQuestManifestAcceptsOnlyEurope288(t *testing.T) {
 	if err := CheckQuestManifest(filepath.Join("Manifest", "Gambit_v288.manifest")); err != nil {

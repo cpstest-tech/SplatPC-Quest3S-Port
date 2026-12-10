@@ -49,5 +49,8 @@
   "exporting_quest_zip": "Creating ZIP…",
   "export_quest_private": "This ZIP contains your game files and recompiled game code. Keep it as a private backup.",
   "export_quest_done": "ZIP saved to %s",
-  "open_installed": "Manage the installed Quest"
+  "open_installed": "Manage the installed Quest",
+  "quest_open_title": "Open SplatQuest on your Quest",
+  "quest_open_help": "The launcher is installed on %s. Put on the headset and open SplatQuest from Apps → Unknown Sources (it may already be open). Keep the headset on with the app open while the game files are copied: a headset nobody wears goes to sleep and stops the copy. Then choose Continue.",
+  "installed_shaders": "⚠️ The first time you play, the game compiles its shaders: the opening tutorial and each new area can stutter or pause for a moment. The shaders are saved on the headset, so the next times are much smoother."
 }

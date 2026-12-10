@@ -10,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"time"
 
 	"splatquest-builder/roms"
 )
@@ -266,7 +268,43 @@ func extractQuestBundleFile(ctx context.Context, file *zip.File, staging string)
 	return errors.Join(copyErr, output.Close())
 }
 
-func replaceQuestBundleFiles(staging, destination string) (err error) {
+func renameQuestBundleItem(source, destination string) error {
+	err := os.Rename(source, destination)
+	if runtime.GOOS == "windows" {
+		for attempt := 0; err != nil && !os.IsNotExist(err) && attempt < 10; attempt++ {
+			time.Sleep(100 * time.Millisecond)
+			err = os.Rename(source, destination)
+		}
+	}
+	return err
+}
+
+func promoteQuestBundleItem(source, destination string, rename func(string, string) error) error {
+	info, err := os.Stat(source)
+	if err != nil {
+		return fmt.Errorf("reading extracted Quest item %s: %w", source, err)
+	}
+	if !info.IsDir() {
+		if err := rename(source, destination); err != nil {
+			return fmt.Errorf("installing Quest file %s: %w", destination, err)
+		}
+		return nil
+	}
+	// Copy directories directly: Windows may deny moving freshly extracted trees.
+	if mkdirErr := os.Mkdir(destination, 0755); mkdirErr != nil {
+		return fmt.Errorf("creating Quest directory %s: %w", destination, mkdirErr)
+	}
+	if copyErr := copyDirectoryTreeContext(context.Background(), source, destination); copyErr != nil {
+		return fmt.Errorf("copying Quest directory %s: %w", destination, errors.Join(copyErr, os.RemoveAll(destination)))
+	}
+	return nil
+}
+
+func replaceQuestBundleFiles(staging, destination string) error {
+	return replaceQuestBundleFilesWithRename(staging, destination, renameQuestBundleItem)
+}
+
+func replaceQuestBundleFilesWithRename(staging, destination string, rename func(string, string) error) (err error) {
 	previous, err := os.MkdirTemp(destination, ".quest-previous-*")
 	if err != nil {
 		return err
@@ -276,10 +314,10 @@ func replaceQuestBundleFiles(staging, destination string) (err error) {
 		var rollback error
 		if err != nil {
 			for _, name := range moved {
-				rollback = errors.Join(rollback, os.Rename(filepath.Join(destination, name), filepath.Join(staging, name)))
+				rollback = errors.Join(rollback, os.RemoveAll(filepath.Join(destination, name)))
 			}
 			for _, name := range saved {
-				rollback = errors.Join(rollback, os.Rename(filepath.Join(previous, name), filepath.Join(destination, name)))
+				rollback = errors.Join(rollback, rename(filepath.Join(previous, name), filepath.Join(destination, name)))
 			}
 		}
 		if rollback == nil {
@@ -291,14 +329,14 @@ func replaceQuestBundleFiles(staging, destination string) (err error) {
 	for _, name := range questBundleItems {
 		target := filepath.Join(destination, name)
 		if _, err := os.Lstat(target); err == nil {
-			if err := os.Rename(target, filepath.Join(previous, name)); err != nil {
+			if err := rename(target, filepath.Join(previous, name)); err != nil {
 				return err
 			}
 			saved = append(saved, name)
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		if err := os.Rename(filepath.Join(staging, name), target); err != nil {
+		if err := promoteQuestBundleItem(filepath.Join(staging, name), target, rename); err != nil {
 			return err
 		}
 		moved = append(moved, name)

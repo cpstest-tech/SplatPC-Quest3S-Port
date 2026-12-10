@@ -70,6 +70,9 @@ type BuildCallbacks struct {
 	OnProgress func(step StepInfo)
 	OnLog      func(line string)
 	OnDone     func(success bool, err error, elapsed time.Duration)
+	// OnQuestAppOpen asks the player to put on the headset with SplatQuest open before the game files are
+	// copied, and returns once they confirm. Nil continues at once.
+	OnQuestAppOpen func(ctx context.Context, model string) error
 }
 
 // QuestManifest is the only manifest the Quest supports: Europe, update 288.
@@ -185,7 +188,7 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 			overlayDirs = append(overlayDirs, layer.Path)
 		}
 		log("=== Checking everything before starting ===")
-		if len(overlays) == 0 {
+		if cfg.QuestBundlePath == "" && len(overlays) == 0 {
 			if err := roms.CheckQuestMergedDump(roms.ValidateDump(cfg.BaseDumpPath)); err != nil {
 				failDone(fmt.Errorf("invalid Quest game files: %w", err))
 				return
@@ -221,7 +224,7 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 			failDone(err)
 			return
 		}
-		if err := installPreparedQuest(ctx, preflight.device, dist, cfg, phase(4, 0.90), log); err != nil {
+		if err := installPreparedQuest(ctx, preflight.device, dist, cfg, phase(4, 0.90), cb.OnQuestAppOpen, log); err != nil {
 			failDone(err)
 			return
 		}
@@ -367,7 +370,7 @@ func RunBuild(ctx context.Context, repoRoot string, cfg settings.Configuration, 
 			failDone(fmt.Errorf("building the Quest game library: %w", err))
 			return
 		}
-		if err := installPreparedQuest(ctx, device, dist, cfg, phase(8, 0.90), log); err != nil {
+		if err := installPreparedQuest(ctx, device, dist, cfg, phase(8, 0.90), cb.OnQuestAppOpen, log); err != nil {
 			failDone(err)
 			return
 		}
@@ -387,12 +390,13 @@ func prepareQuestDistribution(ctx context.Context, downloadsDir, repoRoot string
 	return dist, nil
 }
 
-func installPreparedQuest(ctx context.Context, device QuestDevice, dist questDistribution, cfg settings.Configuration, progress phaseProgress, log logFunc) error {
+func installPreparedQuest(ctx context.Context, device QuestDevice, dist questDistribution, cfg settings.Configuration,
+	progress phaseProgress, appOpen questAppOpen, log logFunc) error {
 	progress("Keeping the Quest awake", device.Model, nil)
 	releaseAwake := keepQuestAwake(ctx, device, log)
 	defer releaseAwake()
 	progress("Installing on Meta Quest", device.Model, nil)
-	return installQuest(ctx, device, dist.apk, cfg, progress, log)
+	return installQuest(ctx, device, dist.apk, cfg, progress, appOpen, log)
 }
 
 // RunRecompilerBuild builds the libraries RebrewU needs and RebrewU itself,

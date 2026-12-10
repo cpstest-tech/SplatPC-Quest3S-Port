@@ -35,18 +35,20 @@ func preflightQuest(ctx context.Context, cfg settings.Configuration, overlayDirs
 	needCompiler bool, progress func(title, description string), log logFunc) (questPreflightResult, error) {
 	var result questPreflightResult
 
-	progress("Checking your computer", "Looking for free disk space")
 	if err := os.MkdirAll(buildDir, 0o755); err != nil {
 		return result, fmt.Errorf("cannot create the build folder %s: %w", buildDir, err)
-	}
-	if err := checkFreeSpace(buildDir, questPCSpace, "the build files"); err != nil {
-		return result, err
 	}
 	if err := os.MkdirAll(cfg.OutputDir, 0o755); err != nil {
 		return result, fmt.Errorf("cannot create the output folder %s: %w", cfg.OutputDir, err)
 	}
-	if err := checkFreeSpace(cfg.OutputDir, 8*gib, "the game files"); err != nil {
-		return result, err
+	if needCompiler {
+		progress("Checking your computer", "Looking for free disk space")
+		if err := checkFreeSpace(buildDir, questPCSpace, "the build files"); err != nil {
+			return result, err
+		}
+		if err := checkFreeSpace(cfg.OutputDir, 8*gib, "the game files"); err != nil {
+			return result, err
+		}
 	}
 
 	progress("Checking the Quest runtime", "Getting the signed launcher and runtime")

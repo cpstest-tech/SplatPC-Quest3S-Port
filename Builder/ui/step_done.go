@@ -183,7 +183,7 @@ func (v *StepDoneView) SetSuccess(elapsed time.Duration) {
 	if cfg.EnableOnline && strings.TrimSpace(cfg.OnlineServer) != "" {
 		onlineStatus = v.wizard.tr("Enabled (") + strings.TrimSpace(cfg.OnlineServer) + ")"
 	}
-	v.show(v.wizard.tr("installed"), v.wizard.tr("installed_help"), [][2]string{
+	v.show(v.wizard.tr("installed"), v.wizard.tr("installed_help")+"\n\n"+v.wizard.tr("installed_shaders"), [][2]string{
 		{v.wizard.tr("Quest files"), cfg.OutputDir},
 		{v.wizard.tr("Player name"), cfg.PlayerName},
 		{v.wizard.tr("Online"), onlineStatus},

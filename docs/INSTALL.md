@@ -67,9 +67,11 @@ The Builder tells you in its top bar when a newer version is available.
    - downloads the Android tools and the signed launcher (first time only);
    - recompiles your game and builds the game library for the Quest;
    - backs up the saves already on the headset;
-   - installs the launcher and copies the game files, then lets the launcher import them.
+   - installs the launcher and opens it on the headset;
+   - asks you to **put on the headset with SplatQuest open**, then choose **Continue**. A headset nobody wears goes to sleep and stops the copy, so keep it on until the copy ends;
+   - copies the game files and lets the launcher import them.
 
-   Leave the headset connected. The Builder keeps it awake. If Horizon shows a lock screen or a system prompt, put the headset on and dismiss it.
+   If Horizon shows a lock screen or a system prompt, dismiss it in the headset.
 
 If the installation stops, for example because the cable came out, reconnect and choose **Install** again. Files that already arrived are checked and kept, and damaged ones are sent again.
 
@@ -78,6 +80,8 @@ If the installation stops, for example because the cable came out, reconnect and
 ## 5. Play
 
 In the headset, open **Apps**, choose **Unknown Sources** in the filter at the top right and start **SplatQuest**. The launcher shows its status and a **Play** button.
+
+> **The first session stutters.** The first time you play, the game compiles its shaders: the opening tutorial and every new area can stutter or pause for a moment. The shaders are saved on the headset, so later sessions are much smoother.
 
 [Controls and settings](PLAYING.md) explains the first-person controls, theater mode and the menu in the headset.
 

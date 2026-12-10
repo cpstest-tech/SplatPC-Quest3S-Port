@@ -167,8 +167,12 @@ func keepQuestAwake(ctx context.Context, device QuestDevice, log logFunc) func()
 	}
 }
 
+// questAppOpen waits until the player has the headset on with SplatQuest open: the headset sleeps when nobody
+// wears it, and a sleeping headset drops the USB copy. Nil does not wait (command line).
+type questAppOpen func(ctx context.Context, model string) error
+
 func installQuest(ctx context.Context, device QuestDevice, apk string, cfg settings.Configuration,
-	progress phaseProgress, log logFunc) error {
+	progress phaseProgress, appOpen questAppOpen, log logFunc) error {
 	version, err := questAPKVersion(apk)
 	if err != nil {
 		return fmt.Errorf("reading the Quest launcher: %w", err)
@@ -203,15 +207,19 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 		}
 		updateAPK = false
 	}
-	if device.shell(ctx, "test -d "+questRoot) != nil {
-		progress("Opening SplatQuest on the Quest", "Waiting for the launcher to prepare storage", nil)
-		if err := device.shell(ctx, "am start -n "+questPackage+"/.HubActivity"); err != nil {
-			return err
-		}
-		if err := waitQuestStorage(ctx, device); err != nil {
-			return err
-		}
-		if err := device.shell(ctx, "am force-stop "+questPackage); err != nil {
+	// The launcher prepares its storage folder, and while it is open in a worn headset the headset stays
+	// awake for the copy. The app is stopped again before the copied files are moved into place.
+	progress("Opening SplatQuest on the Quest", "Waiting for the launcher to prepare storage", nil)
+	if err := device.shell(ctx, "am start -n "+questPackage+"/.HubActivity"); err != nil {
+		return err
+	}
+	if err := waitQuestStorage(ctx, device); err != nil {
+		return err
+	}
+	if appOpen != nil {
+		progress("Put on your Quest", "Open SplatQuest in the headset, then choose Continue", nil)
+		log("Waiting for the player to open SplatQuest in the headset")
+		if err := appOpen(ctx, device.Model); err != nil {
 			return err
 		}
 	}

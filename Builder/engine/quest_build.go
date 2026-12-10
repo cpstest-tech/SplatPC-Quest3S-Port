@@ -88,9 +88,14 @@ func resolveQuestDistribution(ctx context.Context, cache, repoRoot string, log l
 	}
 	feed := os.Getenv("SPLATQUEST_UPDATE_URL")
 	if feed == "" {
-		feed = questRepository + "/releases/latest/download/update.json"
 		if ReleaseTag != "" {
 			feed = questRepository + "/releases/download/" + url.PathEscape(ReleaseTag) + "/update.json"
+		} else {
+			var err error
+			feed, err = discoverQuestFeed(ctx, "https://api.github.com/repos/cpstest-tech/SplatQuest/releases")
+			if err != nil {
+				return questDistribution{}, err
+			}
 		}
 	}
 	release, err := fetchQuestRelease(ctx, feed)
@@ -115,6 +120,44 @@ func resolveQuestDistribution(ctx context.Context, cache, repoRoot string, log l
 	}
 	dir, err := unpackQuestSDK(archive, cache, release.SDK.SHA256)
 	return questDistribution{apk: apk, sdk: dir}, err
+}
+
+// GitHub's /latest endpoint excludes prereleases used for Builder updates.
+func discoverQuestFeed(ctx context.Context, endpoint string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	response, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("getting Quest releases: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("getting Quest releases: server answered %s", response.Status)
+	}
+	var releases []struct {
+		Draft  bool `json:"draft"`
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&releases); err != nil {
+		return "", fmt.Errorf("reading Quest releases: %w", err)
+	}
+	for _, release := range releases {
+		if release.Draft {
+			continue
+		}
+		for _, asset := range release.Assets {
+			if asset.Name == "update.json" && httpsURL(asset.URL) {
+				return asset.URL, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no Quest release contains update.json")
 }
 
 // fetchQuestRelease downloads the release descriptor. Each failure says what the person can do about it.

@@ -2,11 +2,28 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestDiscoverQuestFeedIncludesPrereleases(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[
+			{"draft":true,"assets":[{"name":"update.json","browser_download_url":"https://example.org/draft"}]},
+			{"prerelease":true,"assets":[{"name":"builder.zip","browser_download_url":"https://example.org/builder"}]},
+			{"prerelease":true,"assets":[{"name":"update.json","browser_download_url":"https://example.org/prerelease/update.json"}]},
+			{"prerelease":false,"assets":[{"name":"update.json","browser_download_url":"https://example.org/stable/update.json"}]}
+		]`)
+	}))
+	defer server.Close()
+	feed, err := discoverQuestFeed(context.Background(), server.URL)
+	if err != nil || feed != "https://example.org/prerelease/update.json" {
+		t.Fatalf("got %q, %v", feed, err)
+	}
+}
 
 func TestFetchQuestReleaseErrorsSayWhatToDo(t *testing.T) {
 	cases := []struct {
