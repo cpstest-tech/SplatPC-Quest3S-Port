@@ -1,0 +1,80 @@
+@font-face {
+  font-family: Lilita;
+  src: url("assets/lilita_one.woff2") format("woff2");
+  font-display: swap;
+}
+:root {
+  --ink: #201a24;
+  --paper: #fff7e2;
+  --orange: #ff8529;
+  --purple: #7035d3;
+  color: var(--ink);
+  background: var(--paper);
+  font: 100%/1.55 system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body, h1, h2, h3, p { margin: 0; }
+a { color: inherit; text-underline-offset: .22em; }
+a:focus-visible { outline: 4px solid #148fc8; outline-offset: 5px; }
+.wrap { width: min(1200px, 90%); margin-inline: auto; }
+h1, h2, h3, .brand, .platform, .button, .repo, footer strong {
+  font-family: Lilita, system-ui, sans-serif;
+  font-weight: 400;
+  line-height: 1;
+}
+.skip { position: absolute; left: 1rem; top: -8rem; background: white; padding: 1rem; z-index: 3; }
+.skip:focus { top: 1rem; }
+header, footer { background: var(--ink); color: var(--paper); }
+.bar, nav, .actions, footer .wrap { display: flex; align-items: center; }
+.bar { justify-content: space-between; gap: 1rem; padding-block: 1rem; }
+.brand { font-size: 2rem; text-decoration: none; transform: rotate(-3deg); }
+.brand span { color: var(--orange); }
+nav, .actions { gap: clamp(.85rem, 3vw, 2rem); }
+nav a { font-weight: 700; text-decoration: none; }
+nav a:hover, footer a:hover { text-decoration: underline; }
+.repo { border: 2px solid; border-radius: .6rem; padding: .5rem .85rem; }
+.hero {
+  overflow: hidden;
+  background-image: radial-gradient(#cbb98e 1px, transparent 1px);
+  background-size: 12px 12px;
+}
+.poster { position: relative; display: grid; align-items: center; grid-template-columns: 46% 54%; padding-block: clamp(3rem, 6vw, 6rem); }
+.intro { position: relative; z-index: 1; }
+.platform { display: inline-block; background: var(--ink); color: var(--paper); padding: .45rem .8rem; transform: rotate(-3deg); text-transform: uppercase; letter-spacing: .08em; }
+h1 { margin: 1.15rem 0 1.4rem; font-size: clamp(5rem, 8.7vw, 8.4rem); line-height: .87; letter-spacing: -.045em; transform: rotate(-2deg); transform-origin: left center; }
+h1 em { font-style: normal; color: var(--purple); text-shadow: 3px 4px var(--ink); }
+.lede { max-width: 29rem; font-size: 1.18rem; font-weight: 550; }
+.actions { margin-top: 1.6rem; flex-wrap: wrap; }
+.button { display: inline-block; text-decoration: none; font-size: 1.22rem; background: var(--orange); border: 3px solid var(--ink); box-shadow: 4px 5px var(--ink); border-radius: .8rem; padding: .85rem 1.15rem; }
+.button:hover { background: #ffab58; transform: translateY(-2px); }
+.guide, article a, footer a { font-weight: 700; }
+.mascot { width: 120%; max-width: none; margin-left: -9%; height: auto; mix-blend-mode: multiply; mask-image: radial-gradient(ellipse closest-side, #000 85%, transparent 129%); }
+.play { color: white; background: var(--purple); border-block: 5px solid var(--ink); padding: 3.5rem 0; }
+h2 { font-size: clamp(2.5rem, 5vw, 4.3rem); letter-spacing: -.035em; }
+h3 { font-size: 1.7rem; }
+.modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2.5rem; margin-top: 2rem; }
+article { border-top: 3px solid #bca3f1; padding-top: 1.2rem; }
+article p, .setup p { margin: .85rem 0 1rem; }
+.setup { padding-block: 4.5rem; display: grid; grid-template-columns: 1fr 1fr; gap: 7%; align-items: center; }
+.setup p { max-width: 35rem; }
+aside { background: #ffc869; border: 3px solid; border-radius: 1rem; box-shadow: 6px 6px var(--ink); padding: 1.5rem; }
+ul { padding-left: 1.3rem; margin-bottom: 0; }
+li + li { margin-top: .4rem; }
+footer .wrap { gap: 2rem; justify-content: space-between; padding-block: 2rem; }
+footer strong { font-size: 1.5rem; }
+footer p { max-width: 37rem; font-size: .9rem; }
+@media (max-width: 760px) {
+  .poster, .setup, .modes { grid-template-columns: 1fr; }
+  .poster { padding-block: 2.5rem 0; }
+  .mascot { width: min(110%, 620px); margin: .3rem auto 0; justify-self: center; }
+  .modes, .setup { gap: 1.5rem; }
+  .setup { padding-block: 3rem; }
+  footer .wrap { align-items: start; flex-direction: column; gap: .75rem; }
+}
+@media (max-width: 520px) {
+  .bar { flex-wrap: wrap; }
+  .brand { font-size: 1.65rem; }
+  nav { gap: .7rem; flex-wrap: wrap; font-size: .91rem; }
+  .repo { padding: .35rem .5rem; }
+  h1 { font-size: clamp(4.6rem, 19vw, 6rem); }
+}
