@@ -68,7 +68,7 @@ void check_spatial_upscale() {
         const VkCommandBuffer cb = gx2vk::cmd();
         gx2vk::barrier_if_dirty();
         transition(cb, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        pass.record(cb, input, {3, 4}, target, output.desc.format, {6, 8}, antialias);
+        pass.record(cb, input, {3, 4}, target, output.desc.format, {{6, 8}, {0, 0}, {6, 8}}, antialias);
         transition(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         std::vector<uint8_t> pixels;
         require(gx2vk::read_image(output, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6, 8, pixels), "cannot read upscaled image");

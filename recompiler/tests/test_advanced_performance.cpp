@@ -189,7 +189,7 @@ struct Imports {
     std::unique_ptr<HostFunc, decltype(&std::free)> table{nullptr, &std::free};
     CPUState cpu{};
     Imports() {
-        const uint32_t count = 0x02D20000u >> 2;
+        const uint32_t count = 0x0D000000u >> 2; // the runtime's dispatch range (main.cpp), any revision
         table.reset(static_cast<HostFunc*>(std::calloc(count, sizeof(HostFunc))));
         require(bool(table), "test dispatch allocation failed");
         cpu.dispatch_table = table.get();
