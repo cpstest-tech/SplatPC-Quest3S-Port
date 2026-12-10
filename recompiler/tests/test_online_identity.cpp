@@ -120,11 +120,13 @@ int main() {
         check(token[0x1FF] == 'x' && token[0x200] == 0 && token[0x243] == 'p' && token[0x244] == 0 &&
                   token[0x256] == '5' && token[0x257] == 0,
               "long fields are truncated and stay NUL-terminated");
-        rbrew_online::Config pub{true, "173.249.46.125", 60000};
-        check(rbrew_online::resolve_dns_override(pub) ==
-                  "nncs1.app.nintendowifi.net=173.249.46.125,nncs2.app.nintendowifi.net=13.140.129.165",
-              "public server default NNCS override");
-        check(rbrew_online::resolve_register_url(pub) == "https://splatoonline.duckdns.org/register",
+        check(rbrew_online::parse_server(std::string(rbrew_online::kPublicServer), host, port),
+              "public server address");
+        const rbrew_online::Config pub{true, host, port};
+        const std::string dns = "nncs1.app.nintendowifi.net=" + std::string(rbrew_online::kPublicNncs1) +
+                                ",nncs2.app.nintendowifi.net=" + std::string(rbrew_online::kPublicNncs2);
+        check(rbrew_online::resolve_dns_override(pub) == dns, "public server default NNCS override");
+        check(rbrew_online::resolve_register_url(pub) == rbrew_online::kPublicRegister,
               "public server default register URL");
 
         const auto sess_file = std::filesystem::temp_directory_path() / "rbrew_session_test.ini";

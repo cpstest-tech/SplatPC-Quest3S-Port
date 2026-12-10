@@ -30,6 +30,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Trust the mounted checkout in the build container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -86,7 +89,7 @@ jobs:
         with:
           name: splatpc-builder-linux-ci
           path: SplatPC-Builder-x86_64.AppImage
-          retention-days: 1
+          retention-days: 7
 
   build-and-test-windows:
     name: Build & Test Windows Builder
