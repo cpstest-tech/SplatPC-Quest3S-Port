@@ -38,6 +38,7 @@ func TestQuestContentTransferRepairsAndResumes(t *testing.T) {
 	adb := filepath.Join(t.TempDir(), "adb")
 	logFile := filepath.Join(t.TempDir(), "pushes.txt")
 	t.Setenv("TEST_QUEST_ROOT", root)
+	t.Setenv("TEST_QUEST_REMOTE", questRoot)
 	t.Setenv("TEST_QUEST_PUSHES", logFile)
 	script := `#!/bin/bash
 set -eu
@@ -51,15 +52,15 @@ case "$1" in
             remote=${2#sh }
             remote=${remote#\'}
             remote=${remote%\'}
-            remote=${remote//` + questRoot + `/$TEST_QUEST_ROOT}
-            sed "s|` + questRoot + `|$TEST_QUEST_ROOT|g" "$remote" | bash
+            remote=${remote//"$TEST_QUEST_REMOTE"/$TEST_QUEST_ROOT}
+            sed "s|$TEST_QUEST_REMOTE|$TEST_QUEST_ROOT|g" "$remote" | bash
         else
-            bash -c "${2//` + questRoot + `/$TEST_QUEST_ROOT}"
+            bash -c "${2//"$TEST_QUEST_REMOTE"/$TEST_QUEST_ROOT}"
         fi
     fi ;;
   push)
     printf '%s\n' "$3" >> "$TEST_QUEST_PUSHES"
-    cp -- "$2" "${3//` + questRoot + `/$TEST_QUEST_ROOT}" ;;
+    cp -- "$2" "${3//"$TEST_QUEST_REMOTE"/$TEST_QUEST_ROOT}" ;;
 esac
 `
 	if err := os.WriteFile(adb, []byte(script), 0755); err != nil {

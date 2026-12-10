@@ -44,6 +44,14 @@ jobs:
           BUILDER_RELEASE_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true) bash scripts/build-linux-builder.sh
           bash scripts/test-linux-builder.sh
 
+      - name: Upload Linux Builder Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: splatpc-builder-linux-ci
+          path: SplatPC-Builder-x86_64.AppImage
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Run Go Unit Tests
         run: |
           cd Builder
@@ -83,13 +91,6 @@ jobs:
           test ! -d build/downloads
           test ! -d build/deps
           test ! -d build/rebrewu
-
-      - name: Upload Linux Builder Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: splatpc-builder-linux-ci
-          path: SplatPC-Builder-x86_64.AppImage
-          retention-days: 7
 
   build-and-test-windows:
     name: Build & Test Windows Builder
