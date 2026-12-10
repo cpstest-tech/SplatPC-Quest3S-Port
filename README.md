@@ -1,9 +1,7 @@
 # Splatoon 1 🦑 VR for Meta Quest
-[![contributions - welcome](https://img.shields.io/badge/contributions-welcome-blue)](/CODE_OF_CONDUCT.md "Go to contributions doc") [![Platform - Meta Quest](https://img.shields.io/badge/Platform-Meta_Quest-0467DF?logo=meta&logoColor=white)](https://www.meta.com/quest/ "Meta Quest") [![Licence - Mozilla Public License 2.0](https://img.shields.io/badge/Licence-Mozilla_Public_License_2.0-2ea44f)](/LICENSE.txt) [![Discord](https://img.shields.io/badge/Join-5865F2?style=flat&logo=discord&logoColor=white)](https://discord.gg/a3HkVuuufx)
-## The original repo is https://github.com/ApfelTeeSaft/RebrewU , this project continues ApfelTeeSaft's RebrewU and the SplatPC port
+[![contributions - welcome](https://img.shields.io/badge/contributions-welcome-blue)](/CODE_OF_CONDUCT.md "Go to contributions doc") [![Platform - Meta Quest](https://img.shields.io/badge/Platform-Meta_Quest-0467DF?logo=meta&logoColor=white)](https://www.meta.com/quest/ "Meta Quest") [![Licence - Mozilla Public License 2.0](https://img.shields.io/badge/Licence-Mozilla_Public_License_2.0-2ea44f)](/LICENSE.txt)
 
-> IF YOU WANT TO HELP US DM `sussy_0897` IN DISCORD OR START A FORK (PREFERABLY DM ME ON DISCORD SINCE U MIGHT GET ADDED TO OUR TEAM), **Follow Code of conduct.md**
-> IF YOU POST ANYTHING RELATED TO OUR PORT ON TIKTOK TAG @nevesboy67 @77emul AND @splatoon1multiplayer
+This project continues [ApfelTeeSaft's RebrewU](https://github.com/ApfelTeeSaft/RebrewU) and the [SplatPC PC port](https://github.com/PC-PORTERS/SplatPC-Splatoon-Native-PC-Port). Questions about the Quest version go to this repository's [issues](https://github.com/cpstest-tech/SplatPC-Quest3S-Port/issues), not to the PC port's team. Contributions are welcome as pull requests; please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 An unofficial native **VR** port of **Splatoon (Wii U)** for **Meta Quest** headsets (developed on the Quest 3S), made by statically recompiling the game's code into a native ARM64 program, with a Vulkan renderer and OpenXR.
 
@@ -16,7 +14,7 @@ An unofficial native **VR** port of **Splatoon (Wii U)** for **Meta Quest** head
 - **First person:** your head is the camera, the weapon hand aims and fires, crouching turns you into a squid, a real jump jumps, bombs are thrown with the off hand, the GamePad map sits on your wrist.
 - **Theater mode:** the game on a big virtual screen, with head motion at the display rate.
 - **Settings menu in the headset** (hold the left menu button): VR comfort and aiming options, render resolution, refresh rate, online account with an on-screen keyboard.
-- **Online play** on the community servers ([Online play and anti-cheat](docs/ONLINE.md), [Run your own server](docs/SERVER.md)).
+- **Online play** on the community server ([Online play and anti-cheat](docs/ONLINE.md), [what the server stores](docs/ONLINE.md#privacy), [Run your own server](docs/SERVER.md)).
 
 Controls, options and the technical details are in the [Android runtime and VR guide](docs/android-runtime.md).
 
@@ -28,7 +26,7 @@ Controls, options and the technical details are in the [Android runtime and VR g
 
 ## Installation
 
-1. Open SplatPC Builder from the [release for your computer](https://github.com/cpstest-tech/SplatPC-Quest3S-Port/releases). On macOS, move the app from the disk image to Applications. If Gatekeeper blocks the first launch, use **Open Anyway** under **System Settings → Privacy & Security**.
+1. Open SplatPC Builder from the [release for your computer](https://github.com/cpstest-tech/SplatPC-Quest3S-Port/releases). On macOS, move the app from the disk image to Applications. If Gatekeeper blocks the first launch, use **Open Anyway** under **System Settings → Privacy & Security**. On Windows, SmartScreen may warn about an unrecognized app because the Builder is not code-signed: choose **More info → Run anyway** after checking the file against `SHA256SUMS-BUILDER.txt`.
 2. Select your European base game (v16) and update 288 folders, then choose the game language and player name.
 3. Connect the headset while it is awake and accept the USB debugging prompt inside it. If the Builder cannot find the headset, check the cable and developer mode. [Meta's device setup guide](https://developers.meta.com/vr/documentation/native/android/mobile-device-setup/)
 4. Choose **Install**. The Builder downloads the Android tools, recompiles your game, backs up the Quest saves and transfers the files.
@@ -36,7 +34,7 @@ Controls, options and the technical details are in the [Android runtime and VR g
 
 The Linux AppImage supports X11 and Wayland with system OpenGL drivers. If FUSE is unavailable, run `./SplatPC-Builder-x86_64.AppImage --appimage-extract-and-run`. To use X11 in a Wayland session with XWayland enabled, run `FYNE_PLATFORM=x11 ./SplatPC-Builder-x86_64.AppImage`.
 
-Use the [Quest 3S test checklist](docs/quest-distribution-plan.md#test-da-completare-su-quest-3s) to try CI builds and record results on the headset. The developer build remains available for testing from a private dump:
+Use the [Quest 3S test checklist](docs/quest-distribution-plan.md#test-da-completare-su-quest-3s) to try CI builds and record results on the headset. The developer build remains available for testing from a private dump. It is a debuggable APK meant for development and measurements, not for everyday play: it replaces the launcher installed by the Builder, uses a local signing key, and accepts performance switches from ADB:
 
 ```bash
 # Linux, with the Android SDK, NDK 28.2.13676358, CMake 3.22.1 and JDK 17 (see docs/android-runtime.md)
