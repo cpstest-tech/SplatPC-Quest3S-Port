@@ -20,7 +20,7 @@
     <application android:label="Splatoon VR" android:allowBackup="false" android:extractNativeLibs="true"
         android:debuggable="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
-        <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s" />
+        <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s" />
         <!-- SplatoonActivity sets RBREW_XR=1: present through OpenXR. -->
         <meta-data android:name="rbrew.vr" android:value="true" />
         <activity android:name=".SplatoonActivity" android:exported="true"

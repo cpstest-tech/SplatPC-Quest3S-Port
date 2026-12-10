@@ -14,7 +14,7 @@
     <application android:label="@string/app_name" android:icon="@drawable/quest_ink"
         android:allowBackup="false" android:extractNativeLibs="true" android:debuggable="false"
         android:theme="@style/LauncherTheme">
-        <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s" />
+        <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s" />
         <activity android:name=".HubActivity" android:exported="true" android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
