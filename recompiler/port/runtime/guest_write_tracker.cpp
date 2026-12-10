@@ -133,6 +133,12 @@ void on_fault(int sig, siginfo_t* info, void* context) {
         (address - s_base) / kPage < s_pages) {
         const uint64_t page = (address - s_base) / kPage;
         lock();
+        // Uninstall ran while this fault waited: every page is writable again
+        // and s_state may be freed, so retry the instruction without it.
+        if (!s_active.load(std::memory_order_relaxed)) {
+            unlock();
+            return;
+        }
         const uint8_t state = s_state[page].load(std::memory_order_relaxed);
         // Only armed pages are protected. Another thread may have opened the
         // page between this fault and the lock (kWritten): it is writable
