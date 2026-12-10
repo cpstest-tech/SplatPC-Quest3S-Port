@@ -78,3 +78,11 @@ footer p { max-width: 37rem; font-size: .9rem; }
   .repo { padding: .35rem .5rem; }
   h1 { font-size: clamp(4.6rem, 19vw, 6rem); }
 }
+.bar { flex-wrap: wrap; }
+.languages { gap: .25rem; }
+.languages a { padding: .35rem .65rem; border-radius: .5rem; }
+.languages [aria-current="page"] { color: var(--ink); background: var(--orange); }
+@media (max-width: 760px) {
+  .languages { order: 0; }
+  .bar nav:first-of-type { order: 1; width: 100%; }
+}
