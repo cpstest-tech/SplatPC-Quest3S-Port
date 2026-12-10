@@ -40,6 +40,7 @@ if [[ -z ${QUEST_RUNTIME_BUILD:-} ]]; then
         "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$out/source/imgui" -DCMAKE_FIND_PACKAGE_PREFER_CONFIG=ON \
         -DRBREW_BUILD_GAME=OFF -DRBREW_BUILD_TESTS=OFF -DRBREW_DIAGNOSTIC_RUNTIME=OFF \
         -DRBREW_QUEST_RUNTIME=ON -DRBREW_GAME_REVISION=288 "-DRBREW_OPENXR_INCLUDE_DIR=$deps/openxr/include" \
+        "-DRBREW_APP_VERSION=$version" "-DRBREW_RELEASE_HASH=${QUEST_RELEASE_HASH:-}" \
         "-DRBREW_MANIFEST=$repo/Manifest/Gambit_v288.manifest"
     "$cmake" --build "$build" --parallel "$jobs" --target gambit_runtime
 fi
@@ -68,28 +69,31 @@ dist=$out/distribution
 mkdir -p "$dist"
 
 jq --arg version "$version" --argjson versionCode "$version_code" --arg key "${QUEST_UPDATE_KEY_DER:-}" \
-    --arg feed "${QUEST_UPDATE_URL:-}" '. + {version: $version, version_code: $versionCode, update_key: $key, update_url: $feed}' \
+    --arg feed "${QUEST_UPDATE_URL:-}" --arg fallback "${QUEST_UPDATE_FALLBACK_URL:-}" \
+    '. + {version: $version, version_code: $versionCode, update_key: $key, update_url: $feed, update_fallback_url: $fallback}' \
     "$build/quest-compat.json" > "$work/apk/assets/launcher.json"
 cp -R "$src/res" "$work/res"
 mkdir -p "$work/res/font" "$work/apk/assets/licenses"
 cp "$repo/Builder/ui/assets/"{lilita_one.ttf,nunito.ttf} "$work/res/font/"
 cp "$repo/LICENSES/"{LilitaOne-OFL.txt,Nunito-OFL.txt} "$work/apk/assets/licenses/"
+cp "$repo/LICENSES/bouncycastle.txt" "$work/apk/assets/licenses/"
+ed25519=$(bash "$repo/scripts/quest-ed25519-jar.sh" "$out/downloads")
 "$tools/aapt2" compile --dir "$work/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$android_jar" --manifest "$src/AndroidManifest.xml" --java "$work/java" \
     --min-sdk-version 29 --target-sdk-version 34 --version-code "$version_code" --version-name "$version" \
     -o "$work/unsigned.apk" "$work/resources.zip"
 sdl_java=$out/source/SDL2-2.32.10/android-project/app/src/main/java/org/libsdl/app
-"${jdk}javac" -source 8 -target 8 -bootclasspath "$android_jar:$tools/core-lambda-stubs.jar" -d "$work/classes" \
+"${jdk}javac" -source 8 -target 8 -bootclasspath "$android_jar:$tools/core-lambda-stubs.jar" -cp "$ed25519" -d "$work/classes" \
     "$sdl_java"/*.java "$src"/*.java "$work/java/org/rebrewu/splatoon/R.java"
 "${jdk}jar" cf "$work/classes.jar" -C "$work/classes" .
-"$tools/d8" --min-api 29 --lib "$android_jar" --output "$work/dex" "$work/classes.jar"
+"$tools/d8" --min-api 29 --lib "$android_jar" --output "$work/dex" "$work/classes.jar" "$ed25519"
 
 libs=$work/apk/lib/arm64-v8a
 cp "$build/libsplatpc_runtime.so" "$deps/openxr/lib/libopenxr_loader.so" \
     "$libcxx" "$libs/"
 "$native_tools/bin/llvm-strip" --strip-unneeded "$libs"/*.so
-cp "$work/dex/classes.dex" "$work/apk/"
-(cd "$work/apk" && zip -q -0 "$work/unsigned.apk" classes.dex lib/arm64-v8a/*.so assets/launcher.json assets/licenses/*.txt)
+cp "$work/dex/"classes*.dex "$work/apk/"
+(cd "$work/apk" && zip -q -0 "$work/unsigned.apk" classes*.dex lib/arm64-v8a/*.so assets/launcher.json assets/licenses/*.txt)
 "$tools/zipalign" -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"
 
 key=${QUEST_APK_KEYSTORE:-}

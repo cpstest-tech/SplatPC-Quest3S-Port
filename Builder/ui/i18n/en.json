@@ -47,6 +47,7 @@
   "install_from_zip": "Install from a ready ZIP",
   "export_quest_zip": "Export Quest ZIP",
   "exporting_quest_zip": "Creating ZIP…",
+  "export_quest_private": "This ZIP contains your game files and recompiled game code. Keep it as a private backup.",
   "export_quest_done": "ZIP saved to %s",
   "open_installed": "Manage the installed Quest"
 }

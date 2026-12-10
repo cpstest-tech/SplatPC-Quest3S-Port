@@ -47,6 +47,8 @@
   "install_from_zip": "Installa da uno ZIP già pronto",
   "export_quest_zip": "Esporta ZIP per Quest",
   "exporting_quest_zip": "Creazione ZIP…",
+  "export_quest_private": "Questo ZIP contiene i file del gioco e il codice ricompilato. Conservalo come archivio personale.",
+  "Online nicknames must have 2–10 characters: A–Z, 0–9, spaces, _, - or .": "Il nome online deve avere da 2 a 10 caratteri: A–Z, 0–9, spazi, _, - o .",
   "export_quest_done": "ZIP salvato in %s",
   "Initializing compilation processes...": "Avvio dei processi di compilazione...",
   "Copy Logs": "Copia log",

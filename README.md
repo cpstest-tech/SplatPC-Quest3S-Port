@@ -24,7 +24,7 @@ Controls, options and the technical details are in the [Android runtime and VR g
 
 - **Headset:** Meta Quest 3S or Quest 3, in [developer mode](https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/).
 - **Game:** your own dump of **Splatoon, European version: base game v16 + update 288** (folders `code`, `content`, `meta`). Other regions are not supported on the Quest. See [VersionDb](VersionDb.md).
-- **Computer for installation:** Windows 10/11 (x64), 64-bit Linux, or macOS (Intel and Apple Silicon), a USB data cable, and about 40 GB free during the build.
+- **Computer for installation:** Windows 10/11 (x64), Linux x86-64 with glibc 2.35 or later (such as Ubuntu 22.04 and Debian 12), or macOS (Intel and Apple Silicon), a USB data cable, and about 40 GB free during the build.
 
 ## Installation
 
@@ -34,7 +34,9 @@ Controls, options and the technical details are in the [Android runtime and VR g
 4. Choose **Install**. The Builder downloads the Android tools, recompiles your game, backs up the Quest saves and transfers the files.
 5. In the headset, open **SplatPC** from **Apps → Unknown Sources** and choose **Play**.
 
-The project-signed release is pending. To try the CI builds and record results on the headset, use the [Quest 3S test checklist](docs/quest-distribution-plan.md#test-da-completare-su-quest-3s). The developer build remains available for testing from a private dump:
+The Linux AppImage supports X11 and Wayland with system OpenGL drivers. If FUSE is unavailable, run `./SplatPC-Builder-x86_64.AppImage --appimage-extract-and-run`. To use X11 in a Wayland session with XWayland enabled, run `FYNE_PLATFORM=x11 ./SplatPC-Builder-x86_64.AppImage`.
+
+Use the [Quest 3S test checklist](docs/quest-distribution-plan.md#test-da-completare-su-quest-3s) to try CI builds and record results on the headset. The developer build remains available for testing from a private dump:
 
 ```bash
 # Linux, with the Android SDK, NDK 28.2.13676358, CMake 3.22.1 and JDK 17 (see docs/android-runtime.md)
@@ -47,6 +49,8 @@ The plan for the installer and for automatic updates in the headset: [docs/quest
 ### Updates & mods
 
 The launcher can download compatible signed runtime updates. If it asks for a computer, open the matching SplatPC Builder release and choose **Update Quest**. The Builder copies changed game files and keeps a save backup in the selected output folder. The **Update-combinator** script (`scripts/update_combinator.py`) can merge dumps and resource mods by hand. [Update 288](docs/update-288.md)
+
+After a USB interruption, reconnect your Quest and start the same installation again. The Builder repairs missing or damaged files and reuses the copies it can verify on the headset. **Export Quest ZIP** creates a personal archive containing the game data and recompiled code from your dump. Keep it private.
 
 ## Why this project is legal
 

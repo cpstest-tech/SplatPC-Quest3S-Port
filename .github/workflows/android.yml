@@ -115,8 +115,9 @@ jobs:
           dist=build/quest/distribution
           python3 scripts/quest-release.py "$dist" --version 0.0.1 --base-url https://example.invalid/quest --sign-key "$key"
           jq -r '["SplatPC-Quest-release-v1",.channel,.version,.version_code,.min_launcher_version_code,.runtime.abi,.runtime.sha256,(.runtime.codegen_ids|join(",")),.launcher.sha256,.sdk.sha256] | .[]' "$dist/update.json" > "$RUNNER_TEMP/quest-record.txt"
-          javac -d "$RUNNER_TEMP/quest-java-tests" recompiler/port/android/launcher/RuntimeSignature.java recompiler/tests/RuntimeSignatureTest.java
-          java -cp "$RUNNER_TEMP/quest-java-tests" org.rebrewu.splatoon.RuntimeSignatureTest "$RUNNER_TEMP/quest-record.txt" "$QUEST_UPDATE_KEY_DER" "$(jq -er .runtime.sig "$dist/update.json")"
+          ed25519=$(bash scripts/quest-ed25519-jar.sh build/quest/downloads)
+          javac -cp "$ed25519" -d "$RUNNER_TEMP/quest-java-tests" recompiler/port/android/launcher/RuntimeSignature.java recompiler/tests/RuntimeSignatureTest.java
+          java -cp "$RUNNER_TEMP/quest-java-tests:$ed25519" org.rebrewu.splatoon.RuntimeSignatureTest "$RUNNER_TEMP/quest-record.txt" "$QUEST_UPDATE_KEY_DER" "$(jq -er .runtime.sig "$dist/update.json")"
 
       - name: Upload the signed test distribution
         uses: actions/upload-artifact@v4

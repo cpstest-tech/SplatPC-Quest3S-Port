@@ -14,8 +14,17 @@ jobs:
   build-and-test-linux:
     name: Build & Test Linux Builder
     runs-on: ubuntu-24.04
+    container: ubuntu:22.04
 
     steps:
+      - name: Install Linux build and X11 test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl file git python3 unzip xz-utils zstd \
+            build-essential cmake ninja-build zlib1g-dev pkg-config libgl1-mesa-dev libgl1-mesa-dri \
+            xorg-dev libwayland-dev libxkbcommon-dev wayland-protocols xvfb xauth xdotool
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -32,45 +41,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Linux build dependencies
+      - name: Build and verify the Linux AppImage
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            gcc \
-            pkg-config \
-            libgl1-mesa-dev \
-            xorg-dev \
-            libxcursor-dev \
-            libxrandr-dev \
-            libxinerama-dev \
-            libxi-dev \
-            libxxf86vm-dev \
-            libwayland-dev \
-            libxkbcommon-dev \
-            wayland-protocols \
-            wget \
-            curl \
-            file
-
-      - name: Install appimagetool
-        run: |
-          curl -sSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool
-          ./appimagetool --appimage-extract
-          sudo mv squashfs-root /opt/appimagetool
-          sudo ln -s /opt/appimagetool/AppRun /usr/local/bin/appimagetool
-
-      - name: Generate Integrity Manifest
-        id: version
-        run: |
-          TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          python3 scripts/integrity.py --make "$TAG"
-
-      - name: Bundle Builder Assets (Build Time)
-        run: |
-          scripts/bundle-host-recompiler.sh
+          BUILDER_RELEASE_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true) bash scripts/build-linux-builder.sh
+          bash scripts/test-linux-builder.sh
 
       - name: Run Go Unit Tests
         run: |
@@ -90,47 +64,9 @@ jobs:
           path: build/installer-preview/splatpc-builder.png
           if-no-files-found: error
 
-      - name: Build SplatPC-Builder Executable and AppImage
-        run: |
-          cd Builder
-          LDFLAGS="-s -w"
-          if [ -n "${{ steps.version.outputs.tag }}" ]; then
-            LDFLAGS="$LDFLAGS -X 'splatpc-builder/engine.ReleaseTag=${{ steps.version.outputs.tag }}'"
-          fi
-          go build -trimpath -ldflags="$LDFLAGS" -o splatpc-builder .
-          ./splatpc-builder -check || true
-          cd ..
-
-          APPDIR="AppDir"
-          rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr/bin"
-          mkdir -p "$APPDIR/usr/share/icons/hicolor/128x128/apps"
-
-          cp Builder/splatpc-builder "$APPDIR/usr/bin/splatpc-builder"
-          chmod +x "$APPDIR/usr/bin/splatpc-builder"
-
-          printf '#!/usr/bin/env bash\nHERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"\nexport PATH="$HERE/usr/bin:$PATH"\nexec "$HERE/usr/bin/splatpc-builder" "$@"\n' > "$APPDIR/AppRun"
-          chmod +x "$APPDIR/AppRun"
-
-          {
-            echo "[Desktop Entry]"
-            echo "Type=Application"
-            echo "Name=SplatPC Builder"
-            echo "Exec=AppRun"
-            echo "Icon=splatpc-builder"
-            echo "Comment=Prepares Splatoon for the Meta Quest"
-            echo "Categories=Game;Development;Utility;"
-            echo "Terminal=false"
-            echo "StartupNotify=true"
-          } > "$APPDIR/splatpc-builder.desktop"
-
-          cp Builder/ui/icon.png "$APPDIR/splatpc-builder.png"
-          cp Builder/ui/icon.png "$APPDIR/.DirIcon"
-          cp Builder/ui/icon.png "$APPDIR/usr/share/icons/hicolor/128x128/apps/splatpc-builder.png"
-
-          ARCH=x86_64 appimagetool -n "$APPDIR" SplatPC-Builder-x86_64.AppImage
-          chmod +x SplatPC-Builder-x86_64.AppImage
-          test -f SplatPC-Builder-x86_64.AppImage
+      - name: Build the Builder CLI for dependency tests
+        working-directory: Builder
+        run: go build -tags x11 -trimpath -o splatpc-builder .
 
       - name: Test Userspace Dependency Download, Build & Cleanup (Linux)
         env:

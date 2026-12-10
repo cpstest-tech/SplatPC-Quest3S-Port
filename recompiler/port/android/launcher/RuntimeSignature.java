@@ -1,22 +1,22 @@
 package org.rebrewu.splatoon;
 
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
-import java.security.KeyFactory;
-import java.security.PublicKey;
-import java.security.Signature;
-import java.security.spec.X509EncodedKeySpec;
+import java.util.Arrays;
 import java.util.Base64;
+import org.bouncycastle.math.ec.rfc8032.Ed25519;
 
 final class RuntimeSignature {
-    static boolean verify(String publicKey, String record, String encodedSignature) throws GeneralSecurityException {
+    private static final byte[] ED25519_SPKI = {0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
+
+    static boolean verify(String publicKey, String record, String encodedSignature) {
         try {
-            PublicKey key = KeyFactory.getInstance("Ed25519").generatePublic(
-                    new X509EncodedKeySpec(Base64.getDecoder().decode(publicKey)));
-            Signature signature = Signature.getInstance("Ed25519");
-            signature.initVerify(key);
-            signature.update(record.getBytes(StandardCharsets.UTF_8));
-            return signature.verify(Base64.getDecoder().decode(encodedSignature));
+            byte[] key = Base64.getDecoder().decode(publicKey);
+            byte[] signature = Base64.getDecoder().decode(encodedSignature);
+            if (key.length != ED25519_SPKI.length + Ed25519.PUBLIC_KEY_SIZE
+                    || !Arrays.equals(ED25519_SPKI, Arrays.copyOf(key, ED25519_SPKI.length))
+                    || signature.length != Ed25519.SIGNATURE_SIZE) return false;
+            byte[] payload = record.getBytes(StandardCharsets.UTF_8);
+            return Ed25519.verify(signature, 0, key, ED25519_SPKI.length, payload, 0, payload.length);
         } catch (IllegalArgumentException e) {
             return false;
         }

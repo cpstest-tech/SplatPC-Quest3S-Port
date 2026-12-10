@@ -3,11 +3,99 @@ package engine
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestQuestContentTransferRepairsAndResumes(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake ADB uses Linux filesystem tools")
+	}
+	root, source, backup := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, file := range []struct{ base, path, text string }{
+		{source, "content/keep.bin", "unchanged"},
+		{source, "content/repair.bin", "complete"},
+		{source, "content/retry.bin", "staged"},
+		{source, "meta/meta.xml", "metadata"},
+		{root, "content/keep.bin", "unchanged"},
+		{root, "content/repair.bin", "damaged!"},
+		{root, ".install/next/content/retry.bin", "staged"},
+		{root, "meta/meta.xml", "metadata"},
+		{root, "save/slot", "progress"},
+	} {
+		name := filepath.Join(file.base, file.path)
+		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(file.text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adb := filepath.Join(t.TempDir(), "adb")
+	logFile := filepath.Join(t.TempDir(), "pushes.txt")
+	t.Setenv("TEST_QUEST_ROOT", root)
+	t.Setenv("TEST_QUEST_PUSHES", logFile)
+	script := `#!/bin/bash
+set -eu
+shift 2
+case "$1" in
+  shell)
+    if [[ $2 = 'df -k /sdcard' ]]; then
+        printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/test 30000000 0 30000000 0%% /sdcard\n'
+    else
+        if [[ $2 = 'sh '* ]]; then
+            remote=${2#sh }
+            remote=${remote#\'}
+            remote=${remote%\'}
+            remote=${remote//` + questRoot + `/$TEST_QUEST_ROOT}
+            sed "s|` + questRoot + `|$TEST_QUEST_ROOT|g" "$remote" | bash
+        else
+            bash -c "${2//` + questRoot + `/$TEST_QUEST_ROOT}"
+        fi
+    fi ;;
+  push)
+    printf '%s\n' "$3" >> "$TEST_QUEST_PUSHES"
+    cp -- "$2" "${3//` + questRoot + `/$TEST_QUEST_ROOT}" ;;
+esac
+`
+	if err := os.WriteFile(adb, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	device := QuestDevice{ADB: adb, Serial: "test"}
+	ctx := context.Background()
+	transfer, err := stageQuestContent(ctx, device, source, func(string, string, *WorkProgress) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(relative string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, relative))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if got := read("content/repair.bin"); got != "damaged!" {
+		t.Errorf("staging changed the live copy: %q", got)
+	}
+	if pushes, err := os.ReadFile(logFile); err != nil || string(pushes) != questTransfer+"/content/repair.bin.splatpc-part\n" {
+		t.Fatalf("expected only the damaged file to be sent again, got %q (%v)", pushes, err)
+	}
+	if err := transfer.apply(ctx, device, backup); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{
+		"content/repair.bin": "complete", "content/retry.bin": "staged", "save/slot": "progress",
+	} {
+		if got := read(file); got != want {
+			t.Errorf("%s is %q, want %q", file, got, want)
+		}
+	}
+}
 
 func TestParseQuestVersionCode(t *testing.T) {
 	cases := map[string]int{

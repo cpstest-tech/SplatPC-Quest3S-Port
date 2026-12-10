@@ -31,3 +31,22 @@ func TestQuestSettingsPreserveRuntimeOptions(t *testing.T) {
 		t.Error("Quest settings initialized a desktop option")
 	}
 }
+
+func TestQuestPlayerNameValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		online bool
+		valid  bool
+	}{
+		{"Èrica", false, true},
+		{"Èrica", true, false},
+		{"Ink-02", true, true},
+		{"A", true, false},
+		{"TooLongName", true, false},
+		{"", true, true},
+	} {
+		if err := ValidateQuestPlayerName(tc.name, tc.online); (err == nil) != tc.valid {
+			t.Errorf("name %q, online %v: %v", tc.name, tc.online, err)
+		}
+	}
+}

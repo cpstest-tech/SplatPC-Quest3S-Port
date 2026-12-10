@@ -50,6 +50,7 @@ fs::path env_path(const char* name, const fs::path& fallback) {
     return fs::path(std::u8string(value, value + std::char_traits<char>::length(value)));
 }
 
+#ifndef RBREW_RELEASE_HASH
 fs::path default_integrity_root() {
 #ifdef RBREW_DEFAULT_INTEGRITY_ROOT
     const char* value = RBREW_DEFAULT_INTEGRITY_ROOT;
@@ -57,6 +58,7 @@ fs::path default_integrity_root() {
 #endif
     return {};
 }
+#endif
 
 std::string default_app_version() {
 #ifdef RBREW_APP_VERSION
@@ -67,7 +69,12 @@ std::string default_app_version() {
 }
 
 Attestation read_integrity_proof(const fs::path& game_dir) {
+#ifdef RBREW_RELEASE_HASH
+    (void)game_dir;
+    return {default_app_version(), RBREW_RELEASE_HASH};
+#else
     return attest(resolve_integrity_root(game_dir, default_integrity_root()), default_app_version());
+#endif
 }
 
 std::string trim_str(std::string s) {

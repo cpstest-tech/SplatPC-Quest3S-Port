@@ -267,6 +267,7 @@ add_library(gambit_online STATIC
 target_include_directories(gambit_online PRIVATE ${RBREW_NLOHMANN_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
 get_filename_component(RBREW_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(RBREW_APP_VERSION "" CACHE STRING "Client release version injected from release tag")
+set(RBREW_RELEASE_HASH "" CACHE STRING "Release integrity manifest SHA-256 for the distributed Quest runtime")
 set(RBREW_BUILD_VERSION "" CACHE STRING "Game build version shown in the window title (defaults to RBREW_APP_VERSION or dev)")
 if(RBREW_BUILD_VERSION)
     string(STRIP "${RBREW_BUILD_VERSION}" _rbrew_window_version)
@@ -300,6 +301,14 @@ endif()
 set_property(SOURCE online/online_boot.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     RBREW_DEFAULT_INTEGRITY_ROOT="${RBREW_REPO_ROOT}"
     RBREW_APP_VERSION="${RBREW_APP_VERSION}")
+if(ANDROID AND RBREW_RELEASE_HASH)
+    string(LENGTH "${RBREW_RELEASE_HASH}" _rbrew_release_hash_length)
+    if(NOT _rbrew_release_hash_length EQUAL 64 OR NOT RBREW_RELEASE_HASH MATCHES "^[a-f0-9]+$")
+        message(FATAL_ERROR "RBREW_RELEASE_HASH must be a SHA-256 digest")
+    endif()
+    set_property(SOURCE online/online_boot.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        RBREW_RELEASE_HASH="${RBREW_RELEASE_HASH}")
+endif()
 set_property(SOURCE os/gx2/gx2_context.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     RBREW_BUILD_VERSION="${_rbrew_window_version}")
 if(WIN32)

@@ -126,7 +126,7 @@ public final class HubActivity extends Activity {
         InstalledGame game;
         try {
             if (LauncherSettings.external(this, ".install/installing").exists()) {
-                publish(false, R.string.preparing, "");
+                publish(false, R.string.install_interrupted, "");
                 return;
             }
             LegacyData.migrate(this);

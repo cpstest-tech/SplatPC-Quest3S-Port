@@ -83,7 +83,11 @@ func (v *StepDoneView) initUI() {
 	})
 
 	v.exportBtn = widget.NewButton(v.wizard.tr("export_quest_zip"), func() {
-		v.wizard.pickPath(v.wizard.tr("export_quest_zip"), true, v.exportBundle)
+		dialog.ShowConfirm(v.wizard.tr("export_quest_zip"), v.wizard.tr("export_quest_private"), func(ok bool) {
+			if ok {
+				v.wizard.pickPath(v.wizard.tr("export_quest_zip"), true, v.exportBundle)
+			}
+		}, v.wizard.window)
 	})
 
 	v.summary = container.New(layout.NewFormLayout())

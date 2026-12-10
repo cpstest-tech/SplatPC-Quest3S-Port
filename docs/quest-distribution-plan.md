@@ -1,8 +1,8 @@
 # Piano: distribuzione Quest (installer PC + aggiornamenti nel visore)
 
-Stato: Android CI, i test nativi Linux e i pacchetti Builder per Windows, Linux e macOS
-sono stati verificati con codice di prova. La validazione su Quest 3S e l’attivazione
-della firma di progetto restano necessarie per la release. Leggi anche `AGENTS.md` e la regola globale
+Stato: la prerelease firmata `v0.1.0` è disponibile e la prima installazione è stata provata sul visore.
+Restano da verificare la ripresa dell’installazione, l’aggiornamento del runtime, il rollback e le prestazioni.
+Leggi anche `AGENTS.md` e la regola globale
 "niente compilazione in locale": ogni verifica di build/test passa da GitHub Actions
 (`gh run view --log-failed`); le prove sul visore le fa l'utente.
 
@@ -19,6 +19,7 @@ estratta prima di aprire il Builder. [Installazione con gli artefatti CI](androi
 | [Benchmark della libreria separata e dello storage](android-runtime.md#game-benchmarks-for-tests-3-and-4) | Con lo stesso dump EUR v288, confronta build unica e separata, poi memoria interna ed esterna. Registra tempo per arrivare in piazza, FPS, p95/p99, scatti oltre 50 ms e stato termico. |
 | Prima installazione dal Builder | Seleziona base EUR v16 e update EUR 288, autorizza il debug USB e premi **Installa**. Il launcher conferma l’importazione, **Gioca** apre il titolo in VR e la lingua scelta si applica anche offline. |
 | Reinstallazione e salvataggi | Ripeti **Aggiorna il Quest** con gli stessi file. Controlla che i contenuti restino invariati, che il trasferimento incrementale salti i file immutati e che salvataggi e impostazioni del visore vengano conservati. Prova anche il ripristino da un backup su dati di prova. |
+| Ripresa e riparazione | Durante una copia di prova, scollega il cavo prima dell’applicazione. Controlla che il gioco precedente si avvii. Ricollega, ripeti l’installazione e verifica il riuso dei file temporanei. Rimuovi un file di contenuto su un’installazione di prova e controlla che il Builder lo ripristini. |
 | Migrazione da una build di sviluppo | Con un salvataggio di prova in un APK di sviluppo debuggable, abilita la migrazione nelle opzioni avanzate. Verifica che il backup in `quest-backups/` sia disponibile e che il salvataggio si apra nel launcher appena installato. |
 | Aggiornamento del runtime | Con un feed di prova HTTPS e la chiave di test incorporata nel launcher, pubblica un runtime compatibile e verifica che entri in uso al prossimo avvio. Un feed incompatibile deve mostrare il messaggio che chiede il Builder. Una firma non valida deve lasciare attiva la versione corrente. |
 | Rollback e interruttore degli aggiornamenti | Con un runtime candidato di prova che si arresta prima del primo frame OpenXR, verifica che dopo due tentativi il launcher torni a una versione utilizzabile. Disattiva poi gli aggiornamenti automatici e verifica che una nuova versione del feed non venga scaricata. |

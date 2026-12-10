@@ -4,12 +4,26 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
+var questOnlinePseudo = regexp.MustCompile(`^[A-Za-z0-9 _.\-]{2,10}$`)
+
+func ValidateQuestPlayerName(name string, online bool) error {
+	name = strings.TrimSpace(name)
+	if online && name != "" && !questOnlinePseudo.MatchString(name) {
+		return fmt.Errorf("Online nicknames must have 2–10 characters: A–Z, 0–9, spaces, _, - or .")
+	}
+	return nil
+}
+
 // WriteQuestSettingsIni updates only the settings written by the Quest installer.
 func WriteQuestSettingsIni(cfg Configuration, outFolder string) error {
+	if err := ValidateQuestPlayerName(cfg.PlayerName, cfg.EnableOnline); err != nil {
+		return err
+	}
 	pairs := [][2]string{
 		{"player_name", cfg.PlayerName},
 		{"pseudo", cfg.PlayerName},

@@ -1,4 +1,5 @@
 // Online identity, server address, pseudo -> Mii name and NEX token layout.
+#include "hooks/offline_mii_name.h"
 #include "runtime/online_identity.h"
 #include <cstdio>
 #include <stdexcept>
@@ -89,6 +90,8 @@ int main() {
         const std::u16string pepe{u'P', char16_t(0xE9), u'p',
                                   char16_t(0xE9)}; // explicit: MSVC reads this file as cp1252
         check(rbrew_online::mii_name("P\xC3\xA9p\xC3\xA9", u"default") == pepe, "accents (UTF-8) become UTF-16");
+        std::istringstream player_settings("console_language=4\nplayer_name=P\xC3\xA9p\xC3\xA9\r\n");
+        check(rbrew_offline_mii_name(player_settings) == pepe, "offline settings preserve UTF-8 accents");
         check(rbrew_online::mii_name("ABCDEFGHIJKLMN", u"default") == u"ABCDEFGHIJ", "at most 10 characters");
         check(rbrew_online::mii_name("a\tb\x7f"
                                      "c  ",

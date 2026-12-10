@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 const questPackage = "org.rebrewu.splatoon"
 const questRoot = "/sdcard/Android/data/" + questPackage + "/files"
 const questStaging = questRoot + "/.install"
+const questTransfer = questStaging + "/next"
 
 var versionCodePattern = regexp.MustCompile(`(?m)^\s*versionCode=([0-9]+)\b`)
 
@@ -171,6 +173,14 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 	if err != nil {
 		return fmt.Errorf("reading the Quest launcher: %w", err)
 	}
+	descriptor, err := os.ReadFile(filepath.Join(cfg.OutputDir, "game.json"))
+	if err != nil {
+		return err
+	}
+	game, err := decodeQuestGameDescriptor(descriptor)
+	if err != nil {
+		return err
+	}
 	if err := device.shell(ctx, "am force-stop "+questPackage); err != nil {
 		return err
 	}
@@ -179,7 +189,6 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 		return fmt.Errorf("backing up Quest saves: %w", err)
 	}
 
-	var result []byte
 	installed, err := installedQuestVersion(ctx, device)
 	if err != nil {
 		return err
@@ -187,29 +196,12 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 	if installed > version {
 		return fmt.Errorf("the installed Quest launcher is newer. Download the matching SplatPC Builder")
 	}
-	if installed != version || os.Getenv("SPLATPC_QUEST_DIST_DIR") != "" {
-		if installed == version {
-			log("Reinstalling the launcher from the local CI distribution")
+	updateAPK := installed != version || os.Getenv("SPLATPC_QUEST_DIST_DIR") != ""
+	if updateAPK && (installed == 0 || cfg.AllowDevMigration) {
+		if err := installQuestAPK(ctx, device, apk, backupDir, cfg.AllowDevMigration, log); err != nil {
+			return err
 		}
-		result, err = device.run(ctx, "install", "-r", apk)
-	}
-	if err != nil {
-		if !strings.Contains(string(result), "INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
-			return fmt.Errorf("installing the Quest launcher: %s", result)
-		}
-		if !cfg.AllowDevMigration {
-			return fmt.Errorf("the installed APK uses a different signing key. Allow migration from a development build to back up your saves and replace it")
-		}
-		log("Backing up private data from the development build")
-		if err := backupDevelopmentQuest(ctx, device, backupDir); err != nil {
-			return fmt.Errorf("development backup failed before uninstalling: %w", err)
-		}
-		if out, err := device.run(ctx, "uninstall", questPackage); err != nil {
-			return fmt.Errorf("uninstalling development APK: %s", out)
-		}
-		if out, err := device.run(ctx, "install", apk); err != nil {
-			return fmt.Errorf("installing the launcher after backing up saves to %s: %s", backupDir, out)
-		}
+		updateAPK = false
 	}
 	if device.shell(ctx, "test -d "+questRoot) != nil {
 		progress("Opening SplatPC on the Quest", "Waiting for the launcher to prepare storage", nil)
@@ -223,41 +215,74 @@ func installQuest(ctx context.Context, device QuestDevice, apk string, cfg setti
 			return err
 		}
 	}
-	if err := device.shell(ctx, "mkdir -p "+questStaging+" && touch "+questStaging+"/installing"); err != nil {
-		return err
-	}
 	progress("Checking game files", "Finding files to copy to the Quest", nil)
-	if err := syncQuestFiles(ctx, device, cfg, backupDir, progress); err != nil {
-		return err
-	}
-	progress("Installing the game library", "Copying and registering the library on the Quest", nil)
-	descriptor, err := os.ReadFile(filepath.Join(cfg.OutputDir, "game.json"))
+	transfer, err := stageQuestContent(ctx, device, cfg.OutputDir, progress)
 	if err != nil {
 		return err
 	}
-	remote, _ := device.run(ctx, "shell", "cat "+questStaging+"/game.json")
-	if strings.TrimSpace(string(remote)) != strings.TrimSpace(string(descriptor)) ||
-		device.shell(ctx, "test -f "+questStaging+"/libGambit.so") != nil {
-		for _, name := range []string{"libGambit.so", "game.json"} {
-			if err := device.push(ctx, filepath.Join(cfg.OutputDir, name), questStaging+"/"+name); err != nil {
-				return err
-			}
+	progress("Installing the game library", "Copying and registering the library on the Quest", nil)
+	remote, err := device.questFileHashes(ctx, questStaging, "libGambit.so", "game.json")
+	if err != nil {
+		return err
+	}
+	for _, entry := range []struct{ name, hash string }{
+		{"libGambit.so", game.Digest}, {"game.json", fmt.Sprintf("%x", sha256.Sum256(descriptor))},
+	} {
+		if remote[entry.name] == entry.hash {
+			continue
+		}
+		staged := path.Join(questTransfer, entry.name)
+		if err := device.push(ctx, filepath.Join(cfg.OutputDir, entry.name), staged); err != nil {
+			return err
+		}
+		transfer.move(staged, path.Join(questStaging, entry.name))
+	}
+	if updateAPK {
+		if err := installQuestAPK(ctx, device, apk, backupDir, false, log); err != nil {
+			return err
 		}
 	}
-	if err := device.shell(ctx, "rm -f "+questStaging+"/installing"); err != nil {
+	if err := device.shell(ctx, "mkdir -p "+questStaging+" && touch "+questStaging+"/installing && am force-stop "+questPackage); err != nil {
+		return err
+	}
+	if err := transfer.apply(ctx, device, backupDir); err != nil {
+		return fmt.Errorf("applying Quest files: %w", err)
+	}
+	if err := applyQuestSettings(ctx, device, cfg, backupDir, progress); err != nil {
+		return err
+	}
+	if err := device.shell(ctx, "rm -rf "+questTransfer+" && rm -f "+questStaging+"/installed.sha256 "+questStaging+"/installing"); err != nil {
 		return err
 	}
 	if err := device.shell(ctx, "am start -n "+questPackage+"/.HubActivity"); err != nil {
 		return err
 	}
-	var game struct {
-		Digest string `json:"sha256"`
-	}
-	if err := json.Unmarshal(descriptor, &game); err != nil || !hexHash(game.Digest) {
-		return fmt.Errorf("invalid local Quest game descriptor")
-	}
 	progress("Waiting for the Quest launcher", "Verifying the game library was imported", nil)
 	return waitQuestImport(ctx, device, game.Digest)
+}
+
+func installQuestAPK(ctx context.Context, device QuestDevice, apk, backup string, allowMigration bool, log logFunc) error {
+	result, err := device.run(ctx, "install", "-r", apk)
+	if err == nil {
+		return nil
+	}
+	if !strings.Contains(string(result), "INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
+		return fmt.Errorf("installing the Quest launcher: %s", result)
+	}
+	if !allowMigration {
+		return fmt.Errorf("the installed APK uses a different signing key. Allow migration from a development build to back up your saves and replace it")
+	}
+	log("Backing up private data from the development build")
+	if err := backupDevelopmentQuest(ctx, device, backup); err != nil {
+		return fmt.Errorf("development backup failed before uninstalling: %w", err)
+	}
+	if out, err := device.run(ctx, "uninstall", questPackage); err != nil {
+		return fmt.Errorf("uninstalling development APK: %s", out)
+	}
+	if out, err := device.run(ctx, "install", apk); err != nil {
+		return fmt.Errorf("installing the launcher after backing up saves to %s: %s", backup, out)
+	}
+	return nil
 }
 
 func installedQuestVersion(ctx context.Context, device QuestDevice) (int, error) {
@@ -586,24 +611,87 @@ func unpackQuestSaves(archive, dir string) error {
 	}
 }
 
-func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Configuration, backup string, progress phaseProgress) error {
-	folder := cfg.OutputDir
-	remoteIndex := questStaging + "/content.json"
-	previous := make(map[string]string)
-	raw, _ := device.run(ctx, "shell", "cat "+remoteIndex)
-	if json.Unmarshal(raw, &previous) != nil {
-		previous = nil
+// ADB copies into staging first. The live file tree is touched only after
+// every file is present on the headset, and each promotion is a rename.
+type questContentTransfer struct {
+	snapshot map[string]string
+	moves    strings.Builder
+}
+
+func (t *questContentTransfer) move(source, target string) {
+	fmt.Fprintf(&t.moves, "mkdir -p %s\nmv -f %s %s\n",
+		shellQuote(path.Dir(target)), shellQuote(source), shellQuote(target))
+}
+
+func (t *questContentTransfer) apply(ctx context.Context, device QuestDevice, backup string) error {
+	if t.moves.Len() != 0 {
+		local := filepath.Join(backup, "apply.sh")
+		remote := questTransfer + "/apply.sh"
+		if err := os.WriteFile(local, []byte("set -e\n"+t.moves.String()), 0600); err != nil {
+			return err
+		}
+		if err := device.push(ctx, local, remote); err != nil {
+			return err
+		}
+		if err := device.shell(ctx, "sh "+shellQuote(remote)); err != nil {
+			return err
+		}
 	}
-	snapshot := make(map[string]string)
+	data, err := json.Marshal(t.snapshot)
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(backup, "content.json")
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		return err
+	}
+	return device.push(ctx, file, questStaging+"/content.json")
+}
+
+func (d QuestDevice) questFileHashes(ctx context.Context, root string, names ...string) (map[string]string, error) {
+	trees := make([]string, len(names))
+	for i, name := range names {
+		trees[i] = shellQuote(name)
+	}
+	command := "if test -d " + shellQuote(root) + "; then cd " + shellQuote(root) + " || exit; for item in " +
+		strings.Join(trees, " ") + "; do if test -e \"$item\"; then find \"$item\" -type f -exec sha256sum {} + || exit; fi; done; fi"
+	out, err := d.run(ctx, "shell", command)
+	if err != nil {
+		return nil, fmt.Errorf("checking files on the Quest: %w: %s", err, out)
+	}
+	return parseQuestFileHashes(string(out)), nil
+}
+
+func parseQuestFileHashes(output string) map[string]string {
+	hashes := make(map[string]string)
+	for _, line := range strings.Split(output, "\n") {
+		digest, file, found := strings.Cut(line, " ")
+		if found && hexHash(digest) {
+			hashes[strings.TrimPrefix(strings.TrimLeft(file, " "), "*")] = digest
+		}
+	}
+	return hashes
+}
+
+func stageQuestContent(ctx context.Context, device QuestDevice, folder string, progress phaseProgress) (*questContentTransfer, error) {
+	trees := []string{"content", "meta"}
+	live, err := device.questFileHashes(ctx, questRoot, trees...)
+	if err != nil {
+		return nil, err
+	}
+	staged, err := device.questFileHashes(ctx, questTransfer, trees...)
+	if err != nil {
+		return nil, err
+	}
+	transfer := &questContentTransfer{snapshot: make(map[string]string)}
 	type transferFile struct {
 		path string
 		size int64
 	}
 	var pending []transferFile
 	var status WorkProgress
-	for _, name := range []string{"content", "meta"} {
-		tree := filepath.Join(folder, name)
-		err := filepath.WalkDir(tree, func(file string, entry fs.DirEntry, err error) error {
+	for _, name := range trees {
+		err := filepath.WalkDir(filepath.Join(folder, name), func(file string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
@@ -625,8 +713,12 @@ func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Config
 			if err != nil {
 				return err
 			}
-			snapshot[key] = hash
-			if previous[key] != hash {
+			transfer.snapshot[key] = hash
+			if live[key] == hash {
+				return nil
+			}
+			transfer.move(path.Join(questTransfer, key), path.Join(questRoot, key))
+			if staged[key] != hash {
 				info, err := entry.Info()
 				if err != nil {
 					return err
@@ -637,22 +729,30 @@ func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Config
 			return nil
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	status.Total = len(pending)
-	if status.Total > 0 {
+	if len(pending) > 0 {
+		if err := device.checkAvailableQuestSpace(ctx, uint64(status.BytesTotal)+questHeadroom); err != nil {
+			return nil, err
+		}
+		status.Total = len(pending)
 		report := reportWork(progress, "Copying game files", "Transferring files to your Quest over USB")
 		report(status)
 		for _, file := range pending {
-			if err := device.push(ctx, filepath.Join(folder, filepath.FromSlash(file.path)), questRoot+"/"+file.path); err != nil {
-				return err
+			if err := device.push(ctx, filepath.Join(folder, filepath.FromSlash(file.path)), path.Join(questTransfer, file.path)); err != nil {
+				return nil, err
 			}
 			status.Done++
 			status.BytesDone += file.size
 			report(status)
 		}
 	}
+	return transfer, nil
+}
+
+func applyQuestSettings(ctx context.Context, device QuestDevice, cfg settings.Configuration, backup string, progress phaseProgress) error {
+	folder := cfg.OutputDir
 	progress("Applying Quest settings", "Copying settings and recording the transferred files", nil)
 	for _, name := range questSaveNames {
 		// Prefer any saved copy on the PC only when the device has no current file.
@@ -690,18 +790,7 @@ func syncQuestFiles(ctx context.Context, device QuestDevice, cfg settings.Config
 	if err := settings.WriteQuestSettingsIni(cfg, settingsDir); err != nil {
 		return err
 	}
-	if err := device.push(ctx, settingsFile, questRoot+"/settings.ini"); err != nil {
-		return err
-	}
-	data, err := json.Marshal(snapshot)
-	if err != nil {
-		return err
-	}
-	file := filepath.Join(backup, "content.json")
-	if err := os.WriteFile(file, data, 0600); err != nil {
-		return err
-	}
-	return device.push(ctx, file, remoteIndex)
+	return device.push(ctx, settingsFile, questRoot+"/settings.ini")
 }
 
 func pushMissingQuestSave(ctx context.Context, device QuestDevice, source, destination string) error {

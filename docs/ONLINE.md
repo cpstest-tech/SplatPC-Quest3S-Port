@@ -22,10 +22,10 @@ The game reads `/health` from the server: `integrity_mode`, the minimum client v
 
 Cheating cannot be fully prevented in a peer-to-peer game that runs on your own PC. The project does three things, in order of strength:
 
-1. **Version and code proof** (`scripts/integrity.py`). Each release generates `integrity-manifest.txt` listing its code files with hashes. At sign-in your PC sends the hash of its code; the server compares it with the releases it accepts. Modes in `server.json`:
+1. **Version and code proof** (`scripts/integrity.py`). Each release generates `integrity-manifest.txt` listing its code files with hashes. The signed Quest runtime includes the digest of that release manifest and sends it at sign-in. The server compares the reported version and digest with its configured releases. Modes in `server.json`:
    - `off` – nothing checked;
    - `log` – unknown or missing proofs are accepted and written to the log;
-   - `enforce` – unknown, old or missing proofs are refused (**what the public server runs**).
+   - `enforce` – unknown, old or missing proofs are refused.
    This makes casual edits and old versions visible. A determined cheater who copies the right hash is not stopped: it is a speed bump, not a lock.
 2. **Moderation.** Bans by account or IP (permanent or timed), an immediate kick, and a moderation log via [SplatPc-Server](https://github.com/lgicbd/SplatPc-Server).
 3. **Server-side hygiene.** Rate limits, validated pseudos, no admin route exposed, a hardened sign-up path.

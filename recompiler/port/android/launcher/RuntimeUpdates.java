@@ -1,7 +1,6 @@
 package org.rebrewu.splatoon;
 
 import android.content.Context;
-import android.os.Build;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -195,15 +194,14 @@ final class RuntimeUpdates {
     void check(InstalledGame game, String feedOverride) throws IOException, JSONException, GeneralSecurityException {
         String key = packaged.optString("update_key");
         String feed = feedOverride.isEmpty() ? packaged.optString("update_url") : feedOverride;
-        if (key.isEmpty() || feed.isEmpty() || Build.VERSION.SDK_INT < 33) return;
+        if (key.isEmpty() || feed.isEmpty()) return;
         int launcher = packaged.optInt("version_code");
-        HttpURLConnection metadata = open(feed);
-        Release release;
-        try (InputStream input = metadata.getInputStream()) {
-            release = new Release(new JSONObject(LauncherFiles.read(input, LauncherFiles.JSON_LIMIT)), key);
-        } finally {
-            metadata.disconnect();
+        Release release = fetchRelease(feed, key);
+        if (release == null && feedOverride.isEmpty()) {
+            String fallback = packaged.optString("update_fallback_url");
+            if (!fallback.isEmpty() && !fallback.equals(feed)) release = fetchRelease(fallback, key);
         }
+        if (release == null) return;
         JSONObject state = readState();
         JSONObject candidate = state.optJSONObject("candidate");
         int current = candidate == null ? launcher : Math.max(launcher, candidate.optInt("version_code"));
@@ -231,6 +229,18 @@ final class RuntimeUpdates {
             state.put("attempts", 0);
             LauncherFiles.write(state(), state.toString());
             LauncherFiles.write(status(), UPDATE_READY);
+        }
+    }
+
+    private static Release fetchRelease(String feed, String key) throws IOException, JSONException, GeneralSecurityException {
+        HttpURLConnection response = open(feed);
+        try {
+            if (response.getResponseCode() == HttpURLConnection.HTTP_NOT_FOUND) return null;
+            try (InputStream input = response.getInputStream()) {
+                return new Release(new JSONObject(LauncherFiles.read(input, LauncherFiles.JSON_LIMIT)), key);
+            }
+        } finally {
+            response.disconnect();
         }
     }
 

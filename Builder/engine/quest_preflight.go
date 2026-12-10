@@ -145,6 +145,10 @@ func (d QuestDevice) checkFreeSpace(ctx context.Context, need uint64) error {
 	if d.shell(ctx, "test -f "+shellQuote(questStaging+"/content.json")) == nil {
 		need = questHeadroom
 	}
+	return d.checkAvailableQuestSpace(ctx, need)
+}
+
+func (d QuestDevice) checkAvailableQuestSpace(ctx context.Context, need uint64) error {
 	out, err := d.run(ctx, "shell", "df -k /sdcard")
 	if err != nil {
 		return nil

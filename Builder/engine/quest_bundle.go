@@ -128,7 +128,7 @@ func verifyQuestBundleFiles(dir string, game questGameDescriptor) error {
 	return nil
 }
 
-// ExportQuestBundle writes a shareable game ZIP to the chosen folder.
+// ExportQuestBundle writes a personal game backup to the chosen folder.
 func ExportQuestBundle(ctx context.Context, source, destination string) (string, error) {
 	raw, err := os.ReadFile(filepath.Join(source, questBundleDescriptor))
 	if err != nil {

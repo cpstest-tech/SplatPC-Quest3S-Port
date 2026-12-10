@@ -279,6 +279,10 @@ func (v *StepSettingsView) initUI() {
 	})
 
 	v.nextBtn = widget.NewButtonWithIcon(v.wizard.tr("continue"), theme.NavigateNextIcon(), func() {
+		if err := settings.ValidateQuestPlayerName(cfg.PlayerName, cfg.EnableOnline); err != nil {
+			dialog.ShowInformation(v.wizard.tr("settings"), v.wizard.tr(err.Error()), v.wizard.window)
+			return
+		}
 		v.wizard.GoToStep(StepBuildConfig)
 	})
 	v.nextBtn.Importance = widget.HighImportance
