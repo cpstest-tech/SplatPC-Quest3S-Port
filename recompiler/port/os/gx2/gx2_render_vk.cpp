@@ -3395,9 +3395,7 @@ void gx2_render_present(void* sdl_window, bool gamepad_mode) {
     if (gx2xr::active()) {
         gx2vk::Image* pad = S.scan_image[1];
         const bool shown = !gamepad_mode && pad && pad->image && S.scan_w[1] && S.scan_h[1];
-        gx2xr::set_gamepad_image(shown ? pad->image : VK_NULL_HANDLE, shown ? pad->desc.format : VK_FORMAT_UNDEFINED,
-                                 shown ? std::min(S.scan_w[1], pad->desc.width) : 0,
-                                 shown ? std::min(S.scan_h[1], pad->desc.height) : 0);
+        gx2xr::set_gamepad_image(shown ? pad : nullptr, S.scan_w[1], S.scan_h[1]);
     }
     // 120 FPS (gx2_frame_interp.h): this frame is held and presented after
     // the in-between frame the render thread draws next.

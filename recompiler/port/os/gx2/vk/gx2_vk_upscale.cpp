@@ -68,6 +68,10 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) + crop.origin;
     vec3 shown = texelFetch(shown_frame, p, 0).rgb;
     vec3 scene = texelFetch(scene_frame, p, 0).rgb;
+    if (all(equal(shown, scene))) {
+        color = vec4(0.0);
+        return;
+    }
     // Compared close to display encoding, so dark HUD parts count as much as bright ones.
     vec3 change = abs(sqrt(shown) - sqrt(scene));
     float alpha = smoothstep(0.0, 0.06, max(change.r, max(change.g, change.b)));

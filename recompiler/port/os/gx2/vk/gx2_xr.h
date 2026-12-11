@@ -57,7 +57,7 @@ bool active();
 bool present(gx2vk::Image& source, uint32_t width, uint32_t height);
 // Render thread, before present(): the GamePad image (same layout and byte
 // rules as `source`) for the wrist map; a null image hides it.
-void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height);
+void set_gamepad_image(const gx2vk::Image* image, uint32_t width, uint32_t height);
 // Render thread, before present(): the frame without its HUD, in the size and
 // format of the next present()'s `source`; null when the frame has none. The
 // HUD then goes on its own head-locked layer.

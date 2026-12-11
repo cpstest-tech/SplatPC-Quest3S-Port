@@ -3102,6 +3102,13 @@ bool present(Image& source, uint32_t width, uint32_t height) {
     leave_rendering();
     bool xr_shown = false;
     const bool xr_active = gx2xr::active();
+    const auto skip_window = [&] {
+        if (xr_active) {
+            if (has_recorded_commands()) submit(false);
+            ++s_presents;
+        }
+        return xr_shown;
+    };
     if (xr_active) {
         render_vr_menu();
         xr_shown = gx2xr::present(source, std::min(width, source.desc.width), std::min(height, source.desc.height));
@@ -3111,35 +3118,41 @@ bool present(Image& source, uint32_t width, uint32_t height) {
 #ifdef RBREW_QUEST_RUNTIME
         if (xr_shown) rbrew_quest_mark_runtime_ready();
 #endif
-        if (!s_surface) {
-            if (!xr_shown) submit(false);
-            ++s_presents;
-            return xr_shown;
-        }
     }
-    if (!s_surface) return false;
+    if (!s_surface) return skip_window();
+    const bool optional_mirror = xr_active && !s_capture_presents;
+    if (optional_mirror && (SDL_GetWindowFlags(s_window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)))
+        return skip_window();
     const VkExtent2D drawable = drawable_extent();
-    if (!drawable.width || !drawable.height) {
-        if (xr_active && !xr_shown) submit(false);
-        return xr_active ? xr_shown : false;
-    }
+    if (!drawable.width || !drawable.height) return skip_window();
     const bool changed = !s_swapchain.swapchain || drawable.width != s_swapchain.drawable.width ||
                          drawable.height != s_swapchain.drawable.height ||
                          s_swapchain.gsync != rbrew_settings::g_gsync.load(std::memory_order_relaxed);
-    if (changed && !recreate_swapchain(drawable)) return false;
+    if (changed && !recreate_swapchain(drawable)) return skip_window();
     auto& slot_serial = s_swapchain.slot_serial[s_swapchain.slot];
-    // Bound the frames in flight like a GPU driver does at swap; this waits
-    // for GPU work three presents back, never for a display refresh.
-    if (slot_serial) wait_serial(slot_serial);
-    VkSemaphore acquired = s_swapchain.acquired[s_swapchain.slot];
+    if (slot_serial) {
+        if (optional_mirror) {
+            // The desktop mirror can drop a frame when its previous blit is still in flight.
+            if (slot_serial > completed_serial()) return skip_window();
+        } else {
+            wait_serial(slot_serial);
+        }
+    }
+    const VkSemaphore acquired = s_swapchain.acquired[s_swapchain.slot];
+    const uint64_t acquire_timeout = optional_mirror ? 0 : UINT64_MAX;
     uint32_t index = 0;
     VkResult result =
-        vkAcquireNextImageKHR(s_device, s_swapchain.swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
+        vkAcquireNextImageKHR(s_device, s_swapchain.swapchain, acquire_timeout, acquired, VK_NULL_HANDLE, &index);
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-        if (!recreate_swapchain(drawable_extent())) return false;
-        result = vkAcquireNextImageKHR(s_device, s_swapchain.swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
+        if (optional_mirror) {
+            s_swapchain.drawable = {};
+            return skip_window();
+        }
+        if (!recreate_swapchain(drawable_extent())) return skip_window();
+        result =
+            vkAcquireNextImageKHR(s_device, s_swapchain.swapchain, acquire_timeout, acquired, VK_NULL_HANDLE, &index);
     }
-    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return false;
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return skip_window();
 #if defined(__ANDROID__)
     update_frame_rate_hint();
 #endif
@@ -3262,7 +3275,8 @@ bool present(Image& source, uint32_t width, uint32_t height) {
         result = vkQueuePresentKHR(s_queue, &present);
     }
     ++s_presents;
-    const bool recreate = needs_swapchain_recreation(result);
+    // A suboptimal mirror is still usable. The drawable-size check handles real resizes.
+    const bool recreate = optional_mirror ? result == VK_ERROR_OUT_OF_DATE_KHR : needs_swapchain_recreation(result);
     // Heartbeat in the diagnostics event log: shows whether the window still
     // gets pictures when the screen looks frozen.
     if (s_presents % 600 == 0 || recreate || (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)) {
@@ -3272,13 +3286,18 @@ bool present(Image& source, uint32_t width, uint32_t height) {
         SplatoonDiagnostics::RecordEvent(SplatoonDiagnostics::EventCategory::Graphics,
                                          SplatoonDiagnostics::EventSeverity::Info, 0, message);
     }
-    if (recreate) recreate_swapchain(drawable_extent());
+    if (recreate) {
+        if (optional_mirror)
+            s_swapchain.drawable = {};
+        else
+            recreate_swapchain(drawable_extent());
+    }
     poll_completed();
     const bool presented = result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
 #if defined(__ANDROID__)
     if (presented) report_android_present_timing();
 #endif
-    return presented;
+    return xr_shown || presented;
 }
 
 // ---------------------------------------------------------------------------

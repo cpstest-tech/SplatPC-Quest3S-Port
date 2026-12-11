@@ -144,6 +144,7 @@ struct Swapchain {
     uint32_t width = 0, height = 0;
     uint32_t pending = UINT32_MAX;
     uint64_t last_write = 0;
+    uint64_t source_generation = 0;
     bool released = false; // an image was written: layers may show it
     bool ready() const { return handle && released; }
 };
@@ -162,6 +163,7 @@ struct SourceImage {
     VkImage image = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0;
+    uint64_t generation = 0;
 } s_gamepad_source;
 
 // What the render thread last put in the swapchains, for the frame thread's layers (under gx2vk::queue_mutex()).
@@ -174,7 +176,7 @@ struct Content {
 #endif
     rbrew_vr::RenderedView view;
     uint32_t sequence = 0;                     // counts the first-person images
-    std::array<float, 2> overscan{1.0f, 1.0f}; // the swapchain's size over the frame's, around it (repeated edge)
+    float layer_half_x = 0, layer_half_y = 0;  // projection FOV including the repeated edge
     bool hud = false;                          // the HUD is on its own layer (s_hud), not in the projection
     std::array<float, 2> hud_size{};           // metres, at kHudDistance
     bool wrist = false;                        // the wrist map is shown
@@ -453,6 +455,12 @@ struct TurnStats {
 };
 TurnStats s_turn_stats;
 
+struct ScanoutStats {
+    std::chrono::steady_clock::time_point start{};
+    uint32_t frames = 0, screen_copies = 0, screen_timeouts = 0, pad_copies = 0, pad_reused = 0;
+};
+ScanoutStats s_scanout_stats; // render thread
+
 bool perf_log_enabled() {
     static const bool enabled = [] {
 #if defined(__ANDROID__)
@@ -467,6 +475,16 @@ bool perf_log_enabled() {
     return enabled;
 }
 
+void report_scanout() {
+    auto& stats = s_scanout_stats;
+    const auto now = std::chrono::steady_clock::now();
+    if (!stats.frames) stats.start = now;
+    if (now - stats.start < std::chrono::seconds(2)) return;
+    RBREW_LOG_INFO("xr_perf", "scanout: frames %u screen copies %u timeouts %u | gamepad copies %u reused %u\n",
+                   stats.frames, stats.screen_copies, stats.screen_timeouts, stats.pad_copies, stats.pad_reused);
+    stats = {now};
+}
+
 double deg(float radians) {
     return radians / rbrew_vr::kDegreesToRadians;
 }
@@ -474,8 +492,8 @@ double deg(float radians) {
 void report_turn(TurnStats& t, double now) {
     if (t.start == 0) t.start = now;
     if (now - t.start < 2.0) return;
-    if (t.frames) {
 #if defined(__ANDROID__)
+    if (t.frames) {
         __android_log_print(ANDROID_LOG_DEBUG, "SplatQuestPerf",
                             "vr turn: frames %u images %u age %.1f ms lead %.1f ms | offset %.2f max %.2f deg | "
                             "uncovered %.2f max %.2f deg, frames %.1f%% | eye fov %.1f %.1f %.1f %.1f / %.1f %.1f "
@@ -487,19 +505,22 @@ void report_turn(TurnStats& t, double now) {
                             deg(t.eyes[1].up), deg(t.eyes[1].down), t.loops,
                             t.loops ? t.lock_wait / t.loops * 1e3 : 0.0, t.lock_wait_max * 1e3,
                             t.loops ? t.end / t.loops * 1e3 : 0.0, t.end_max * 1e3);
+    }
 #else
+    if (t.loops) {
         RBREW_LOG_INFO("xr_perf",
                        "vr turn: frames %u images %u age %.1f ms lead %.1f ms | offset %.2f max %.2f deg | "
                        "uncovered %.2f max %.2f deg, frames %.1f%% | eye fov %.1f %.1f %.1f %.1f / %.1f %.1f "
                        "%.1f %.1f | loop %u lock %.2f max %.2f ms end %.2f max %.2f ms\n",
                        t.frames, t.images, t.images ? t.age / t.images * 1e3 : 0.0, s_latency.value() * 1e3,
-                       t.offset / t.frames, t.offset_max, t.uncovered / t.frames, t.uncovered_max,
-                       100.0 * t.uncovered_frames / t.frames, deg(t.eyes[0].left), deg(t.eyes[0].right),
-                       deg(t.eyes[0].up), deg(t.eyes[0].down), deg(t.eyes[1].left), deg(t.eyes[1].right),
-                       deg(t.eyes[1].up), deg(t.eyes[1].down), t.loops, t.loops ? t.lock_wait / t.loops * 1e3 : 0.0,
-                       t.lock_wait_max * 1e3, t.loops ? t.end / t.loops * 1e3 : 0.0, t.end_max * 1e3);
-#endif
+                       t.frames ? t.offset / t.frames : 0.0, t.offset_max, t.frames ? t.uncovered / t.frames : 0.0,
+                       t.uncovered_max, t.frames ? 100.0 * t.uncovered_frames / t.frames : 0.0, deg(t.eyes[0].left),
+                       deg(t.eyes[0].right), deg(t.eyes[0].up), deg(t.eyes[0].down), deg(t.eyes[1].left),
+                       deg(t.eyes[1].right), deg(t.eyes[1].up), deg(t.eyes[1].down), t.loops,
+                       t.loops ? t.lock_wait / t.loops * 1e3 : 0.0, t.lock_wait_max * 1e3, t.end / t.loops * 1e3,
+                       t.end_max * 1e3);
     }
+#endif
     t = {};
     t.start = now;
 }
@@ -532,7 +553,6 @@ void measure_turn(const XrFrameState& state, rbrew_vr::Quat layer, float half_x,
     t.uncovered += uncovered;
     t.uncovered_max = std::max<double>(t.uncovered_max, uncovered);
     t.uncovered_frames += uncovered > 0.1f;
-    report_turn(t, double(state.predictedDisplayTime) * 1e-9);
 }
 
 XrPosef to_xr(const rbrew_vr::Pose& pose) {
@@ -896,9 +916,11 @@ public:
         const XrResult result = x.xrWaitSwapchainImage(chain.handle, &wait);
         // A timed-out image remains acquired. Try it on the next guest frame while the compositor uses
         // the most recently released image.
-        if (result == XR_TIMEOUT_EXPIRED || !ok(result, "xrWaitSwapchainImage")) {
+        if (result == XR_TIMEOUT_EXPIRED) {
+            if (&chain == &s_screen && perf_log_enabled()) ++s_scanout_stats.screen_timeouts;
             return VK_NULL_HANDLE;
         }
+        if (!ok(result, "xrWaitSwapchainImage")) return VK_NULL_HANDLE;
         m_chains[m_count++] = &chain;
         return chain.images[chain.pending].image;
     }
@@ -1066,16 +1088,12 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
     if (c.first_person) {
         // The game rendered this image from `head` with a symmetric frustum: both eyes see it at that
         // pose (no stereo depth yet), and the compositor reprojects it to each display frame.
-        const float half_y = 0.5f * c.view.fovy * rbrew_vr::kDegreesToRadians;
-        const float aspect = c.view.aspect;
-        const float half_x = std::atan(std::tan(half_y) * aspect);
-        const float layer_x = std::atan(std::tan(half_x) * c.overscan[0]);
-        const float layer_y = std::atan(std::tan(half_y) * c.overscan[1]);
+        const float layer_x = c.layer_half_x, layer_y = c.layer_half_y;
         const double display = double(state.predictedDisplayTime) * 1e-9;
         static uint32_t shown = 0;
         // The head moves on while an image stays up for several display frames: every one of them counts.
         s_latency.add(display - c.view.time);
-        if (std::exchange(shown, c.sequence) != c.sequence) {
+        if (perf_log_enabled() && std::exchange(shown, c.sequence) != c.sequence) {
             s_turn_stats.age += display - c.view.time;
             ++s_turn_stats.images;
         }
@@ -1083,7 +1101,6 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
         // The test turn moves no real head: the layer goes where a head turning that way would see it.
         if (test_turn().active())
             head.orientation = rbrew_vr::yaw_rotation(-test_turn().yaw(display)) * head.orientation;
-        if (perf_log_enabled()) measure_turn(state, head.orientation, layer_x, layer_y);
         for (XrCompositionLayerProjectionView& view : layers.views) {
             view = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
             view.pose = to_xr(head);
@@ -1343,6 +1360,7 @@ void frame_loop() {
 #endif
     rbrew_set_thread_role(RbrewThreadRole::Frame);
     register_thread(ThreadKind::RendererMain);
+    const bool perf = perf_log_enabled();
     while (!s_stop.load()) {
         poll_events();
         if (!s_running.load()) {
@@ -1362,11 +1380,13 @@ void frame_loop() {
         TurnStats& t = s_turn_stats;
         XrFrameBeginInfo begin_info{XR_TYPE_FRAME_BEGIN_INFO};
         {
-            const auto asked = Clock::now();
+            const auto asked = perf ? Clock::now() : Clock::time_point{};
             std::lock_guard lock(gx2vk::queue_mutex());
-            const double waited = seconds(asked);
-            t.lock_wait += waited;
-            t.lock_wait_max = std::max(t.lock_wait_max, waited);
+            if (perf) {
+                const double waited = seconds(asked);
+                t.lock_wait += waited;
+                t.lock_wait_max = std::max(t.lock_wait_max, waited);
+            }
             if (!ok(x.xrBeginFrame(s_session, &begin_info), "xrBeginFrame")) continue;
         }
         s_rendering = bool(state.shouldRender);
@@ -1378,25 +1398,39 @@ void frame_loop() {
             hands = s_frame;
         }
         update_panels(hands, double(state.predictedDisplayPeriod) * 1e-9);
-        const auto asked = Clock::now();
-        std::lock_guard lock(gx2vk::queue_mutex());
-        const double waited = seconds(asked);
-        t.lock_wait += waited;
-        t.lock_wait_max = std::max(t.lock_wait_max, waited);
         Layers layers;
-        build_layers(layers, state, hands);
-        if (state.shouldRender) add_panels(layers);
-        XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
-        end.displayTime = state.predictedDisplayTime;
-        end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        end.layerCount = layers.count;
-        end.layers = layers.list;
-        const auto ending = Clock::now();
-        ok(x.xrEndFrame(s_session, &end), "xrEndFrame");
-        const double ended = seconds(ending);
-        t.end += ended;
-        t.end_max = std::max(t.end_max, ended);
-        ++t.loops;
+        {
+            const auto asked = perf ? Clock::now() : Clock::time_point{};
+            std::lock_guard lock(gx2vk::queue_mutex());
+            if (perf) {
+                const double waited = seconds(asked);
+                t.lock_wait += waited;
+                t.lock_wait_max = std::max(t.lock_wait_max, waited);
+            }
+            build_layers(layers, state, hands);
+            if (state.shouldRender) add_panels(layers);
+            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+            end.displayTime = state.predictedDisplayTime;
+            end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            end.layerCount = layers.count;
+            end.layers = layers.list;
+            const auto ending = perf ? Clock::now() : Clock::time_point{};
+            ok(x.xrEndFrame(s_session, &end), "xrEndFrame");
+            if (perf) {
+                const double ended = seconds(ending);
+                t.end += ended;
+                t.end_max = std::max(t.end_max, ended);
+                ++t.loops;
+            }
+        }
+        if (perf) {
+            if (layers.projection.viewCount) {
+                const auto& eye = layers.views[0];
+                const auto& q = eye.pose.orientation;
+                measure_turn(state, {q.x, q.y, q.z, q.w}, eye.fov.angleRight, eye.fov.angleUp);
+            }
+            report_turn(t, double(state.predictedDisplayTime) * 1e-9);
+        }
     }
 }
 
@@ -1609,6 +1643,8 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     if (world && (upscale || border[0] || border[1]) && !s_upscale_rejected)
         input = s_upscale.prepare(world, srgb_of(format));
 
+    const bool perf = perf_log_enabled();
+    if (perf) report_scanout();
     std::lock_guard lock(gx2vk::queue_mutex());
     if (!s_running.load() || !s_rendering.load()) return false;
     Batch batch;
@@ -1638,10 +1674,16 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     // The map at half the frame rate, and at once when it appears.
     static bool wrist_shown = false;
     static uint32_t wrist_frames = 0;
+    bool pad_copied = false;
     if ((pad_screen || (wrist && (!wrist_shown || ++wrist_frames % 2 == 0))) &&
-        ensure_swapchain(s_gamepad, pad.format, pad.width, pad.height))
-        if (const VkImage target = batch.acquire(s_gamepad))
+        ensure_swapchain(s_gamepad, pad.format, pad.width, pad.height)) {
+        if (s_gamepad.ready() && s_gamepad.source_generation == pad.generation) {
+            if (perf) ++s_scanout_stats.pad_reused;
+        } else if (const VkImage target = batch.acquire(s_gamepad)) {
             record_copy(batch.cmd(), pad.image, target, pad.width, pad.height);
+            pad_copied = true;
+        }
+    }
     wrist_shown = wrist;
     const bool gauge_ready = gauge && update_gauge(batch, ink);
     if (first_person && view.aim_valid && !s_reticle.ready() &&
@@ -1654,9 +1696,16 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
         if (const VkImage target = batch.acquire(s_menu))
             record_copy(batch.cmd(), menu.image, target, menu.width, menu.height);
     batch.finish();
+    pad_copied = pad_copied && s_gamepad.pending == UINT32_MAX && s_gamepad.released;
+    if (pad_copied) s_gamepad.source_generation = pad.generation;
 
     Content& c = s_content;
     copied = copied && s_screen.pending == UINT32_MAX && s_screen.released;
+    if (perf) {
+        ++s_scanout_stats.frames;
+        s_scanout_stats.screen_copies += copied;
+        s_scanout_stats.pad_copies += pad_copied;
+    }
     if (copied) {
         const bool upscaled = input && upscale;
         const auto filters = projection_filters(upscaled, options.antialias);
@@ -1664,8 +1713,13 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
             RBREW_LOG_INFO("xr", "first-person scanout %ux%u -> %ux%u, spatial AA %d, compositor flags 0x%llx", width,
                            height, s_screen.width, s_screen.height, int(upscaled && options.antialias),
                            static_cast<unsigned long long>(filters));
-        c.overscan = input ? std::array{float(padded[0]) / float(frame[0]), float(padded[1]) / float(frame[1])}
-                           : std::array{1.0f, 1.0f};
+        if (first_person) {
+            const float tan_y = std::tan(0.5f * view.fovy * rbrew_vr::kDegreesToRadians);
+            const float scale_x = input ? float(padded[0]) / float(frame[0]) : 1.0f;
+            const float scale_y = input ? float(padded[1]) / float(frame[1]) : 1.0f;
+            c.layer_half_x = std::atan(tan_y * view.aspect * scale_x);
+            c.layer_half_y = std::atan(tan_y * scale_y);
+        }
         c.first_person = first_person;
         c.projection_filters = filters;
         c.view = view;
@@ -1682,8 +1736,10 @@ bool present(gx2vk::Image& source, uint32_t width, uint32_t height) {
     return copied;
 }
 
-void set_gamepad_image(VkImage image, VkFormat format, uint32_t width, uint32_t height) {
-    s_gamepad_source = {image, format, width, height};
+void set_gamepad_image(const gx2vk::Image* image, uint32_t width, uint32_t height) {
+    s_gamepad_source = image ? SourceImage{image->image, image->desc.format, std::min(width, image->desc.width),
+                                           std::min(height, image->desc.height), image->content_generation}
+                             : SourceImage{};
 }
 
 void set_scene_image(gx2vk::Image* scene) {
@@ -1758,9 +1814,13 @@ void shutdown() {
     s_upscale.shutdown();
     s_hud_extract.shutdown();
     s_scene_source = nullptr;
+    s_gamepad_source = {};
+    s_menu_source = {};
     s_upscale_rejected = false;
     s_gauge_back_color = s_gauge_fill_color = -1;
     s_content = {};
+    s_turn_stats = {};
+    s_scanout_stats = {};
     s_rendering = false;
     for (XrSpace* space : {&s_view_space, &s_grip_space[0], &s_grip_space[1], &s_aim_space[0], &s_aim_space[1]}) {
         if (*space) x.xrDestroySpace(*space);
@@ -1811,7 +1871,7 @@ bool active() {
 bool present(gx2vk::Image&, uint32_t, uint32_t) {
     return false;
 }
-void set_gamepad_image(VkImage, VkFormat, uint32_t, uint32_t) {}
+void set_gamepad_image(const gx2vk::Image*, uint32_t, uint32_t) {}
 void set_scene_image(gx2vk::Image*) {}
 bool read_pad(Pad&) {
     return false;

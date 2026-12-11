@@ -31,7 +31,7 @@ void check_spatial_upscale() {
     desc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     desc.flags = 0;
     require(gx2vk::create_image(output, desc), "cannot create output image for upscaling");
-    auto upload_edge = [&](bool diagonal) {
+    auto upload_edge = [&](gx2vk::Image& image, bool diagonal) {
         const auto upload = gx2vk::upload(4 * 4 * 4, 4);
         require(upload.data != nullptr, "cannot upload source image");
         for (unsigned y = 0; y < 4; ++y)
@@ -43,8 +43,8 @@ void check_spatial_upscale() {
         const VkBufferImageCopy copy{upload.offset, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {4, 4, 1}};
         const VkCommandBuffer cb = gx2vk::cmd();
         gx2vk::barrier_if_dirty();
-        vkCmdCopyBufferToImage(cb, upload.buffer, source.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
-        gx2vk::note_gpu_write(source);
+        vkCmdCopyBufferToImage(cb, upload.buffer, image.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        gx2vk::note_gpu_write(image);
     };
 
     gx2vk::SpatialUpscale pass;
@@ -74,7 +74,7 @@ void check_spatial_upscale() {
         require(gx2vk::read_image(output, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6, 8, pixels), "cannot read upscaled image");
         return pixels;
     };
-    upload_edge(false);
+    upload_edge(source, false);
     const auto pixels = render(false);
     for (unsigned channel = 0; channel < 3; ++channel) {
         require(std::abs(int(pixels[channel]) - 64) <= 1, "upscaling changed the source's sRGB color");
@@ -85,7 +85,7 @@ void check_spatial_upscale() {
                 "sharpening exceeded the local color range");
     }
     require(pixels == render(true), "edge smoothing changed horizontal lines or flat colors");
-    upload_edge(true);
+    upload_edge(source, true);
     const auto diagonal = render(false);
     const auto smoothed = render(true);
     auto edge_step = [](const std::vector<uint8_t>& image) {
@@ -101,7 +101,26 @@ void check_spatial_upscale() {
         return total;
     };
     require(edge_step(smoothed) < edge_step(diagonal), "edge smoothing did not soften the diagonal staircase");
+    gx2vk::Image scene;
+    require(gx2vk::create_image(scene, source.desc), "cannot create HUD comparison image");
+    upload_edge(scene, false);
+    gx2vk::HudExtract hud;
+    require(hud.prepare(source, scene, output.desc.format), "cannot initialize the HUD extraction pass");
+    const VkCommandBuffer cb = gx2vk::cmd();
+    gx2vk::barrier_if_dirty();
+    transition(cb, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    hud.record(cb, {0, 1}, {2, 2}, target, output.desc.format);
+    transition(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    std::vector<uint8_t> hud_pixels;
+    require(gx2vk::read_image(output, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 2, 2, hud_pixels), "cannot read extracted HUD");
+    for (unsigned channel = 0; channel < 3; ++channel)
+        require(std::abs(int(hud_pixels[channel]) - 160) <= 1, "HUD extraction changed the visible pixel's color");
+    require(hud_pixels[3] == 255, "HUD extraction lost the visible pixel");
+    for (size_t byte = 4; byte < hud_pixels.size(); ++byte)
+        require(hud_pixels[byte] == 0, "matching scene pixels must be transparent in the HUD");
+    hud.shutdown();
     pass.shutdown();
+    gx2vk::destroy_image(scene);
     gx2vk::destroy_image(source);
     gx2vk::destroy_image(output);
 }
