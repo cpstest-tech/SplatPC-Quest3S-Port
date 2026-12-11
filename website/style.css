@@ -90,6 +90,7 @@ footer p { max-width: 37rem; font-size: .9rem; }
 .downloads p { margin-block: .75rem 1.5rem; }
 .packages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1.25rem; }
 .package { display: grid; align-content: start; gap: .5rem; padding: 1.35rem; background: var(--orange); border: 3px solid var(--ink); border-radius: .8rem; box-shadow: 4px 5px var(--ink); text-decoration: none; }
-.package strong { font: 2rem/1 Lilita, system-ui, sans-serif; }
+.package strong { display: flex; align-items: center; gap: .55rem; font: 2rem/1 Lilita, system-ui, sans-serif; }
+.os-icon { flex: 0 0 auto; fill: currentColor; }
 .package b { text-decoration: underline; text-underline-offset: .2em; }
 .package:hover { background: #ffab58; transform: translateY(-2px); }
