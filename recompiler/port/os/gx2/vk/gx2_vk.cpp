@@ -1529,8 +1529,12 @@ bool init(SDL_Window* window, bool native_depth) {
         messenger.pfnUserCallback = debug_callback;
         if (s_caps.validation) vkCreateDebugUtilsMessengerEXT(s_instance, &messenger, nullptr, &s_messenger);
     }
+    const bool vr_mirror = [] {
+        const char* v = std::getenv("RBREW_VR_MIRROR");
+        return v && v[0] == '1';
+    }();
     const VkPhysicalDevice xr_physical = xr ? gx2xr::vulkan_physical_device(s_instance) : VK_NULL_HANDLE;
-    if (window && !xr && !SDL_Vulkan_CreateSurface(window, s_instance, &s_surface)) {
+    if (window && (!xr || vr_mirror) && !SDL_Vulkan_CreateSurface(window, s_instance, &s_surface)) {
         RBREW_LOG_FATAL("vk", "FATAL: SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
         return false;
     }
@@ -3096,23 +3100,29 @@ bool present(Image& source, uint32_t width, uint32_t height) {
         s_last_present_w = s_last_present_h = 0;
     }
     leave_rendering();
-    if (gx2xr::active()) {
+    bool xr_shown = false;
+    const bool xr_active = gx2xr::active();
+    if (xr_active) {
         render_vr_menu();
-        const bool shown =
-            gx2xr::present(source, std::min(width, source.desc.width), std::min(height, source.desc.height));
-        if (!shown) submit(false);
+        xr_shown = gx2xr::present(source, std::min(width, source.desc.width), std::min(height, source.desc.height));
 #if defined(__ANDROID__)
-        if (shown) report_android_present_timing();
+        if (xr_shown) report_android_present_timing();
 #endif
 #ifdef RBREW_QUEST_RUNTIME
-        if (shown) rbrew_quest_mark_runtime_ready();
+        if (xr_shown) rbrew_quest_mark_runtime_ready();
 #endif
-        ++s_presents;
-        return shown;
+        if (!s_surface) {
+            if (!xr_shown) submit(false);
+            ++s_presents;
+            return xr_shown;
+        }
     }
     if (!s_surface) return false;
     const VkExtent2D drawable = drawable_extent();
-    if (!drawable.width || !drawable.height) return false;
+    if (!drawable.width || !drawable.height) {
+        if (xr_active && !xr_shown) submit(false);
+        return xr_active ? xr_shown : false;
+    }
     const bool changed = !s_swapchain.swapchain || drawable.width != s_swapchain.drawable.width ||
                          drawable.height != s_swapchain.drawable.height ||
                          s_swapchain.gsync != rbrew_settings::g_gsync.load(std::memory_order_relaxed);
@@ -3178,7 +3188,8 @@ bool present(Image& source, uint32_t width, uint32_t height) {
         if ((s_presents & 63) == 0) std::fflush(present_log);
     }
     // Captured presents feed exact image tests: they never carry an overlay.
-    if (!s_capture_presents) {
+    // In VR mode, ImGui is rendered to its own OpenXR menu panel by render_vr_menu().
+    if (!s_capture_presents && !xr_active) {
         if (gx2_imgui::ensure_ready(s_window, s_instance, s_physical, s_device, s_queue_family, s_queue,
                                     s_swapchain.format, uint32_t(s_swapchain.images.size()))) {
             if (ImDrawData* overlay = gx2_imgui::begin_frame(s_swapchain.extent))
