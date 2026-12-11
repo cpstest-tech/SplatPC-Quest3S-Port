@@ -18,9 +18,8 @@
 // rate. The render thread only copies each guest frame into the swapchains.
 // Both hold gx2vk::queue_mutex() around anything that may use the queue.
 //
-// Built only on Android with OpenXR headers (RBREW_OPENXR). Requested with
-// RBREW_XR=1, which the VR APK's activity sets; anything that fails falls
-// back to the flat Android surface.
+// Built on Android, Linux and Windows with OpenXR headers (RBREW_OPENXR). Requested
+// with RBREW_XR=1; anything that fails falls back to the flat surface.
 #pragma once
 #include <volk.h>
 #include <cstdint>

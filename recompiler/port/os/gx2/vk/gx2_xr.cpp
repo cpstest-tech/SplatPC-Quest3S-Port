@@ -1,6 +1,6 @@
 #include "gx2_xr.h"
 
-#if defined(__ANDROID__) && defined(RBREW_OPENXR)
+#if defined(RBREW_OPENXR)
 #include "gx2_vk.h"
 #include "gx2_vk_upscale.h"
 #include "gx2_imgui_overlay.h"
@@ -10,6 +10,7 @@
 #include "../../../runtime/host_thread_role.h"
 #include "../../../runtime/rbrew_diagnostics.h"
 #include <SDL.h>
+#if defined(__ANDROID__)
 #include <SDL_system.h>
 #include <android/log.h>
 #include <sys/system_properties.h>
@@ -17,6 +18,19 @@
 #include <jni.h>
 #include <pthread.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -33,10 +47,17 @@
 #include <vector>
 
 #define XR_NO_PROTOTYPES
+#if defined(__ANDROID__)
 #define XR_USE_PLATFORM_ANDROID
+#endif
 #define XR_USE_GRAPHICS_API_VULKAN
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+
+#if defined(_WIN32) && defined(RBREW_OPENXR_STATIC_LOADER)
+extern "C" XRAPI_ATTR XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance instance, const char* name,
+                                                                PFN_xrVoidFunction* function);
+#endif
 
 namespace gx2xr {
 namespace {
@@ -85,7 +106,10 @@ namespace {
 struct Api {
     void* library = nullptr;
     PFN_xrGetInstanceProcAddr xrGetInstanceProcAddr = nullptr;
+#if defined(__ANDROID__)
     PFN_xrInitializeLoaderKHR xrInitializeLoaderKHR = nullptr;
+    PFN_xrSetAndroidApplicationThreadKHR xrSetAndroidApplicationThreadKHR = nullptr;
+#endif
 #define RBREW_XR_DECLARE(name) PFN_##name name = nullptr;
     RBREW_XR_FUNCTIONS(RBREW_XR_DECLARE)
 #undef RBREW_XR_DECLARE
@@ -93,7 +117,6 @@ struct Api {
     PFN_xrRequestDisplayRefreshRateFB xrRequestDisplayRefreshRateFB = nullptr;
     PFN_xrEnumerateDisplayRefreshRatesFB xrEnumerateDisplayRefreshRatesFB = nullptr;
     PFN_xrPerfSettingsSetPerformanceLevelEXT xrPerfSettingsSetPerformanceLevelEXT = nullptr;
-    PFN_xrSetAndroidApplicationThreadKHR xrSetAndroidApplicationThreadKHR = nullptr;
 } x;
 
 struct Extensions {
@@ -108,7 +131,9 @@ XrSpace s_space = XR_NULL_HANDLE;
 XrSessionState s_state = XR_SESSION_STATE_UNKNOWN; // frame thread
 std::atomic<bool> s_running{false}, s_stop{false};
 std::thread s_frame_thread;
+#if defined(__ANDROID__)
 jobject s_activity = nullptr;
+#endif
 
 // Swapchains are written by the render thread and shown by the frame thread, both under gx2vk::queue_mutex().
 struct Swapchain {
@@ -142,7 +167,11 @@ struct SourceImage {
 // What the render thread last put in the swapchains, for the frame thread's layers (under gx2vk::queue_mutex()).
 struct Content {
     bool first_person = false;
+#if defined(XR_FB_composition_layer_settings)
     XrCompositionLayerSettingsFlagsFB projection_filters = 0;
+#else
+    uint64_t projection_filters = 0;
+#endif
     rbrew_vr::RenderedView view;
     uint32_t sequence = 0;                     // counts the first-person images
     std::array<float, 2> overscan{1.0f, 1.0f}; // the swapchain's size over the frame's, around it (repeated edge)
@@ -191,6 +220,7 @@ void queue_pulse(int hand, float amplitude, float seconds) {
     if (s_pulses.size() < 16) s_pulses.push_back({hand, amplitude, seconds});
 }
 
+#if defined(__ANDROID__)
 struct RegisteredThread {
     pid_t tid;
     ThreadKind kind;
@@ -198,6 +228,7 @@ struct RegisteredThread {
 };
 std::mutex s_threads_mutex;
 std::vector<RegisteredThread> s_threads;
+#endif
 std::atomic<bool> s_session_ready{false};
 
 bool ok(XrResult result, const char* what) {
@@ -207,20 +238,64 @@ bool ok(XrResult result, const char* what) {
 }
 
 bool load_loader() {
-    x.library = dlopen("libopenxr_loader.so", RTLD_NOW | RTLD_LOCAL);
+    if (x.xrGetInstanceProcAddr) {
+        return x.xrEnumerateInstanceExtensionProperties && x.xrCreateInstance;
+    }
+    const char* override_path = std::getenv("RBREW_OPENXR_LOADER");
+#if defined(__ANDROID__)
+    const char* path = (override_path && *override_path) ? override_path : "libopenxr_loader.so";
+    x.library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!x.library) {
-        RBREW_LOG_ERROR("xr", "libopenxr_loader.so not found: %s\n", dlerror());
+        RBREW_LOG_ERROR("xr", "%s not found: %s\n", path, dlerror());
         return false;
     }
     x.xrGetInstanceProcAddr = reinterpret_cast<PFN_xrGetInstanceProcAddr>(dlsym(x.library, "xrGetInstanceProcAddr"));
     if (!x.xrGetInstanceProcAddr) return false;
     x.xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR",
                             reinterpret_cast<PFN_xrVoidFunction*>(&x.xrInitializeLoaderKHR));
+    if (!x.xrInitializeLoaderKHR) return false;
+#elif defined(_WIN32)
+    if (override_path && *override_path) {
+        x.library = LoadLibraryA(override_path);
+        if (!x.library) {
+            RBREW_LOG_ERROR("xr", "%s not found (Win32 error %lu)\n", override_path, GetLastError());
+            return false;
+        }
+    } else {
+#if defined(RBREW_OPENXR_STATIC_LOADER)
+        x.xrGetInstanceProcAddr = &::xrGetInstanceProcAddr;
+#else
+        x.library = LoadLibraryA("openxr_loader.dll");
+        if (!x.library) {
+            RBREW_LOG_ERROR("xr", "openxr_loader.dll not found (Win32 error %lu)\n", GetLastError());
+            return false;
+        }
+#endif
+    }
+    if (x.library) {
+        x.xrGetInstanceProcAddr = reinterpret_cast<PFN_xrGetInstanceProcAddr>(
+            reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(x.library), "xrGetInstanceProcAddr")));
+    }
+    if (!x.xrGetInstanceProcAddr) return false;
+#else
+    if (override_path && *override_path) {
+        x.library = dlopen(override_path, RTLD_NOW | RTLD_LOCAL);
+    } else {
+        x.library = dlopen("libopenxr_loader.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!x.library) x.library = dlopen("libopenxr_loader.so", RTLD_NOW | RTLD_LOCAL);
+    }
+    if (!x.library) {
+        RBREW_LOG_ERROR("xr", "libopenxr_loader.so.1 not found: %s\n", dlerror());
+        return false;
+    }
+    x.xrGetInstanceProcAddr = reinterpret_cast<PFN_xrGetInstanceProcAddr>(dlsym(x.library, "xrGetInstanceProcAddr"));
+    if (!x.xrGetInstanceProcAddr) return false;
+#endif
     x.xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties",
                             reinterpret_cast<PFN_xrVoidFunction*>(&x.xrEnumerateInstanceExtensionProperties));
     x.xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrCreateInstance",
                             reinterpret_cast<PFN_xrVoidFunction*>(&x.xrCreateInstance));
-    return x.xrInitializeLoaderKHR && x.xrEnumerateInstanceExtensionProperties && x.xrCreateInstance;
+    return x.xrEnumerateInstanceExtensionProperties && x.xrCreateInstance;
 }
 
 template <class Function> void load_optional(bool enabled, const char* name, Function& function) {
@@ -235,7 +310,9 @@ void load_instance_functions() {
     load_optional(s_ext.refresh, "xrRequestDisplayRefreshRateFB", x.xrRequestDisplayRefreshRateFB);
     load_optional(s_ext.refresh, "xrEnumerateDisplayRefreshRatesFB", x.xrEnumerateDisplayRefreshRatesFB);
     load_optional(s_ext.perf, "xrPerfSettingsSetPerformanceLevelEXT", x.xrPerfSettingsSetPerformanceLevelEXT);
+#if defined(__ANDROID__)
     load_optional(s_ext.threads, "xrSetAndroidApplicationThreadKHR", x.xrSetAndroidApplicationThreadKHR);
+#endif
 }
 
 XrPath path(const char* text) {
@@ -378,9 +455,14 @@ TurnStats s_turn_stats;
 
 bool perf_log_enabled() {
     static const bool enabled = [] {
+#if defined(__ANDROID__)
         char level[PROP_VALUE_MAX]{};
         __system_property_get("log.tag.SplatQuestPerf", level);
         return level[0] == 'D' || level[0] == 'V';
+#else
+        const char* v = std::getenv("RBREW_VR_PERF");
+        return v && v[0] == '1';
+#endif
     }();
     return enabled;
 }
@@ -392,7 +474,8 @@ double deg(float radians) {
 void report_turn(TurnStats& t, double now) {
     if (t.start == 0) t.start = now;
     if (now - t.start < 2.0) return;
-    if (t.frames)
+    if (t.frames) {
+#if defined(__ANDROID__)
         __android_log_print(ANDROID_LOG_DEBUG, "SplatQuestPerf",
                             "vr turn: frames %u images %u age %.1f ms lead %.1f ms | offset %.2f max %.2f deg | "
                             "uncovered %.2f max %.2f deg, frames %.1f%% | eye fov %.1f %.1f %.1f %.1f / %.1f %.1f "
@@ -404,6 +487,19 @@ void report_turn(TurnStats& t, double now) {
                             deg(t.eyes[1].up), deg(t.eyes[1].down), t.loops,
                             t.loops ? t.lock_wait / t.loops * 1e3 : 0.0, t.lock_wait_max * 1e3,
                             t.loops ? t.end / t.loops * 1e3 : 0.0, t.end_max * 1e3);
+#else
+        RBREW_LOG_INFO("xr_perf",
+                       "vr turn: frames %u images %u age %.1f ms lead %.1f ms | offset %.2f max %.2f deg | "
+                       "uncovered %.2f max %.2f deg, frames %.1f%% | eye fov %.1f %.1f %.1f %.1f / %.1f %.1f "
+                       "%.1f %.1f | loop %u lock %.2f max %.2f ms end %.2f max %.2f ms\n",
+                       t.frames, t.images, t.images ? t.age / t.images * 1e3 : 0.0, s_latency.value() * 1e3,
+                       t.offset / t.frames, t.offset_max, t.uncovered / t.frames, t.uncovered_max,
+                       100.0 * t.uncovered_frames / t.frames, deg(t.eyes[0].left), deg(t.eyes[0].right),
+                       deg(t.eyes[0].up), deg(t.eyes[0].down), deg(t.eyes[1].left), deg(t.eyes[1].right),
+                       deg(t.eyes[1].up), deg(t.eyes[1].down), t.loops, t.loops ? t.lock_wait / t.loops * 1e3 : 0.0,
+                       t.lock_wait_max * 1e3, t.loops ? t.end / t.loops * 1e3 : 0.0, t.end_max * 1e3);
+#endif
+    }
     t = {};
     t.start = now;
 }
@@ -600,6 +696,7 @@ void request_performance() {
     if (cpu || gpu) RBREW_LOG_INFO("xr", "performance level %s\n", sustained ? "sustained high" : "boost");
 }
 
+#if defined(__ANDROID__)
 XrAndroidThreadTypeKHR android_thread_type(ThreadKind kind) {
     switch (kind) {
     case ThreadKind::ApplicationMain: return XR_ANDROID_THREAD_TYPE_APPLICATION_MAIN_KHR;
@@ -621,6 +718,9 @@ void apply_threads() {
            "xrSetAndroidApplicationThreadKHR");
     }
 }
+#else
+void apply_threads() {}
+#endif
 
 void poll_events() {
     XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
@@ -879,6 +979,7 @@ bool update_gauge(Batch& batch, float level) {
 
 // --- Frame thread -----------------------------------------------------------------------------------------------
 
+#if defined(XR_FB_composition_layer_settings)
 // Sharpened and supersampled by the compositor: text on the virtual screen and the map stays readable.
 XrCompositionLayerSettingsFB s_sharpen{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB, nullptr,
                                        XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB |
@@ -899,11 +1000,22 @@ XrCompositionLayerSettingsFlagsFB projection_filters(bool upscaled, bool antiali
     }
     return flags;
 }
+#else
+const void* quad_settings() {
+    return nullptr;
+}
+
+uint64_t projection_filters(bool, bool) {
+    return 0;
+}
+#endif
 
 struct Layers {
     XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+#if defined(XR_FB_composition_layer_settings)
     XrCompositionLayerSettingsFB projection_settings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+#endif
     XrCompositionLayerProjectionView views[2]{};
     XrCompositionLayerQuad hud{XR_TYPE_COMPOSITION_LAYER_QUAD};
     XrCompositionLayerQuad wrist{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -980,10 +1092,12 @@ void build_layers(Layers& layers, const XrFrameState& state, const rbrew_vr::Fra
             view.subImage.imageRect = {{0, 0}, {width, height}};
         }
         layers.projection.space = s_space;
+#if defined(XR_FB_composition_layer_settings)
         if (c.projection_filters) {
             layers.projection_settings.layerFlags = c.projection_filters;
             layers.projection.next = &layers.projection_settings;
         }
+#endif
         layers.projection.viewCount = 2;
         layers.projection.views = layers.views;
         layers.add(&layers.projection);
@@ -1224,7 +1338,9 @@ void apply_options() {
 }
 
 void frame_loop() {
+#if defined(__linux__) || defined(__ANDROID__)
     pthread_setname_np(pthread_self(), "xr-frame");
+#endif
     rbrew_set_thread_role(RbrewThreadRole::Frame);
     register_thread(ThreadKind::RendererMain);
     while (!s_stop.load()) {
@@ -1294,6 +1410,7 @@ bool requested() {
 bool begin() {
     if (s_instance) return true;
     if (!requested() || !load_loader()) return false;
+#if defined(__ANDROID__)
     JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
     jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
     if (!env || !activity) return false;
@@ -1308,6 +1425,7 @@ bool begin() {
     if (!ok(x.xrInitializeLoaderKHR(reinterpret_cast<XrLoaderInitInfoBaseHeaderKHR*>(&loader)),
             "xrInitializeLoaderKHR"))
         return false;
+#endif
 
     uint32_t count = 0;
     x.xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr);
@@ -1322,28 +1440,36 @@ bool begin() {
         RBREW_LOG_ERROR("xr", "runtime lacks %s\n", XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME);
         return false;
     }
-    std::vector<const char*> extensions{XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME,
-                                        XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME};
+    std::vector<const char*> extensions{XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+#if defined(__ANDROID__)
+    extensions.push_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
+#endif
     auto optional = [&](const char* name, bool& enabled) {
         enabled = has(name);
         if (enabled) extensions.push_back(name);
     };
     optional(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME, s_ext.refresh);
     optional(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME, s_ext.perf);
+#if defined(__ANDROID__)
     optional(XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME, s_ext.threads);
+#endif
+#if defined(XR_FB_composition_layer_settings)
     optional(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME, s_ext.layer_settings);
 #if defined(XR_META_automatic_layer_filter)
     if (s_ext.layer_settings) optional(XR_META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME, s_ext.auto_layer_filter);
+#endif
 #endif
     RBREW_LOG_INFO("xr", "extensions: refresh %d, performance %d, threads %d, layer settings %d, auto layer filter %d",
                    int(s_ext.refresh), int(s_ext.perf), int(s_ext.threads), int(s_ext.layer_settings),
                    int(s_ext.auto_layer_filter));
 
+    XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
+#if defined(__ANDROID__)
     XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     android.applicationVM = vm;
     android.applicationActivity = s_activity;
-    XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
     info.next = &android;
+#endif
     std::strcpy(info.applicationInfo.applicationName, "Splatoon");
     std::strcpy(info.applicationInfo.engineName, "RebrewU GX2");
     info.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
@@ -1606,11 +1732,15 @@ bool read_pad(Pad& pad) {
 }
 
 void register_thread(ThreadKind kind) {
+#if defined(__ANDROID__)
     {
         std::lock_guard lock(s_threads_mutex);
         s_threads.push_back({gettid(), kind, false});
     }
     apply_threads();
+#else
+    (void)kind;
+#endif
 }
 
 void shutdown() {

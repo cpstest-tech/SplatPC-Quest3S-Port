@@ -110,6 +110,10 @@ static bool imgui_wants_cursor() {
     return gx2_imgui::menu_open() || (overlay_cursor && gx2_imgui::visible());
 }
 static void sync_overlay_mouse_mode() {
+    if (gx2xr::requested() || gx2xr::active()) {
+        SDL_SetRelativeMouseMode(SDL_FALSE);
+        return;
+    }
     if (g_screen_mode == ScreenMode::TV || rbrew_mod::relative_mouse_in_gamepad())
         SDL_SetRelativeMouseMode(imgui_wants_cursor() ? SDL_FALSE : SDL_TRUE);
     else
@@ -282,10 +286,11 @@ static bool gx2_platform_open_window() {
     const int win_h = desktop.w > desktop.h ? desktop.h : desktop.w;
     const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_FULLSCREEN_DESKTOP;
 #else
-    const int win_w = desktop.w;
-    const int win_h = desktop.h;
-    const Uint32 win_flags =
-        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_FULLSCREEN_DESKTOP;
+    const bool xr_requested = gx2xr::requested();
+    const int win_w = xr_requested ? 800 : desktop.w;
+    const int win_h = xr_requested ? 450 : desktop.h;
+    const Uint32 win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
+                             (xr_requested ? 0u : SDL_WINDOW_FULLSCREEN_DESKTOP);
 #endif
     s_window = SDL_CreateWindow(initial_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, win_flags);
     if (!s_window) {
@@ -321,7 +326,7 @@ static bool gx2_platform_open_window() {
     SDL_RaiseWindow(s_window);
     SDL_PumpEvents();
     SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
-    SDL_SetRelativeMouseMode(SDL_TRUE);
+    if (!gx2xr::requested()) SDL_SetRelativeMouseMode(SDL_TRUE);
     SDL_PumpEvents();
     SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
     g_screen_mode = ScreenMode::TV;

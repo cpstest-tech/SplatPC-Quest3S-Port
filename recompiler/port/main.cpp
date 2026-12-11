@@ -436,6 +436,34 @@ int main(int argc, char** argv) {
     std::filesystem::current_path(std::filesystem::path(executable).parent_path(), directory_error);
     if (directory_error) return 1;
 #endif
+#if !defined(__ANDROID__) && defined(RBREW_OPENXR)
+    {
+        auto set_env = [](const char* name, const char* value, bool overwrite) {
+#if defined(_WIN32)
+            if (overwrite || !std::getenv(name)) _putenv_s(name, value);
+#else
+            setenv(name, value, overwrite ? 1 : 0);
+#endif
+        };
+        bool force_flat = false;
+        bool force_vr = false;
+        for (int i = 1; i < argc; ++i) {
+            if (!argv[i]) continue;
+            if (std::strcmp(argv[i], "--flat") == 0) {
+                force_flat = true;
+            } else if (std::strcmp(argv[i], "--vr") == 0 || std::strcmp(argv[i], "--pcvr") == 0) {
+                force_vr = true;
+            }
+        }
+        if (force_flat) {
+            set_env("RBREW_XR", "0", true);
+        } else if (force_vr) {
+            set_env("RBREW_XR", "1", true);
+        } else {
+            set_env("RBREW_XR", "1", false);
+        }
+    }
+#endif
     // ESC-menu options (settings.ini); start-only values reach the environment here.
     rbrew_settings::load();
     if (const int early_exit = rbrew_mod::load_and_early_init(argc, argv, RBREW_GAME_REVISION); early_exit >= 0) {
